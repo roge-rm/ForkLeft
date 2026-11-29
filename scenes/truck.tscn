@@ -1,0 +1,83 @@
+[gd_scene load_steps=7 format=3]
+
+[ext_resource type="Script" path="res://scripts/truck.gd" id="2_truck"]
+[ext_resource type="Script" path="res://scripts/mast.gd" id="5_mast"]
+[ext_resource type="Script" path="res://art/kit/truck_art.gd" id="9_truck_art"]
+
+[sub_resource type="PhysicsMaterial" id="TruckPhysics"]
+friction = 0.52
+rough = true
+
+[sub_resource type="BoxShape3D" id="ChassisCollision"]
+size = Vector3(1.04, 0.49, 1.94)
+
+[sub_resource type="StandardMaterial3D" id="Rubber"]
+albedo_color = Color(0.09, 0.09, 0.10, 1)
+
+[sub_resource type="CylinderMesh" id="TireMesh"]
+material = SubResource("Rubber")
+top_radius = 0.27
+bottom_radius = 0.27
+height = 0.24
+radial_segments = 16
+rings = 0
+
+[node name="Truck" type="RigidBody3D"]
+position = Vector3(0, 0.44, 5)
+mass = 2200.0
+collision_layer = 2
+collision_mask = 15
+physics_material_override = SubResource("TruckPhysics")
+center_of_mass_mode = 1
+center_of_mass = Vector3(0, -0.17, 0.18)
+inertia = Vector3(760, 1120, 620)
+continuous_cd = true
+can_sleep = false
+angular_damp = 0.55
+script = ExtResource("2_truck")
+
+[node name="ChassisCollision" type="CollisionShape3D" parent="."]
+position = Vector3(0, 0.04, 0.02)
+shape = SubResource("ChassisCollision")
+
+[node name="TruckArt" type="Node3D" parent="."]
+script = ExtResource("9_truck_art")
+
+[node name="MastMount" type="Marker3D" parent="."]
+position = Vector3(0, -0.40, -1.02)
+rotation = Vector3(-0.0233, 0, 0)
+script = ExtResource("5_mast")
+
+[node name="Wheels" type="Node3D" parent="."]
+
+[node name="FrontLeft" type="Node3D" parent="Wheels"]
+position = Vector3(-0.57, 0.13, -0.74)
+
+[node name="Tire" type="MeshInstance3D" parent="Wheels/FrontLeft"]
+position = Vector3(0, -0.27, 0)
+rotation_degrees = Vector3(0, 0, 90)
+mesh = SubResource("TireMesh")
+
+[node name="FrontRight" type="Node3D" parent="Wheels"]
+position = Vector3(0.57, 0.13, -0.74)
+
+[node name="Tire" type="MeshInstance3D" parent="Wheels/FrontRight"]
+position = Vector3(0, -0.27, 0)
+rotation_degrees = Vector3(0, 0, 90)
+mesh = SubResource("TireMesh")
+
+[node name="RearLeft" type="Node3D" parent="Wheels"]
+position = Vector3(-0.57, 0.13, 0.74)
+
+[node name="Tire" type="MeshInstance3D" parent="Wheels/RearLeft"]
+position = Vector3(0, -0.27, 0)
+rotation_degrees = Vector3(0, 0, 90)
+mesh = SubResource("TireMesh")
+
+[node name="RearRight" type="Node3D" parent="Wheels"]
+position = Vector3(0.57, 0.13, 0.74)
+
+[node name="Tire" type="MeshInstance3D" parent="Wheels/RearRight"]
+position = Vector3(0, -0.27, 0)
+rotation_degrees = Vector3(0, 0, 90)
+mesh = SubResource("TireMesh")

@@ -1,0 +1,25 @@
+/.godot/
+/build/
+
+# Local planning and art references
+[Hh][Aa][Nn][Dd][Oo][Ff][Ff].md
+[Pp][Ll][Aa][Nn].md
+[Pp][Ll][Aa][Nn][-_]*.md
+*[-_][Pp][Ll][Aa][Nn].md
+[Pp][Ll][Aa][Nn][Ss]/
+/art/concepts/
+/art/shaders/cel.gdshader*
+/art/shaders/outline.gdshader*
+
+# Local tooling and Android build output
+/.agents/
+/.aws/
+/.claude/
+/.codex/
+export_credentials.cfg
+*.apk
+*.aab
+*.idsig
+*.jks
+*.keystore
+*.log

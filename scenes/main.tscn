@@ -1,0 +1,68 @@
+[gd_scene load_steps=8 format=3]
+
+[ext_resource type="Script" path="res://scripts/warehouse.gd" id="1_world"]
+[ext_resource type="PackedScene" path="res://scenes/truck.tscn" id="2_truck"]
+[ext_resource type="Script" path="res://scripts/camera_rig.gd" id="3_camera"]
+[ext_resource type="Script" path="res://scripts/drive_input.gd" id="4_input"]
+
+[ext_resource type="PackedScene" path="res://scenes/pallet.tscn" id="6_pallet"]
+
+[ext_resource type="Script" path="res://scripts/dispatch.gd" id="7_dispatch"]
+[ext_resource type="Script" path="res://scripts/job_hud.gd" id="8_hud"]
+
+[sub_resource type="Environment" id="Environment"]
+background_mode = 1
+background_color = Color(0.80, 0.78, 0.74, 1)
+ambient_light_source = 2
+ambient_light_color = Color(0.92, 0.92, 0.93, 1)
+ambient_light_energy = 0.46
+
+[node name="ForkLeft" type="Node3D"]
+script = ExtResource("7_dispatch")
+
+[node name="World" type="Node3D" parent="."]
+script = ExtResource("1_world")
+
+[node name="Racks" type="Node3D" parent="World"]
+
+[node name="WorldEnvironment" type="WorldEnvironment" parent="."]
+environment = SubResource("Environment")
+
+[node name="Sun" type="DirectionalLight3D" parent="."]
+rotation_degrees = Vector3(-56, -25, 0)
+light_color = Color(1, 0.97, 0.92, 1)
+light_energy = 0.36
+shadow_enabled = true
+shadow_blur = 1.6
+directional_shadow_max_distance = 30.0
+
+[node name="Truck" parent="." instance=ExtResource("2_truck")]
+
+[node name="PracticePallet" parent="." instance=ExtResource("6_pallet")]
+position = Vector3(0, 0.002, 0.15)
+
+[node name="CameraRig" type="Node3D" parent="."]
+script = ExtResource("3_camera")
+
+[node name="Camera3D" type="Camera3D" parent="CameraRig"]
+keep_aspect = 0
+current = true
+fov = 56.0
+near = 0.05
+far = 80.0
+
+[node name="DriveInput" type="Control" parent="."]
+anchors_preset = 15
+anchor_right = 1.0
+anchor_bottom = 1.0
+grow_horizontal = 2
+grow_vertical = 2
+mouse_filter = 2
+script = ExtResource("4_input")
+
+[node name="JobHUD" type="MarginContainer" parent="."]
+anchors_preset = 10
+anchor_right = 1.0
+grow_horizontal = 2
+mouse_filter = 2
+script = ExtResource("8_hud")
