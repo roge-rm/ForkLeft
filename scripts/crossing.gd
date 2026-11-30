@@ -81,6 +81,13 @@ func warning_at(truck_position: Vector3) -> bool:
 	return distance > 1.35 and distance < 3.2 and blocks(truck_position.x, 1.0)
 
 
+func contract_warning_at(truck_position: Vector3, truck_velocity: Vector3) -> bool:
+	var gap := truck_position.z - CROSS_Z
+	# Allow room for projecting forks and a loaded truck to clear the crossing.
+	return absf(gap) >= 2.6 and absf(gap) < 4.3 \
+		and truck_velocity.z * signf(gap) < 0.12 and blocks(truck_position.x, 2.2)
+
+
 func _physics_process(delta: float) -> void:
 	_wait -= delta
 	_beacon.visible = _wait < 0.0 and fmod(absf(_wait), 0.55) < 0.36

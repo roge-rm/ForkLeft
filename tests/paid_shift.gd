@@ -1,0 +1,278 @@
+extends SceneTree
+
+const Main := preload("res://scenes/main.tscn")
+const Dispatch := preload("res://scripts/dispatch.gd")
+const Shift := preload("res://scripts/paid_shift.gd")
+const Delivery := preload("res://scripts/delivery.gd")
+const HUD := preload("res://scripts/job_hud.gd")
+
+var _game: Dispatch
+var _failures := 0
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
+	root.size = Vector2i(800, 450)
+	_game = Main.instantiate()
+	_game.options_path = "user://paid-shift-%d.cfg" % Time.get_ticks_usec()
+	root.add_child(_game)
+	await _steps(3)
+	_expect(_game.job_index == HUD.PAID_SHIFT and "Morning Receiving" in _game.hud._objective.text,
+		"Dispatch opens on Morning Receiving")
+	_game.hud.action_pressed.emit()
+	await _steps(20)
+	_expect(_game.phase == Dispatch.Phase.RUNNING and _game.shift.loads.size() == 5,
+		"Start shift opens five physical loads")
+
+	var elapsed := _game.elapsed
+	_game.hud.pause_pressed.emit()
+	await _steps(10)
+	_expect(is_equal_approx(_game.elapsed, elapsed), "Pause holds the shift clock")
+	_game.hud.pause_pressed.emit()
+	_expect(_game.shift.loads[0].mass > 0, "Contract freight has mass")
+	await _check_ramp_restart()
+	await _check_ramp()
+	await _pick_up_first_load()
+	await _check_loaded_ramp_restart()
+
+	# A pallet numbered for another bay cannot earn pay.
+	_place(0, Shift.DROPS[1])
+	await _steps(35)
+	_expect(_game.shift.delivered == 0, "Wrong bay is rejected")
+
+	# A stationary spill remains recoverable, even when the pallet rests on its side.
+	var spilled := _game.shift.loads[0]
+	spilled.global_transform = Transform3D(Basis(Vector3.FORWARD, PI * 0.5), Vector3(-0.9, 0.6, 1.1))
+	spilled.sleeping = false
+	await _steps(40)
+	_expect(not spilled.cargo_damaged and _game.shift.delivered == 0,
+		"An intact low spill can be recovered")
+	_game.elapsed = 476.5
+	await _deliver(0, 5)
+	_expect_net(400, 16, 0, 416, "Clean finish earns two minutes of bonus")
+	_expect("Net pay  $416" in _game.hud._clock.text, "Invoice panel shows the settled net pay")
+
+	await _next_shift()
+	_game.elapsed = 594.0
+	await _deliver(0, 5)
+	_expect_net(400, 0, 0, 400, "Slow clean finish earns the full rate")
+
+	await _next_shift()
+	await _deliver(0, 4)
+	_game.elapsed = Shift.DEADLINE
+	await _steps(3)
+	_expect_net(320, 0, 0, 320, "Deadline pays for four accepted loads")
+
+	await _next_shift()
+	var destroyed := _game.shift.loads[4]
+	destroyed.position = Vector3(6.65, 2.2, -4.70)
+	destroyed.reset_physics_interpolation()
+	destroyed.sleeping = false
+	await _steps(65)
+	_expect(destroyed.cargo_damaged, "A hard fall damages contract stock")
+	await _deliver(0, 4)
+	_expect_net(320, 0, 90, 230, "A write-off costs $90 exactly once")
+
+	await _next_shift()
+	await _deliver(0, 1)
+	_place(0, Shift.DROPS[1])
+	await _steps(30)
+	_expect(_game.shift.delivered == 0, "Moving an accepted load to a wrong bay clears its acceptance")
+	_place(0, Shift.DROPS[0])
+	await _steps(30)
+	_game.hud.pause_pressed.emit()
+	_game.hud.clock_out_pressed.emit()
+	await _steps(3)
+	_expect_net(80, 0, 0, 80, "Clocking out settles a previously accepted load only once")
+
+	await _next_shift()
+	await _check_tip()
+
+	DirAccess.remove_absolute(_game.options_path)
+	if _failures == 0:
+		print("Paid shift passed: ramp travel, tip, pause, delivery IDs, recovery and five invoices.")
+	quit(mini(_failures, 1))
+
+
+func _check_ramp_restart() -> void:
+	_position_truck(Vector3(1.0, 0.70, -8.6), Basis(Vector3.UP, -PI * 0.5).rotated(Vector3.BACK, atan2(0.56, 2.3)))
+	_game.controls.lift = 1.0
+	_game.controls.brake = true
+	await _steps(30)
+	_game.controls.lift = 0.0
+	await _restart_uphill()
+	_game.mast.reset()
+
+
+func _check_loaded_ramp_restart() -> void:
+	var load := _game.shift.loads[0]
+	_game.controls.brake = true
+	_game.controls.lift = -1.0
+	_game.controls.tilt = 1.0
+	await _steps(23)
+	_game.controls.lift = 0.0
+	_game.controls.tilt = 0.0
+	await _steps(20)
+	var pose: Transform3D = _game.truck.global_transform.affine_inverse() * load.global_transform
+	var grade := Basis(Vector3.UP, -PI * 0.5).rotated(Vector3.BACK, atan2(0.56, 2.3))
+	_position_truck(Vector3(1.0, 0.65, -8.6), grade)
+	load.global_transform = _game.truck.global_transform * pose
+	load.linear_velocity = Vector3.ZERO
+	load.angular_velocity = Vector3.ZERO
+	load.sleeping = false
+	var park: Rect2 = _game.controls._regions.brake
+	_set_parking_brake(park)
+	await _steps(40)
+	var parked_at: Vector3 = _game.truck.position
+	await _steps(90)
+	_expect(_game.controls.parking_brake and load.tine_truck == _game.truck
+		and absf(_game.truck.position.x - parked_at.x) < 0.04,
+		"The parking brake holds the truck and its 800 kg pallet on the ramp")
+	_tap(park.get_center())
+	await _restart_uphill()
+	_expect(load.tine_truck == _game.truck and not load.cargo_damaged,
+		"The 800 kg pallet stays on the forks through the incline restart")
+	_position_truck(Vector3(0, 0.407, 5), Basis.IDENTITY)
+	_game.mast.reset()
+
+
+func _restart_uphill() -> void:
+	_game.controls.brake = false
+	await _steps(9)
+	var start: Vector3 = _game.truck.position
+	_expect(_game.truck.linear_velocity.x < -0.06, "Truck rolls back before uphill throttle is reapplied")
+	var pedal: Rect2 = _game.controls._regions["drive"]
+	var touch := InputEventScreenTouch.new()
+	touch.position = pedal.position + pedal.size * Vector2(0.5, 0.27)
+	touch.pressed = true
+	_game.controls._input(touch)
+	await _steps(150)
+	_expect(_game.truck.position.x > start.x + 0.65 and _game.controls.drive > 0.0,
+		"Uphill throttle gets the truck moving again after rollback (x %.2f to %.2f, brake %.2f)" %
+		[start.x, _game.truck.position.x, _game.controls.brake_amount])
+	touch.pressed = false
+	_game.controls._input(touch)
+
+
+func _tap(point: Vector2) -> void:
+	var touch := InputEventScreenTouch.new()
+	touch.position = point
+	touch.pressed = true
+	_game.controls._input(touch)
+	touch.pressed = false
+	_game.controls._input(touch)
+
+
+func _set_parking_brake(box: Rect2) -> void:
+	var touch := InputEventScreenTouch.new()
+	touch.position = box.get_center()
+	touch.pressed = true
+	_game.controls._input(touch)
+	var slide := InputEventScreenDrag.new()
+	slide.position = Vector2(box.end.x + 20.0, touch.position.y)
+	_game.controls._input(slide)
+	touch.position = slide.position
+	touch.pressed = false
+	_game.controls._input(touch)
+
+
+func _check_ramp() -> void:
+	_position_truck(Vector3(-2.85, 0.407, -8.6), Basis(Vector3.UP, -PI * 0.5))
+	_game.controls.lift = 1.0
+	await _steps(38)
+	_game.controls.lift = 0.0
+	_game.controls.drive = 0.35
+	var high := 0.0
+	var slope := 0.0
+	for step: int in 570:
+		await physics_frame
+		high = maxf(high, _game.truck.position.y)
+		slope = maxf(slope, _game.truck.global_basis.y.dot(Vector3.LEFT))
+		if _game.truck.position.x > 6.7:
+			break
+	_game.controls.drive = 0.0
+	_expect(_game.truck.position.x > 6.7 and high > 0.84 and slope > 0.10
+		and _game.phase == Dispatch.Phase.RUNNING,
+		"Steady driving climbs and descends the ramp (x %.2f, peak %.2f m, slope %.2f)" %
+			[_game.truck.position.x, high, slope])
+	_position_truck(Vector3(0, 0.407, 5), Basis.IDENTITY)
+	_game.mast.reset()
+	await _steps(15)
+
+
+func _check_tip() -> void:
+	# Start past the balance point and let gravity and the guard resolve the fall.
+	var tilt := Basis(Vector3.FORWARD, deg_to_rad(85))
+	_position_truck(Vector3(0, 0.75, 7.2), tilt)
+	await _steps(135)
+	_expect(_game.phase == Dispatch.Phase.FINISHED and _game.shift.invoice.get("reason") == "Truck tipped",
+		"A truck beyond its balance point physically tips and settles the shift (phase %d, up %.2f)" %
+			[_game.phase, _game.truck.global_basis.y.y])
+
+
+func _pick_up_first_load() -> void:
+	var load := _game.shift.loads[0]
+	_game.controls.drive = 0.33
+	for step: int in 380:
+		if _game.truck.position.z < load.position.z + 1.67:
+			break
+		await physics_frame
+	_game.controls.drive = 0.0
+	_game.controls.brake = true
+	await _steps(25)
+	_game.controls.lift = 1.0
+	await _steps(43)
+	_game.controls.lift = 0.0
+	_game.controls.brake = false
+	_expect(load.tine_truck == _game.truck and load.position.y > 0.15,
+		"The player can approach and lift the first contract pallet with the manual forks")
+
+
+func _position_truck(at: Vector3, basis: Basis) -> void:
+	_game.truck.freeze = true
+	_game.truck.global_transform = Transform3D(basis, at)
+	_game.truck.linear_velocity = Vector3.ZERO
+	_game.truck.angular_velocity = Vector3.ZERO
+	_game.truck.reset_physics_interpolation()
+	_game.truck.freeze = false
+	_game.truck.sleeping = false
+
+
+func _next_shift() -> void:
+	_game.hud.dispatch_pressed.emit()
+	await _steps(4)
+	_game.hud.action_pressed.emit()
+	await _steps(15)
+	_expect(_game.phase == Dispatch.Phase.RUNNING and _game.shift.invoice.is_empty(),
+		"A new shift starts with a clean ledger")
+
+
+func _deliver(first: int, end: int) -> void:
+	for index: int in range(first, end):
+		_place(index, Shift.DROPS[index])
+		await _steps(30)
+
+
+func _place(index: int, bay: Vector3) -> void:
+	Delivery.reset_body(_game.shift.loads[index], bay + Vector3.UP * 0.002, false)
+
+
+func _expect_net(labour: int, bonus: int, charges: int, net: int, description: String) -> void:
+	var invoice: Dictionary = _game.shift.invoice
+	_expect(_game.phase == Dispatch.Phase.FINISHED and invoice.get("labour") == labour
+		and invoice.get("bonus") == bonus and invoice.get("charges") == charges and invoice.get("net") == net,
+		"%s, got %s" % [description, invoice])
+
+
+func _steps(count: int) -> void:
+	for step: int in count:
+		await physics_frame
+
+
+func _expect(condition: bool, message: String) -> void:
+	if not condition:
+		_failures += 1
+		printerr(message)

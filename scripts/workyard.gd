@@ -4,8 +4,11 @@ const Kit := preload("res://art/kit/service_kit.gd")
 const Pieces := preload("res://art/kit/pieces.gd")
 const Warehouse := preload("res://scripts/warehouse.gd")
 const Crossing := preload("res://scripts/crossing.gd")
+const FreightYard := preload("res://art/kit/freight_yard.gd")
+const Props := preload("res://scripts/scenery_props.gd")
 
 const CENTRE := 30.0
+const SHED := FreightYard.SHED
 const LOAD_MASS := 650.0
 const PLAYER_START := Vector3(27, 0.407, 3.2)
 const PLAYER_PICKUP := Vector3(27, 0, -5.1)
@@ -14,7 +17,9 @@ const RIVAL_START := Vector3(33, 0.407, 3.2)
 const RIVAL_PICKUP := Vector3(33, 0, -5.1)
 const RIVAL_BAY := Vector3(33, 0, 5.7)
 
+var contract_site := false
 var crossing: Crossing
+var _props: Node3D
 
 
 func _ready() -> void:
@@ -36,14 +41,13 @@ func _ready() -> void:
 	for z: float in [-10.9, 10.9]:
 		builder.solid(self, "EndFence", Vector3(CENTRE, 0.75, z), Vector3(20, 1.5, 0.18))
 		for x: float in range(21, 40, 2):
+			if contract_site and z < 0.0 and absf(x - CENTRE) < 2.0:
+				continue
 			Pieces.fence(terrain, Vector3(x, 0, z))
-	for centre: Vector3 in [Vector3(23, 0, -8.8), Vector3(37, 0, -8.8), Vector3(22, 0, 8.5), Vector3(38, 0, 8.5)]:
-		Pieces.container(terrain, centre, Kit.INK if centre.z < 0.0 else Kit.IVORY_DARK)
-		builder.solid(self, "Container", centre + Vector3(0, 1.15, 0), Vector3(4.0, 2.3, 1.92))
-	for x: float in [24.9, 35.1]:
-		for z: float in [-2.2, 0.9]:
-			Pieces.bollard(terrain, Vector3(x, 0, z))
 	terrain.build(self, "YardKit")
+	_build_props()
+	if contract_site:
+		FreightYard.build(self)
 
 	var paint := Kit.Builder.new()
 	for z: float in [Crossing.CROSS_Z - 0.75, Crossing.CROSS_Z + 0.75]:
@@ -52,35 +56,76 @@ func _ready() -> void:
 	for lane: float in [PLAYER_START.x, RIVAL_START.x]:
 		for end: float in [-2.20, 0.90]:
 			paint.stripe(Vector3(lane - 1.2, 0.025, end), Vector3(lane + 1.2, 0.025, end), 0.18, Kit.ENAMEL)
-	# Rival bay: ivory outline with solid L corners, like the player's bay.
-	for side: float in [-1.0, 1.0]:
-		paint.stripe(RIVAL_BAY + Vector3(side * 1.32, 0.024, -1.1),
-			RIVAL_BAY + Vector3(side * 1.32, 0.024, 1.1), 0.06, Kit.IVORY)
-		paint.stripe(RIVAL_BAY + Vector3(-1.32, 0.024, side * 1.1),
-			RIVAL_BAY + Vector3(1.32, 0.024, side * 1.1), 0.06, Kit.IVORY)
-		for z: float in [-1.0, 1.0]:
-			var corner := RIVAL_BAY + Vector3(side * 1.32, 0.026, z * 1.1)
-			paint.box(corner - Vector3(side * 0.2, 0, 0), Vector3(0.4, 0.012, 0.13), Kit.IVORY)
-			paint.box(corner - Vector3(0, 0, z * 0.2), Vector3(0.13, 0.012, 0.4), Kit.IVORY)
+	if not contract_site:
+		# Rival bay: ivory outline with solid L corners, like the player's bay.
+		for side: float in [-1.0, 1.0]:
+			paint.stripe(RIVAL_BAY + Vector3(side * 1.32, 0.024, -1.1),
+				RIVAL_BAY + Vector3(side * 1.32, 0.024, 1.1), 0.06, Kit.IVORY)
+			paint.stripe(RIVAL_BAY + Vector3(-1.32, 0.024, side * 1.1),
+				RIVAL_BAY + Vector3(1.32, 0.024, side * 1.1), 0.06, Kit.IVORY)
+			for z: float in [-1.0, 1.0]:
+				var corner := RIVAL_BAY + Vector3(side * 1.32, 0.026, z * 1.1)
+				paint.box(corner - Vector3(side * 0.2, 0, 0), Vector3(0.4, 0.012, 0.13), Kit.IVORY)
+				paint.box(corner - Vector3(0, 0, z * 0.2), Vector3(0.13, 0.012, 0.4), Kit.IVORY)
+		var rival_number := Kit.label("32", 0.8, Kit.IVORY, true, true)
+		rival_number.rotation.y = PI
+		rival_number.position = RIVAL_BAY + Vector3(0, 0.03, 0.25)
+		add_child(rival_number)
 	paint.build(self, "CrossingPaint", false, true)
-	var rival_number := Kit.label("32", 0.8, Kit.IVORY, true, true)
-	rival_number.rotation.y = PI
-	rival_number.position = RIVAL_BAY + Vector3(0, 0.03, 0.25)
-	add_child(rival_number)
-	for z: float in [1.0, -2.3]:
+	var crossing_signs := [Crossing.CROSS_Z] if contract_site else [1.0, -2.3]
+	for z: float in crossing_signs:
 		var sign := Kit.label("CROSSING", 0.32, Kit.INK, false, false, false)
 		sign.outline_size = 12
 		sign.outline_modulate = Kit.IVORY
 		sign.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		sign.position = Vector3(CENTRE, 1.15, z)
 		add_child(sign)
-	var bay := Kit.label("RIVAL · BAY 32", 0.36, Kit.INK, false, false, false)
-	bay.outline_size = 12
-	bay.outline_modulate = Kit.IVORY
-	bay.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	bay.position = RIVAL_BAY + Vector3(0, 1.10, 1.52)
-	add_child(bay)
+	if not contract_site:
+		var bay := Kit.label("RIVAL · BAY 32", 0.36, Kit.INK, false, false, false)
+		bay.outline_size = 12
+		bay.outline_modulate = Kit.IVORY
+		bay.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+		bay.position = RIVAL_BAY + Vector3(0, 1.10, 1.52)
+		add_child(bay)
 	crossing = Crossing.new()
 	crossing.name = "Traffic"
 	add_child(crossing)
 	builder.free()
+
+
+func reset_props(active: bool) -> void:
+	Props.reset(_props, active)
+
+
+func wake_props_near(at: Vector3) -> void:
+	Props.wake_near(_props, at)
+
+
+func _build_props() -> void:
+	_props = Node3D.new()
+	_props.name = "Props"
+	add_child(_props)
+	for at: Vector3 in [Vector3(23, 0, -7.7), Vector3(37, 0, -7.7), Vector3(22, 0, 7.7), Vector3(38, 0, 7.7)]:
+		var container := Props.body("Container", at, 1670.0, 0.52, true)
+		Props.box(container, Vector3(2.44, 2.6, 6.06), Vector3.UP * 1.3)
+		var art := Kit.Builder.new()
+		Pieces.container(art, Vector3.ZERO, Kit.INK if at.z < 0.0 else Kit.IVORY_DARK)
+		art.build(container, "Container")
+		Props.place(_props, container)
+	for x: float in [24.9, 35.1]:
+		for z: float in [-2.2, 0.9]:
+			var post := Props.body("LooseBollard", Vector3(x, 0, z), 23.0, 0.55)
+			Props.box(post, Vector3(0.18, 1.02, 0.18), Vector3.UP * 0.51)
+			Props.box(post, Vector3(0.42, 0.08, 0.40), Vector3.UP * 0.04)
+			var art := Kit.Builder.new()
+			Pieces.bollard(art, Vector3.ZERO)
+			art.box(Vector3.UP * 0.04, Vector3(0.42, 0.08, 0.40), Kit.TIRE)
+			art.build(post, "Bollard")
+			Props.place(_props, post)
+	for x: float in [22.6, 37.4]:
+		Props.stocked_pallet(_props, Vector3(x, 0.004, 2.7), 0.0, true)
+		Props.barrier(_props, Vector3(x, 0, -2.45))
+	if contract_site:
+		Props.pallet(_props, Vector3(22.8, 0.002, -3.53), PI * 0.5)
+		Props.pallet(_props, Vector3(22.8, 0.189, -3.53), PI * 0.5)
+		Props.roll_cage(_props, Vector3(37.45, 0.002, 1.42), PI * 0.5)

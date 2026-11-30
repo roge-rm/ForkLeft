@@ -8,6 +8,9 @@ const TILT_FORWARD := -0.17
 const TILT_BACK := 0.21
 const TINE_SIZE := Vector3(0.11, 0.045, 1.04)
 const TINE_SPACING := 0.31
+const FIXED_SPACING := Vector2(TINE_SPACING, TINE_SPACING)
+const SHIFT_SPEED := 0.24
+const SPACING_SPEED := 0.16
 const Pallet := preload("res://scripts/pallet.gd")
 const Kit := preload("res://art/kit/service_kit.gd")
 const CHAIN_X := 0.29
@@ -20,6 +23,10 @@ const CHAIN_ANCHOR := 0.30
 var height := MIN_HEIGHT
 var max_height := MAX_HEIGHT
 var tilt := 0.0
+var side_shift := 0.0
+var half_spacing := TINE_SPACING
+var shift_limit := 0.0
+var spacing_limits := FIXED_SPACING
 var _rails: Node3D
 var _inner_rails: Node3D
 var _carriage: Node3D
@@ -85,12 +92,23 @@ func _ready() -> void:
 func _physics_process(delta: float) -> void:
 	var next_tilt := clampf(tilt + controls.tilt * TILT_SPEED * delta, TILT_FORWARD, TILT_BACK)
 	var next_height := clampf(height + controls.lift * LIFT_SPEED * delta, MIN_HEIGHT, max_height)
+	var next_shift := side_shift
+	var next_spacing := half_spacing
+	if controls is Control:
+		if shift_limit > 0.0:
+			next_shift = clampf(side_shift + controls.fork_shift * SHIFT_SPEED * delta, -shift_limit, shift_limit)
+		if spacing_limits.x < spacing_limits.y:
+			next_spacing = clampf(half_spacing + controls.fork_spread * SPACING_SPEED * delta,
+				spacing_limits.x, spacing_limits.y)
 	# Keep the tip above level ground while tilting at fork-entry height.
 	var ground_clearance := MIN_HEIGHT - minf(0.0, sin(next_tilt) * TINE_SIZE.z)
 	next_height = maxf(next_height, ground_clearance)
-	if not is_equal_approx(height, next_height) or not is_equal_approx(tilt, next_tilt):
+	if (not is_equal_approx(height, next_height) or not is_equal_approx(tilt, next_tilt)
+			or not is_equal_approx(side_shift, next_shift) or not is_equal_approx(half_spacing, next_spacing)):
 		height = next_height
 		tilt = next_tilt
+		side_shift = next_shift
+		half_spacing = next_spacing
 		_update_shapes()
 	if controls is Control:
 		var fork_height := global_transform * (_carriage.transform * Vector3(0, TINE_SIZE.y * 0.5, 0))
@@ -103,6 +121,16 @@ func _physics_process(delta: float) -> void:
 func reset() -> void:
 	height = MIN_HEIGHT
 	tilt = 0.0
+	side_shift = 0.0
+	half_spacing = clampf(TINE_SPACING, spacing_limits.x, spacing_limits.y)
+	_update_shapes()
+
+
+func configure_attachment(shift: float, spacing: Vector2) -> void:
+	shift_limit = shift
+	spacing_limits = spacing
+	side_shift = 0.0
+	half_spacing = clampf(TINE_SPACING, spacing_limits.x, spacing_limits.y)
 	_update_shapes()
 
 
@@ -152,9 +180,9 @@ func _update_shapes() -> void:
 	_carriage.transform = Transform3D(mast_basis, mast_basis * Vector3.UP * height)
 	var base := transform * _carriage.transform
 	for i: int in _tines.size():
-		var x := -TINE_SPACING if i == 0 else TINE_SPACING
+		var x := side_shift + (-half_spacing if i == 0 else half_spacing)
 		_tines[i].transform = base.translated_local(Vector3(x, 0.0, -TINE_SIZE.z * 0.5))
-	_backrest.transform = base.translated_local(Vector3(0, 0.13, 0.005))
+	_backrest.transform = base.translated_local(Vector3(side_shift, 0.13, 0.005))
 
 
 func _truck_box(dimensions: Vector3) -> CollisionShape3D:

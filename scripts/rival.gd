@@ -12,6 +12,9 @@ var stage := Stage.IDLE
 var drive := 0.0
 var steer := 0.0
 var brake := true
+var brake_amount: float:
+	get:
+		return float(brake)
 var lift := 0.0
 var tilt := 0.0
 var truck: RigidBody3D

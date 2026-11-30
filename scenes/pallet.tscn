@@ -3,12 +3,12 @@
 [ext_resource type="Script" path="res://scripts/pallet.gd" id="1_pallet"]
 
 [sub_resource type="PhysicsMaterial" id="PalletPhysics"]
-friction = 0.58
+friction = 0.29
 
 [node name="Pallet" type="RigidBody3D"]
 mass = 1050.0
 collision_layer = 4
-collision_mask = 15
+collision_mask = 31
 physics_material_override = SubResource("PalletPhysics")
 center_of_mass_mode = 1
 center_of_mass = Vector3(0, 0.38, 0)

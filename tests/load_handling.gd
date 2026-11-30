@@ -15,12 +15,14 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	root.size = Vector2i(800, 450)
 	await _pickup_and_delivery(false)
 	await _pickup_and_delivery(true)
 	await _stationary_tip()
-	await _braking_tip()
+	await _high_load_loss(false)
+	await _high_load_loss(true)
 	if _failures == 0:
-		print("Load handling passed: floor and raised pickup, stationary hold, transport, repeated pickup and tips.")
+		print("Load handling passed: pickup, steady transport, repeated pickup, overload tipping and dynamic load loss.")
 	quit(mini(_failures, 1))
 
 
@@ -76,24 +78,51 @@ func _stationary_tip() -> void:
 	_expect(_truck.global_basis.y.y < 0.8, "Forward overload can tip a stationary truck")
 
 
-func _braking_tip() -> void:
+func _high_load_loss(steer_and_reverse: bool) -> void:
 	await _setup()
 	await _insert()
-	_controls.tilt = 1.0
-	_controls.lift = 1.0
-	await _steps(18)
-	_controls.tilt = 0.0
-	await _steps(175)
-	_controls.lift = 0.0
-	await _steps(130)
+	await _lift(1.0, 192)
+	await _steps(65)
+	_expect(is_equal_approx(_mast.height, _mast.max_height) and _mast.fork_contacts(_pallet),
+		"Forks can carry the pallet at full raise")
 	_controls.brake = false
-	_controls.drive = 1.0
-	await _steps(82)
-	_expect(_truck.linear_velocity.length() > 3.0, "Truck reaches speed with a raised load")
-	_controls.drive = 0.0
-	_controls.brake = true
-	await _steps(85)
-	_expect(_truck.global_basis.y.y < 0.85, "Hard braking can tip a truck with a raised load")
+	_controls.drive = 0.68 if steer_and_reverse else 1.0
+	await _steps(73 if steer_and_reverse else 71)
+	_expect(_truck.linear_velocity.length() > (2.3 if steer_and_reverse else 3.0) and _mast.fork_contacts(_pallet),
+		"Truck reaches speed with the load still on its forks")
+	var reverse := InputEventScreenTouch.new()
+	var start := _truck.to_local(_pallet.position)
+	var high := _pallet.position.y
+	if steer_and_reverse:
+		var pedal: Rect2 = _controls._regions.drive
+		reverse.position = pedal.position + pedal.size * Vector2(0.5, 0.75)
+		reverse.pressed = true
+		_controls._input(reverse)
+		_controls.steer = 0.45
+		_expect(_controls.brake_amount > 0.7 and _controls.drive == 0.0,
+			"Touching reverse while travelling forward applies the brake")
+	else:
+		_controls.drive = 0.0
+		_controls.brake = true
+	var slide := false
+	var least_upright := 1.0
+	for frame: int in 85:
+		await _steps(1)
+		if steer_and_reverse and frame == 18:
+			_controls.steer = 0.0
+		least_upright = minf(least_upright, _truck.global_basis.y.y)
+		if _mast.fork_contacts(_pallet):
+			var offset := _truck.to_local(_pallet.position) - start
+			slide = slide or offset.z < -0.25
+	var dropped: bool = _mast.pallet_is_clear(_pallet) and _pallet.position.y < high - 0.8
+	if steer_and_reverse:
+		reverse.pressed = false
+		_controls._input(reverse)
+		_expect(dropped or least_upright < 0.90,
+			"Steering while braking into reverse can drop a raised load or tip the truck")
+	else:
+		_expect(slide and dropped, "Hard braking slides the raised load off the forks")
+		_expect(least_upright > 0.90, "A load can come free while the truck stays upright")
 
 
 func _setup() -> void:

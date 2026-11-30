@@ -1,31 +1,63 @@
 extends RigidBody3D
 
+signal cargo_crushed(pallet: RigidBody3D)
+
 const SIZE := Vector3(1.10, 0.66, 0.90)
 const SLOT_TOP := 0.165
+const STANDARD_RUNNERS := Vector2(0.12, 0.10)
+const NARROW_SLOT_RUNNERS := Vector2(0.18, 0.24)
 const Kit := preload("res://art/kit/service_kit.gd")
 const Pieces := preload("res://art/kit/pieces.gd")
 
 var tine_contact := false
 var tine_truck: RigidBody3D
+var contract_stock := false
+var cargo_colour := Kit.CARTON
+var cargo_damaged := false
+var _runners: Array[CollisionShape3D] = []
+var _runner_widths := Vector2.ZERO
+var _base_art: Node3D
+var _cargo_art: Node3D
+var _cargo_shape: CollisionShape3D
 
 
 func _ready() -> void:
-	# Lengthwise runners leave two slots centred at x ±0.31 m.
-	_box(Vector3(0.12, SLOT_TOP, SIZE.z), Vector3(0, SLOT_TOP * 0.5, 0))
-	for side: float in [-1.0, 1.0]:
-		_box(Vector3(0.10, SLOT_TOP, SIZE.z), Vector3(side * 0.5, SLOT_TOP * 0.5, 0))
+	for i: int in 3:
+		_runners.append(_box(Vector3(0.10, SLOT_TOP, SIZE.z), Vector3.UP * SLOT_TOP * 0.5))
 	_box(Vector3(SIZE.x, 0.045, SIZE.z), Vector3(0, SLOT_TOP + 0.0225, 0))
-	_box(Vector3(0.96, 0.45, 0.81), Vector3(0, 0.435, 0))
+	_cargo_shape = _box(Vector3(0.96, 0.45, 0.81), Vector3(0, 0.435, 0))
 	var art := Kit.Builder.new()
-	Pieces.pallet(art, Vector3.ZERO, SIZE, SLOT_TOP)
-	Pieces.cartons(art, Vector3(0, SLOT_TOP + 0.045, 0), Vector2(0.96, 0.81), 0.45)
-	art.build(self, "Art")
+	Pieces.cartons(art, Vector3(0, SLOT_TOP + 0.045, 0), Vector2(0.96, 0.81), 0.45, 1, Basis.IDENTITY, Kit.MEDIUM, cargo_colour)
+	_cargo_art = art.build(self, "Art")
+	set_narrow_slots(false)
+
+
+func set_narrow_slots(narrow: bool) -> void:
+	var widths := NARROW_SLOT_RUNNERS if narrow else STANDARD_RUNNERS
+	if widths == _runner_widths:
+		return
+	_runner_widths = widths
+	_runners[0].shape.size.x = widths.x
+	for i: int in [1, 2]:
+		_runners[i].shape.size.x = widths.y
+		_runners[i].position.x = (2 * i - 3) * (SIZE.x - widths.y) * 0.5
+	if _base_art != null:
+		remove_child(_base_art)
+		_base_art.queue_free()
+	var art := Kit.Builder.new()
+	Pieces.pallet(art, Vector3.ZERO, SIZE, SLOT_TOP, Basis.IDENTITY, Kit.LIGHT, widths.x, widths.y)
+	_base_art = art.build(self, "PalletBase")
 
 
 func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	tine_contact = false
 	tine_truck = null
+	var impact := 0.0
 	for i: int in state.get_contact_count():
+		if contract_stock and not cargo_damaged:
+			impact += state.get_contact_impulse(i).length()
+		if tine_contact:
+			continue
 		var body := state.get_contact_collider_object(i) as RigidBody3D
 		if body == null or body.collision_layer != 2:
 			continue
@@ -34,13 +66,29 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 		if owner != null and owner.has_meta("fork_tine"):
 			tine_contact = true
 			tine_truck = body
-			return
+	if contract_stock and not cargo_damaged and impact > mass * 3.2:
+		cargo_damaged = true
+		_show_crushed_cargo.call_deferred()
 
 
-func _box(dimensions: Vector3, centre: Vector3) -> void:
+func _show_crushed_cargo() -> void:
+	_cargo_art.hide()
+	_cargo_shape.shape.size = Vector3(0.96, 0.24, 0.81)
+	_cargo_shape.position.y = SLOT_TOP + 0.045 + 0.12
+	var art := Kit.Builder.new()
+	var base := Vector3.UP * (SLOT_TOP + 0.045)
+	art.box(base + Vector3(-0.23, 0.085, -0.02), Vector3(0.43, 0.17, 0.74), cargo_colour.darkened(0.18))
+	art.box(base + Vector3(0.24, 0.11, 0.02), Vector3(0.40, 0.22, 0.73), Kit.CARTON)
+	art.box(base + Vector3(0.24, 0.224, 0.02), Vector3(0.05, 0.008, 0.70), Kit.TAPE)
+	art.build(self, "CrushedCargo")
+	cargo_crushed.emit(self)
+
+
+func _box(dimensions: Vector3, centre: Vector3) -> CollisionShape3D:
 	var collision := CollisionShape3D.new()
 	var shape := BoxShape3D.new()
 	shape.size = dimensions
 	collision.shape = shape
 	collision.position = centre
 	add_child(collision)
+	return collision

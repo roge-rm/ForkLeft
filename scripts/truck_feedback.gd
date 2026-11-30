@@ -1,73 +1,174 @@
 extends Node
 
-const MIX_RATE := 16000
-const MAST_LOOP := 0
-const TIRE_LOOP := 1
-const LOAD_HIT := 2
-
-static var _clips: Array[AudioStreamWAV] = []
+const AudioBank := preload("res://audio/worksite.res")
+const Sound := preload("res://scripts/work_audio_clips.gd").Sound
+const Pallet := preload("res://scripts/pallet.gd")
+const Breakable := preload("res://scripts/breakable_carton.gd")
+const RackFrame := preload("res://scripts/rack_frame.gd")
+const Shell := preload("res://art/kit/receiving_shell.gd")
 
 @onready var _controls = get_parent()
 @onready var _truck = get_node("../../Truck")
 @onready var _mast = _truck.get_node("MastMount")
-@onready var _pallet: RigidBody3D = get_node("../../PracticePallet")
 
-var _motor: AudioStreamPlayer
-var _tires: AudioStreamPlayer
-var _load_hit: AudioStreamPlayer
-var _motor_level := 0.0
-var _tire_level := 0.0
+var _loops: Dictionary[int, AudioStreamPlayer] = {}
+var _levels: Dictionary[int, float] = {}
+var _voices: Array[AudioStreamPlayer3D] = []
+var _dock: AudioStreamPlayer3D
+var _variant: Dictionary[int, int] = {}
+var _impact_delay: Dictionary[int, float] = {}
+var _rng := RandomNumberGenerator.new()
+var _age := 0.0
+var _dock_delay := 0.0
+var _inside := false
+var _yard_ambience := false
 var _last_height := 0.0
 var _last_tilt := 0.0
-var _last_pallet_velocity := Vector3.ZERO
-var _last_tine_contact := false
+var _last_attachment := Vector2.ZERO
+var _loads: Array[Pallet] = []
+var _site_props: Array[RigidBody3D] = []
+var _last_load_velocity: Dictionary[Pallet, Vector3] = {}
+var _tine_contacts: Array[Pallet] = []
 var _warning_time := 0.0
-var _impact_delay := 0.0
 
 
 func _ready() -> void:
 	name = "TruckFeedback"
-	_last_height = _mast.height
-	_last_tilt = _mast.tilt
-	if _clips.is_empty():
-		_clips = [_make_clip(MAST_LOOP), _make_clip(TIRE_LOOP), _make_clip(LOAD_HIT)]
-	_motor = _new_player(_clips[MAST_LOOP])
-	_tires = _new_player(_clips[TIRE_LOOP])
-	_load_hit = _new_player(_clips[LOAD_HIT])
-	_pallet.contact_monitor = true
-	_pallet.body_entered.connect(_on_load_contact)
+	for sound: int in [Sound.IDLE, Sound.POWER, Sound.PUMP, Sound.LOWER,
+			Sound.ROLL, Sound.SCRUB, Sound.VENT, Sound.AIR]:
+		var player := AudioStreamPlayer.new()
+		_loops[sound] = player
+		_levels[sound] = 0.0
+		add_child(player)
+	for index: int in 5:
+		_voices.append(_spatial_player(24.0))
+	_dock = _spatial_player(17.0)
+	_dock.position = Shell.DOCK + Vector3(0, 1.7, 1.0)
+	_truck.fork_struck.connect(_on_fork_struck)
+
+
+func set_loads(loads: Array) -> void:
+	for load: Pallet in _loads:
+		if is_instance_valid(load):
+			load.body_entered.disconnect(_on_load_contact.bind(load))
+			load.cargo_crushed.disconnect(_on_carton_break)
+	_loads.assign(loads)
+	_last_load_velocity.clear()
+	_tine_contacts.clear()
+	for load: Pallet in _loads:
+		load.contact_monitor = true
+		load.body_entered.connect(_on_load_contact.bind(load))
+		load.cargo_crushed.connect(_on_carton_break)
+
+
+func set_site(inside: bool, scenery: Array[Node], shed := Vector3.INF) -> void:
+	for prop: RigidBody3D in _site_props:
+		if not is_instance_valid(prop):
+			continue
+		if prop is Breakable:
+			prop.impact_break.disconnect(_on_carton_break)
+		elif prop is RackFrame:
+			prop.supports_broken.disconnect(_on_rack_fall)
+	_site_props.clear()
+	for prop: Node in scenery:
+		if prop is Breakable:
+			prop.impact_break.connect(_on_carton_break)
+			_site_props.append(prop)
+		elif prop is RackFrame:
+			prop.supports_broken.connect(_on_rack_fall)
+			_site_props.append(prop)
+	_inside = inside
+	_yard_ambience = shed != Vector3.INF
+	_dock.position = shed + Vector3.UP * 1.7 if _yard_ambience else Shell.DOCK + Vector3(0, 1.7, 1.0)
+	_dock_delay = _rng.randf_range(8.0, 16.0)
+	_impact_delay.clear()
+	for player: AudioStreamPlayer3D in _voices:
+		player.stop()
+	_dock.stop()
 
 
 func _physics_process(delta: float) -> void:
-	var mast_travel := absf(_mast.height - _last_height)
-	var tilt_travel := absf(_mast.tilt - _last_tilt)
-	var lifting := (absf(_controls.lift) > 0.01 and mast_travel > 0.0001
-		and mast_travel < 0.05)
-	var tilting := (absf(_controls.tilt) > 0.01 and tilt_travel > 0.0001
-		and tilt_travel < 0.05)
-	var enabled: bool = _controls.driving_enabled and not _truck.freeze
+	var height_change: float = _mast.height - _last_height
+	var tilt_change := absf(_mast.tilt - _last_tilt)
+	var attachment := Vector2(_mast.side_shift, _mast.half_spacing)
+	var adjusting := _last_attachment.distance_to(attachment) > 0.0001
+	var lifting: bool = _controls.lift > 0.01 and height_change > 0.0001 and height_change < 0.05
+	var lowering: bool = _controls.lift < -0.01 and height_change < -0.0001 and height_change > -0.05
+	var tilting := absf(_controls.tilt) > 0.01 and tilt_change > 0.0001 and tilt_change < 0.05
+	adjusting = adjusting and (absf(_controls.fork_shift) > 0.01 or absf(_controls.fork_spread) > 0.01)
 	_last_height = _mast.height
 	_last_tilt = _mast.tilt
-	_update_warning(delta, enabled)
+	_last_attachment = attachment
+	_update_warning(delta, _controls.driving_enabled and not _truck.freeze)
 
-	var sound: bool = enabled and _controls.sound_enabled
-	var speed := Vector2(_truck.linear_velocity.x, _truck.linear_velocity.z).length()
-	var scrub := clampf(_truck.tire_scrub / 2.5, 0.0, 1.0)
-	var tire_target := minf(maxf(0.0, speed - 0.15) * 0.027 + scrub * 0.075, 0.20)
-	var motor_target := 0.19 if lifting else 0.12
-	_motor_level = move_toward(_motor_level, motor_target if sound and (lifting or tilting) else 0.0, delta * 3.4)
-	_tire_level = move_toward(_tire_level, tire_target if sound and _truck.grounded else 0.0, delta * 2.4)
-	_set_loop(_motor, _motor_level, 1.0 if _controls.lift >= 0.0 else 0.83)
-	_set_loop(_tires, _tire_level, 0.70 + minf(speed, 6.0) * 0.12)
-
-	_impact_delay = maxf(0.0, _impact_delay - delta)
+	var sound := _is_working()
+	_age += delta
+	var load_kg := _carried_mass(sound and lifting)
+	_update_truck_mix(delta, sound, lifting, lowering, tilting or adjusting, load_kg)
+	_update_site_mix(delta, sound)
 	if not _controls.sound_enabled:
-		_load_hit.stop()
-	var tine_contact: bool = _pallet.get("tine_contact")
-	if sound and tine_contact and not _last_tine_contact and (lifting or tilting):
-		_play_hit(0.24)
-	_last_tine_contact = tine_contact
-	_last_pallet_velocity = _pallet.linear_velocity
+		for player: AudioStreamPlayer3D in _voices:
+			player.stop()
+		_dock.stop()
+	for load: Pallet in _loads:
+		_last_load_velocity[load] = load.linear_velocity
+
+
+func _carried_mass(play_chain: bool) -> float:
+	var kg := 0.0
+	for load: Pallet in _loads:
+		if load.tine_truck == _truck and load.tine_contact:
+			kg += load.mass
+			if load not in _tine_contacts:
+				_tine_contacts.append(load)
+				if play_chain:
+					_play_at(Sound.CHAIN, load.global_position, 0.40)
+		else:
+			_tine_contacts.erase(load)
+	return kg
+
+
+func _update_truck_mix(delta: float, sound: bool, lifting: bool, lowering: bool, trimming: bool, kg: float) -> void:
+	var speed := Vector2(_truck.linear_velocity.x, _truck.linear_velocity.z).length()
+	var travel := clampf(speed / 5.0, 0.0, 1.0)
+	var scrub := clampf((_truck.tire_scrub - 0.10) / 2.2, 0.0, 1.0)
+	var payload := clampf(kg / 1000.0, 0.0, 1.0)
+	var effort := clampf(_truck.drive_effort + (0.18 + 0.22 * payload if lifting else 0.0), 0.0, 1.0)
+	var rpm := clampf(travel * 0.63 + effort * 0.72, 0.0, 1.0)
+	var drift := 0.014 * sin(_age * 0.74) + 0.007 * sin(_age * 1.77)
+	var cab_gain := 1.06 if _controls.cab_view else 0.91
+	var lpg: bool = sound and _truck.profile_index == 0
+	_mix(Sound.IDLE, (0.44 - rpm * 0.26) * cab_gain if lpg else 0.0, 0.99 + rpm * 0.50 + drift, delta)
+	_mix(Sound.POWER, rpm * (0.14 + effort * 0.25) * cab_gain if lpg else 0.0,
+		0.83 + 0.66 * rpm + drift, delta)
+	var pump := (0.24 + 0.16 * payload) if lifting else (0.15 if trimming else 0.0)
+	_mix(Sound.PUMP, pump * cab_gain if sound else 0.0, 1.0 - 0.09 * payload + drift, delta)
+	_mix(Sound.LOWER, 0.25 * cab_gain if sound and lowering else 0.0, 0.97 + drift, delta)
+	var on_floor: bool = sound and _truck.grounded
+	_mix(Sound.ROLL, travel * 0.22 * cab_gain if on_floor else 0.0, 0.76 + travel * 0.57, delta)
+	var braking := clampf(_controls.brake_amount * travel, 0.0, 1.0)
+	_mix(Sound.SCRUB, minf(0.46, scrub * 0.39 + braking * 0.40) if on_floor else 0.0,
+		0.86 + 0.36 * scrub + drift, delta)
+
+
+func _update_site_mix(delta: float, sound: bool) -> void:
+	var threshold := clampf((_truck.global_position.distance_to(Shell.DOCK) - 0.5) / 7.0, 0.0, 1.0)
+	if _truck.global_position.z >= Shell.DOCK.z:
+		threshold *= 0.3
+	_mix(Sound.VENT, lerpf(0.08, 0.20, threshold) if sound and _inside else 0.0,
+		0.98 + 0.012 * sin(_age * 0.39), delta)
+	var air := 0.22 * (1.0 - threshold) if _inside else (0.26 if _yard_ambience else 0.0)
+	_mix(Sound.AIR, air if sound else 0.0,
+		0.98 + 0.029 * sin(_age * 0.53), delta)
+	if not sound or not (_inside or _yard_ambience):
+		return
+	_dock_delay -= delta
+	if _dock_delay <= 0.0:
+		_dock_delay = _rng.randf_range(17.0, 39.0)
+		_dock.stream = AudioBank.clip(Sound.DOCK, _next_take(Sound.DOCK), _inside)
+		_dock.pitch_scale = _rng.randf_range(0.83, 1.18)
+		_dock.volume_db = -14.0
+		_dock.play()
 
 
 func _update_warning(delta: float, enabled: bool) -> void:
@@ -81,69 +182,75 @@ func _update_warning(delta: float, enabled: bool) -> void:
 	_controls.stability_warning = _warning_time >= (0.05 if _controls.stability_warning else 0.10)
 
 
-func _on_load_contact(_body: Node) -> void:
-	if not _controls.driving_enabled or not _controls.sound_enabled:
+func _on_load_contact(body: Node, load: Pallet) -> void:
+	if not _is_working():
 		return
-	var impact := _last_pallet_velocity.length()
-	if impact >= 0.16:
-		_play_hit(clampf(impact * 0.65, 0.16, 1.0))
+	var velocity: Vector3 = _last_load_velocity.get(load, Vector3.ZERO)
+	if body is RigidBody3D:
+		velocity -= body.linear_velocity
+	var impact := velocity.length()
+	if impact > 0.20:
+		_play_at(Sound.WOOD, load.global_position, clampf(impact * 0.52, 0.16, 1.0))
 
 
-func _play_hit(strength: float) -> void:
-	if _impact_delay > 0.0:
+func _on_fork_struck(at: Vector3, strength: float) -> void:
+	_play_at(Sound.STEEL, at, strength)
+
+
+func _on_carton_break(carton: RigidBody3D) -> void:
+	_play_at(Sound.CARTON, carton.global_position, 0.89)
+
+
+func _on_rack_fall(frame: RigidBody3D, _feet: Array[CollisionShape3D], _direction: Vector3) -> void:
+	_play_at(Sound.RACK, frame.global_position, 1.0)
+
+
+func _is_working() -> bool:
+	return _controls.driving_enabled and _controls.sound_enabled and not _truck.freeze and not get_tree().paused
+
+
+func _play_at(sound: Sound, at: Vector3, strength: float) -> void:
+	if not _is_working() or _age < _impact_delay.get(sound, 0.0):
 		return
-	_impact_delay = 0.16
-	_load_hit.volume_db = linear_to_db(strength * 0.50)
-	_load_hit.play()
+	_impact_delay[sound] = _age + (0.27 if sound == Sound.RACK else 0.11)
+	for voice: AudioStreamPlayer3D in _voices:
+		if not voice.playing:
+			voice.stream = AudioBank.clip(sound, _next_take(sound), _inside)
+			voice.position = at
+			voice.pitch_scale = _rng.randf_range(0.94, 1.06)
+			voice.volume_db = linear_to_db(strength * 0.66)
+			voice.play()
+			return
 
 
-func _new_player(stream: AudioStreamWAV) -> AudioStreamPlayer:
-	var player := AudioStreamPlayer.new()
-	player.stream = stream
+func _next_take(sound: Sound) -> int:
+	var take := _rng.randi_range(0, 2)
+	if _variant.has(sound):
+		take = (_variant[sound] + _rng.randi_range(1, 2)) % 3
+	_variant[sound] = take
+	return take
+
+
+func _spatial_player(reach: float) -> AudioStreamPlayer3D:
+	var player := AudioStreamPlayer3D.new()
+	player.top_level = true
+	player.max_distance = reach
+	player.unit_size = 3.5
 	add_child(player)
 	return player
 
 
-func _set_loop(player: AudioStreamPlayer, level: float, pitch: float) -> void:
+func _mix(sound: Sound, target: float, pitch: float, delta: float) -> void:
+	var player := _loops[sound]
+	var level := move_toward(_levels[sound], target, delta * (2.2 if target > _levels[sound] else 1.6))
+	_levels[sound] = level
 	if level <= 0.001:
-		if player.playing:
-			player.stop()
+		player.stop()
 		return
 	player.pitch_scale = pitch
 	player.volume_db = linear_to_db(level)
 	if not player.playing:
-		player.play()
-
-
-static func _make_clip(kind: int) -> AudioStreamWAV:
-	var frames := MIX_RATE / 2 if kind != LOAD_HIT else MIX_RATE / 5
-	var bytes := PackedByteArray()
-	bytes.resize(frames * 2)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 211 + kind
-	var filtered_noise := 0.0
-	for i: int in frames:
-		var t := float(i) / MIX_RATE
-		filtered_noise = lerpf(filtered_noise, rng.randf_range(-1.0, 1.0), 0.22)
-		var sample := 0.0
-		match kind:
-			MAST_LOOP:
-				sample = (0.47 * sin(TAU * 138.0 * t) + 0.22 * sin(TAU * 276.0 * t)
-					+ 0.10 * sin(TAU * 414.0 * t)) * (0.86 + 0.12 * cos(TAU * 18.0 * t))
-			TIRE_LOOP:
-				var seam := clampf(minf(t, 0.50 - t) * 160.0, 0.0, 1.0)
-				sample = filtered_noise * seam * 0.94 + sin(TAU * 64.0 * t) * 0.12
-			LOAD_HIT:
-				var envelope := minf(1.0, t * 600.0) * exp(-25.0 * t)
-				sample = (sin(TAU * 96.0 * t) * 0.53 + sin(TAU * 192.0 * t) * 0.15
-					+ filtered_noise * 0.50) * envelope
-		bytes.encode_s16(i * 2, roundi(clampf(sample, -1.0, 1.0) * 32767.0))
-
-	var stream := AudioStreamWAV.new()
-	stream.format = AudioStreamWAV.FORMAT_16_BITS
-	stream.mix_rate = MIX_RATE
-	stream.data = bytes
-	if kind != LOAD_HIT:
-		stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
-		stream.loop_end = frames
-	return stream
+		var stream: AudioStreamWAV = AudioBank.clip(sound)
+		player.stream = stream
+		var loop_duration := float(stream.loop_end) / stream.mix_rate
+		player.play(_rng.randf() * loop_duration)

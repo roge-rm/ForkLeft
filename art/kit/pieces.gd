@@ -27,7 +27,7 @@ static func pallet(b: Kit.Builder, centre: Vector3, size: Vector3, slot_top: flo
 
 ## 2 x 2 kraft cartons per layer on top of `base`, filling `footprint` (x, z).
 static func cartons(b: Kit.Builder, base: Vector3, footprint: Vector2, height: float, layers := 1,
-		basis := Basis.IDENTITY, edge := Kit.MEDIUM) -> void:
+		basis := Basis.IDENTITY, edge := Kit.MEDIUM, colour := Kit.CARTON) -> void:
 	var gap := 0.012
 	var cell := Vector3(footprint.x * 0.5 - gap, height / layers - gap, footprint.y * 0.5 - gap)
 	for layer: int in layers:
@@ -35,25 +35,18 @@ static func cartons(b: Kit.Builder, base: Vector3, footprint: Vector2, height: f
 		for ix: float in [-0.25, 0.25]:
 			for iz: float in [-0.25, 0.25]:
 				var at := base + basis * Vector3(ix * footprint.x, y, iz * footprint.y)
-				b.box(at, cell, Kit.CARTON, edge, basis)
+				b.box(at, cell, colour, edge, basis)
 				# Ivory tape across the top and down the near side.
 				b.box(at + basis * Vector3(0, cell.y * 0.5 + 0.002, 0), Vector3(0.06, 0.004, cell.z + 0.004),
 					Kit.TAPE, 0.0, basis)
 
 
-## Pallet with a carton load, used to stock racks and staging areas. Sharp edges keep it light.
-static func stocked_pallet(b: Kit.Builder, centre: Vector3, basis := Basis.IDENTITY, layers := 2) -> void:
-	var size := Vector3(0.84, 0.0, 1.0)
-	pallet(b, centre, size, 0.11, basis, 0.0, 0.09, 0.08)
-	cartons(b, centre + basis * Vector3(0, 0.155, 0), Vector2(0.80, 0.94), 0.26 * layers, layers, basis, 0.0)
-
-
 ## Back-to-back ink-blue pallet racking that fills a box of `size` centred on `centre`.
 ## The long side runs along Z. `aisle` is -1 or 1 for the side facing the main aisle.
-## `levels` lists beam heights; stock sits on the floor and on each beam below the top.
+## `levels` lists beam heights. Lower beams carry a thin shelf deck.
 ## Bay numbers are stencilled on the aisle beams and repeated on the aisle floor.
 static func rack_block(parent: Node3D, label: String, centre: Vector3, size: Vector3, aisle: float,
-		bays: int, levels: Array[float], letter := "", first_bay := 1) -> Node3D:
+		bays: int, levels: Array[float], letter := "", first_bay := 1, show_aisle := true, foot_height := 0.0) -> Node3D:
 	var b := Kit.Builder.new()
 	var floor_y := centre.y - size.y * 0.5
 	var half := size * 0.5
@@ -64,8 +57,9 @@ static func rack_block(parent: Node3D, label: String, centre: Vector3, size: Vec
 		var z := -length * 0.5 + length * i / bays
 		var end_frame := i == 0 or i == bays
 		for x: float in rows_x:
-			b.box(Vector3(x, half.y, z), Vector3(post, size.y, post), Kit.INK, Kit.LIGHT)
-			b.box(Vector3(x, 0.01, z), Vector3(post + 0.05, 0.02, post + 0.05), Kit.INK_DEEP, Kit.LIGHT)
+			b.box(Vector3(x, (size.y + foot_height) * 0.5, z), Vector3(post, size.y - foot_height, post), Kit.INK, Kit.LIGHT)
+			if foot_height == 0.0:
+				b.box(Vector3(x, 0.01, z), Vector3(post + 0.05, 0.02, post + 0.05), Kit.INK_DEEP, Kit.LIGHT)
 		# Yellow column guards on the aisle side of every upright.
 		var guard_x := aisle * (half.x - post * 0.5)
 		b.box(Vector3(guard_x + aisle * 0.02, 0.2, z), Vector3(0.07, 0.4, post + 0.07), Kit.ENAMEL, Kit.LIGHT)
@@ -83,7 +77,7 @@ static func rack_block(parent: Node3D, label: String, centre: Vector3, size: Vec
 					var along := to - from
 					var tilt := Basis(Vector3.FORWARD, atan2(along.x, along.y))
 					b.box((from + to) * 0.5, Vector3(0.04, along.length(), 0.035), Kit.INK_LIGHT, Kit.LIGHT, tilt)
-	# Beams and stock.
+	# Beams and shelf decks.
 	var bay_length := length / bays
 	var beam := 0.13
 	for level: float in levels:
@@ -92,20 +86,9 @@ static func rack_block(parent: Node3D, label: String, centre: Vector3, size: Vec
 				var z := -length * 0.5 + bay_length * (bay + 0.5)
 				b.box(Vector3(x, level - beam * 0.5 + 0.045, z), Vector3(0.06, beam, bay_length - post), Kit.INK,
 					Kit.LIGHT)
-	var stock_levels: Array[float] = [0.0]
 	for level: float in levels:
 		if level < levels.back():
-			stock_levels.append(level + 0.045)
-	for level: float in stock_levels:
-		for row: float in [-1.0, 1.0]:
-			for bay: int in bays:
-				for slot: float in [-0.25, 0.25]:
-					var z := -length * 0.5 + bay_length * (bay + 0.5 + slot)
-					if bay_length < 1.6 and slot > 0.0:
-						continue
-					var at := Vector3(row * half.x * 0.5, level, z if bay_length >= 1.6 else z + bay_length * 0.25)
-					var layers := 2 if level == 0.0 or size.y > 2.0 else 1
-					stocked_pallet(b, at, Basis(Vector3.UP, PI * 0.5), layers)
+			b.box(Vector3(0, level + 0.005, 0), Vector3(size.x - post, 0.08, length), Kit.INK_LIGHT, Kit.LIGHT)
 	var holder := b.build(parent, label)
 	holder.position = Vector3(centre.x, floor_y, centre.z)
 	var face_x := aisle * (half.x + 0.004)
@@ -123,7 +106,7 @@ static func rack_block(parent: Node3D, label: String, centre: Vector3, size: Vec
 			var floor_tag := Kit.label(number, 0.34, Kit.IVORY, true, true)
 			floor_tag.position = Vector3(aisle * (half.x + 0.5), 0.012, bay_z)
 			holder.add_child(floor_tag)
-	if letter != "":
+	if show_aisle and letter != "":
 		aisle_panel(holder, letter, Vector3(aisle * (half.x - 0.34), minf(size.y - 0.42, 1.78), half.z + 0.02), 0.62)
 	return holder
 
@@ -166,10 +149,9 @@ static func column(b: Kit.Builder, base: Vector3, height: float) -> void:
 
 ## Dock door on a wall face. `base` is the floor point on the wall face, `inward`
 ## the floor direction into the building. Stays within 6 cm of the wall face.
-static func dock_door(parent: Node3D, label: String, base: Vector3, inward: Vector3, number := "") -> Node3D:
+static func dock_door(parent: Node3D, label: String, base: Vector3, inward: Vector3, number := "", open := false, height := 3.7) -> Node3D:
 	var b := Kit.Builder.new()
 	var width := 2.6
-	var height := 2.3
 	# Frame and roller door in local space: X along the wall, +Z into the building.
 	for side: float in [-1.0, 1.0]:
 		b.box(Vector3(side * (width * 0.5 + 0.08), height * 0.5, 0.03), Vector3(0.16, height, 0.06), Kit.INK, Kit.LIGHT)
@@ -177,9 +159,11 @@ static func dock_door(parent: Node3D, label: String, base: Vector3, inward: Vect
 		b.box(Vector3(side * (width * 0.5 - 0.2), 0.35, 0.025), Vector3(0.2, 0.3, 0.05), Kit.TIRE, Kit.LIGHT)
 		b.box(Vector3(side * (width * 0.5 - 0.2), 0.52, 0.025), Vector3(0.2, 0.04, 0.05), Kit.ENAMEL, 0.0)
 	b.box(Vector3(0, height + 0.15, 0.03), Vector3(width + 0.32, 0.3, 0.06), Kit.INK, Kit.LIGHT)
-	b.box(Vector3(0, height * 0.5 + 0.2, 0.01), Vector3(width, height - 0.4, 0.02), Kit.IVORY_DARK, 0.0)
-	for slat: int in range(1, 9):
-		b.box(Vector3(0, 0.4 + slat * (height - 0.4) / 9.0, 0.022), Vector3(width - 0.04, 0.014, 0.006), Kit.WALL)
+	if not open:
+		b.box(Vector3(0, height * 0.5 + 0.2, 0.01), Vector3(width, height - 0.4, 0.02), Kit.IVORY_DARK, 0.0)
+		for slat: int in range(1, 9):
+			b.box(Vector3(0, 0.4 + slat * (height - 0.4) / 9.0, 0.022), Vector3(width - 0.04, 0.014, 0.006), Kit.WALL)
+
 	# Dock leveller plate with a yellow and ink hazard edge.
 	b.box(Vector3(0, 0.006, 0.6), Vector3(width - 0.3, 0.012, 1.1), Kit.STEEL, 0.0)
 	for stripe: int in 7:

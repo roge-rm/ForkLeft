@@ -16,7 +16,7 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	root.size = Vector2i(450, 900)
+	root.size = Vector2i(800, 450)
 	_race = MAIN.instantiate()
 	_race.best_path = "user://test-timed-jobs-%d.cfg" % Time.get_ticks_usec()
 	_race.options_path = _race.best_path + ".options"
@@ -25,10 +25,17 @@ func _run() -> void:
 	_pallet = _race.pallet
 	_controls = _race.controls
 	_camera = _race.get_node("CameraRig")
+	if "--switchback" in OS.get_cmdline_user_args():
+		for profile in 2:
+			await _drive_switchback(profile)
+		DirAccess.remove_absolute(_race.best_path)
+		DirAccess.remove_absolute(_race.options_path)
+		quit(mini(_failures, 1))
+		return
 	_expect(_race.phase == Dispatch.Phase.READY and not _controls.driving_enabled, "Job waits for Start")
-	_send_pedal_touch(0.26, true)
+	_send_pedal_touch(0.40, true)
 	_expect(is_zero_approx(_controls.drive), "Throttle is held before Start")
-	_send_pedal_touch(0.26, false)
+	_send_pedal_touch(0.40, false)
 	_key(KEY_ENTER, true, true)
 	_key(KEY_ENTER, false)
 	await _steps(3)
@@ -47,6 +54,10 @@ func _run() -> void:
 
 
 func _drive_job(index: int, cab: bool) -> void:
+	if _race.phase != Dispatch.Phase.READY:
+		_key(KEY_ESCAPE, true)
+		_key(KEY_ESCAPE, false)
+		await _steps(3)
 	var job := Dispatch.JOBS[index]
 	var raised := index == 1
 	var pickup: Vector3 = job.pickup
@@ -64,9 +75,9 @@ func _drive_job(index: int, cab: bool) -> void:
 	_key(KEY_ENTER, false)
 	await _steps(45)
 	_expect(_race.phase == Dispatch.Phase.RUNNING and _race.elapsed > 0.5, "Enter starts the job")
-	_send_pedal_touch(0.26, true)
+	_send_pedal_touch(0.40, true)
 	_expect(_controls.drive > 0.15 and _controls.drive < 0.40, "Touch pedal can creep")
-	_send_pedal_touch(0.26, false)
+	_send_pedal_touch(0.40, false)
 
 	if raised:
 		await _lift(1.0, 72)
@@ -83,7 +94,7 @@ func _drive_job(index: int, cab: bool) -> void:
 		await _lift(-1.0, 93)
 		await _steps(30)
 	_expect(_pallet.position.y > 0.10, "Pallet is clear of the floor and shelf: " + job.id)
-	var turn_start := -1.55 if raised else 2.0
+	var turn_start := -0.55 if raised else 3.0
 	await _move_until(-0.55, func() -> bool: return _truck.position.z > turn_start)
 	var sign := 1.0 if raised else -1.0
 	_controls.steer = sign
@@ -107,6 +118,87 @@ func _drive_job(index: int, cab: bool) -> void:
 	_expect(is_equal_approx(_race.elapsed, finished_time), "Finish stops the clock")
 	var saved := ConfigFile.new()
 	_expect(saved.load(_race.best_path) == OK and saved.has_section_key("times", job.id), "Local best persisted per job")
+
+
+func _drive_switchback(profile: int) -> void:
+	if _race.phase != Dispatch.Phase.READY:
+		_race.hud.dispatch_pressed.emit()
+		await _steps(3)
+	_race.select_truck(profile)
+	# Open the course through each of its normal selection paths.
+	if profile == 0:
+		_race.hud._switchback.pressed.emit()
+	else:
+		_key(KEY_7, true)
+		_key(KEY_7, false)
+	await _steps(3)
+	var job := Dispatch.SWITCHBACK_JOB
+	var pickup: Vector3 = job.pickup
+	var bay: Vector3 = job.bay
+	var saved := ConfigFile.new()
+	saved.load(_race.best_path)
+	var previous := float(saved.get_value("times", job.id, INF))
+	_expect(_race.jobs[_race.job_index].id == job.id and not _race.hud._lessons.visible,
+		"Switchback opens as a timed race")
+	_camera.set_cab_view(profile == 1)
+	_race.start_or_restart()
+	await _steps(45)
+	var extension: RigidBody3D = _race.warehouse.get_node("SwitchbackRacks/NorthExtension1")
+	var extension_spawn := extension.position
+	_expect(not extension.freeze, "Switchback extension is physical during the race")
+	await _lift(1.0, 72)
+	await _move_until(0.50, func() -> bool: return _truck.position.z < pickup.z + 3.4)
+	await _move_until(0.26, func() -> bool: return _truck.position.z < _pallet.position.z + 1.67)
+	await _brake()
+	await _lift(1.0, 40)
+	_controls.tilt = 1.0
+	await _steps(16)
+	_controls.tilt = 0.0
+	_expect(_race.collected, "Switchback pallet is lifted off the shelf")
+	await _move_until(-0.45, func() -> bool: return _truck.position.z > pickup.z + 3.25)
+	await _brake()
+	await _lift(-1.0, 80)
+	_expect(_pallet.position.y > 0.10, "Switchback pallet stays clear at travel height")
+
+	var turn_z := -0.85 if profile == 0 else -0.20
+	await _move_until(-0.45, func() -> bool: return _truck.position.z > turn_z)
+	_controls.steer = 1.0
+	await _move_until(-0.36, func() -> bool: return _truck.rotation.y > 1.54, 270)
+	_controls.steer = 0.0
+	var turn_x := 5.1 if profile == 0 else 5.75
+	await _move_until(-0.34, func() -> bool: return _truck.position.x > turn_x, 360)
+	_controls.steer = -1.0
+	await _move_until(-0.34, func() -> bool: return _truck.rotation.y < 0.04, 270)
+	_controls.steer = 0.0
+	await _move_until(-0.30, func() -> bool: return _pallet.position.z > bay.z - 0.14, 630)
+	await _brake()
+	_expect(absf(_pallet.position.x - bay.x) < 0.65 and absf(_pallet.position.z - bay.z) < 0.55,
+		"Switchback pallet reaches bay with both turns, pallet at %s" % _pallet.position)
+	_controls.tilt = -1.0
+	await _steps(16)
+	_controls.tilt = 0.0
+	await _lift(-1.0, 60)
+	await _steps(30)
+	await _move_until(-0.24, func() -> bool: return _race.mast.pallet_is_clear(_pallet), 135)
+	await _brake()
+	await _steps(45)
+	_expect(_race.phase == Dispatch.Phase.FINISHED, "Completed Switchback with profile %d, pallet at %s" % [
+		profile, _pallet.position])
+	_expect(saved.load(_race.best_path) == OK and is_equal_approx(
+		float(saved.get_value("times", job.id, 0.0)), minf(previous, _race.elapsed)),
+		"Switchback time is saved")
+	extension.position += Vector3.BACK
+	_race.start_or_restart()
+	await _steps(3)
+	_expect(extension.position.distance_to(extension_spawn) < 0.03 and not _race.collected,
+		"Restart restores Switchback racks and pickup")
+	_race.hud.dispatch_pressed.emit()
+	await _steps(3)
+	_race.select_job(0)
+	await _steps(3)
+	_expect(not _race.warehouse.has_node("SwitchbackRacks"), "Other jobs keep their original rack layout")
+	if _failures == 0:
+		print("Delivered Switchback with profile %d." % profile)
 
 
 func _check_delivery_rules() -> void:
@@ -141,11 +233,11 @@ func _check_cab_view() -> void:
 	_key(KEY_C, true)
 	_key(KEY_C, false)
 	await _steps(3)
-	var cutoff: float = _controls._regions.lift.position.y - 32.0
+	_expect(_camera.camera.keep_aspect == Camera3D.KEEP_HEIGHT, "Landscape keeps the vertical field of view")
 	_expect(_camera.in_cab and _controls.fork_cues.size() == 2, "Cab has two fork-tip cues")
 	for point: Vector2 in _controls.fork_cues:
-		_expect(point.y > 0.0 and point.y < cutoff and point.x > 0.0 and point.x < _controls.size.x,
-			"Floor fork cue %s is visible above controls at %.0f in %s" % [point, cutoff, _controls.size])
+		_expect(_controls._fork_cue_visible(point),
+			"Floor fork cue %s avoids the controls in %s" % [point, _controls.size])
 	_key(KEY_B, true)
 	await _steps(3)
 	_expect(_controls.fork_cues.is_empty() and _camera.camera.global_basis.z.dot(_truck.global_basis.z) < -0.99,

@@ -1,0 +1,184 @@
+extends SceneTree
+
+const Truck := preload("res://scripts/truck.gd")
+const TruckScene := preload("res://scenes/truck.tscn")
+
+class Controls extends Node3D:
+	var steer := 0.0
+	var drive := 0.0
+	var brake_amount := 1.0
+	var lift := 0.0
+	var tilt := 0.0
+
+var _fixture: Node3D
+var _truck: Truck
+var _controls: Controls
+var _failures := 0
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
+	for profile in 2:
+		await _setup(profile)
+		var body: MeshInstance3D = _truck.get_node("TruckArt/Body/Body")
+		await _check_locks(body, "flat")
+		var rear: Node3D = _truck.get_node("Wheels/RearRight")
+		var wheel_at := rear.global_position
+		_slab(Vector3(wheel_at.x, 0.045, wheel_at.z), Vector3(0.44, 0.09, 0.44))
+		await _steps(85)
+		_expect(absf(_truck.rear_axle_roll) > 0.04, "Rear axle rocks up on its raised wheel")
+		await _check_locks(body, "raised rear tire")
+
+		await _setup(profile)
+		var front: Node3D = _truck.get_node("Wheels/FrontLeft")
+		wheel_at = front.global_position
+		_slab(Vector3(wheel_at.x, 0.055, wheel_at.z), Vector3(0.44, 0.11, 0.44))
+		await _steps(85)
+		await _check_locks(_truck.get_node("TruckArt/Body/Body"), "raised front tire")
+
+		await _setup(profile)
+		front = _truck.get_node("Wheels/FrontLeft")
+		wheel_at = front.global_position
+		var top := Vector3(wheel_at.x, 0.082, wheel_at.z)
+		var ramp_basis := Basis.from_euler(Vector3(0.29, 0.0, 0.23))
+		var ramp := _slab(top - ramp_basis.y * 0.15, Vector3(0.62, 0.3, 0.62))
+		ramp.basis = ramp_basis
+		await _steps(85)
+		_check_tread(front, top, ramp_basis.y)
+
+		await _setup(profile, Vector3(0.16, 0.0, 0.12))
+		_controls.steer = 1.0
+		await _steps(35)
+		var slope: Node3D = _fixture.get_node("Floor")
+		for wheel: Node3D in _truck.wheels.get_children():
+			_check_tread(wheel, slope.to_global(Vector3.UP * 0.15), slope.global_basis.y)
+	_fixture.queue_free()
+	await process_frame
+	if _failures == 0:
+		print("Wheel clearance passed: both trucks, full lock, articulated rear tire and sloping floor.")
+	quit(mini(_failures, 1))
+
+
+func _check_locks(body: MeshInstance3D, label: String) -> void:
+	var faces := body.mesh.get_faces()
+	for steer: float in [0.0, -0.5, 0.5, -1.0, 1.0]:
+		_controls.steer = steer
+		await _steps(18)
+		await process_frame
+		for wheel: Node3D in _truck.wheels.get_children():
+			var rear := wheel.position.z > 0.0
+			var radius := Truck.REAR_WHEEL_RADIUS if rear else Truck.FRONT_WHEEL_RADIUS
+			var width := Truck.REAR_WHEEL_WIDTH if rear else Truck.FRONT_WHEEL_WIDTH
+			var tire: Node3D = wheel.get_child(0)
+			_expect(not _cuts_tire(faces, tire.global_transform.affine_inverse() * body.global_transform, radius, width),
+				"Truck %d %s clears the body at steer %.1f on %s" % [_truck.profile_index, wheel.name, steer, label])
+			_check_axle(tire, rear, radius, width)
+
+
+func _check_axle(tire: Node3D, rear: bool, radius: float, width: float) -> void:
+	var axle: Node3D = _truck.get_node("TruckArt/RearAxle" if rear else "TruckArt/FrontAxle")
+	var beam: MeshInstance3D = axle.get_node("Beam")
+	var mount: MeshInstance3D = axle.get_node("Mount")
+	var wheel: Node3D = tire.get_parent()
+	var link: MeshInstance3D = axle.get_node("LeftLink" if wheel.position.x < 0 else "RightLink")
+	var joint: Node3D = tire.get_node("Spindle/AxleJoint")
+	_expect(_distance_to_link_end(link, joint.global_position) < 0.02,
+		"Outer link stays attached to the visible wheel hub")
+	_expect(_distance_to_link_end(beam, link.to_global(Vector3.DOWN * 0.5)) < 0.025,
+		"Outer link stays attached to the centre beam")
+	_expect(_distance_to_link_end(mount, beam.global_position) < 0.02, "Axle beam stays attached to its chassis mount")
+	for piece: MeshInstance3D in [link, beam]:
+		_expect(not _cuts_tire(piece.mesh.get_faces(), tire.global_transform.affine_inverse() * piece.global_transform,
+			radius, width), "Axle hardware clears the tire tread")
+
+
+func _distance_to_link_end(link: MeshInstance3D, at: Vector3) -> float:
+	return minf(link.to_global(Vector3.UP * 0.5).distance_to(at),
+		link.to_global(Vector3.DOWN * 0.5).distance_to(at))
+
+
+func _cuts_tire(faces: PackedVector3Array, transform: Transform3D, radius: float, width: float) -> bool:
+	var inside_radius := radius - 0.005
+	for i in range(0, faces.size(), 3):
+		var a := transform * faces[i]
+		var b := transform * faces[i + 1]
+		var c := transform * faces[i + 2]
+		if minf(a.x, minf(b.x, c.x)) > radius or maxf(a.x, maxf(b.x, c.x)) < -radius:
+			continue
+		if minf(a.z, minf(b.z, c.z)) > radius or maxf(a.z, maxf(b.z, c.z)) < -radius:
+			continue
+		for section: float in [-0.4 * width, 0.0, 0.4 * width]:
+			var points := PackedVector3Array()
+			_slice_edge(a, b, section, points)
+			_slice_edge(b, c, section, points)
+			_slice_edge(c, a, section, points)
+			if points.size() >= 2:
+				var centre := Vector3(0, section, 0)
+				var near := Geometry3D.get_closest_point_to_segment(centre, points[0], points[1])
+				if centre.distance_squared_to(near) < inside_radius * inside_radius:
+					return true
+	return false
+
+
+func _slice_edge(a: Vector3, b: Vector3, level: float, points: PackedVector3Array) -> void:
+	if (a.y <= level and b.y > level) or (b.y <= level and a.y > level):
+		points.append(a.lerp(b, inverse_lerp(a.y, b.y, level)))
+
+
+func _check_tread(wheel: Node3D, at: Vector3, normal: Vector3) -> void:
+	var tire: Node3D = wheel.get_child(0)
+	var tread: MeshInstance3D = tire.get_child(0).get_child(0)
+	var faces := tread.mesh.get_faces()
+	var depth := INF
+	for point: Vector3 in faces:
+		depth = minf(depth, (tread.to_global(point) - at).dot(normal))
+	_expect(absf(depth) < 0.006,
+		"Truck %d %s keeps the tread at the ramp surface (%.3f m)" % [_truck.profile_index, wheel.name, depth])
+
+
+func _setup(profile: int, slope := Vector3.ZERO) -> void:
+	if is_instance_valid(_fixture):
+		_fixture.queue_free()
+		await process_frame
+	_fixture = Node3D.new()
+	var floor := _slab(Vector3(0, -0.15, 5), Vector3(32, 0.3, 32))
+	floor.name = "Floor"
+	floor.rotation = slope
+	_controls = Controls.new()
+	_controls.name = "DriveInput"
+	_fixture.add_child(_controls)
+	_truck = TruckScene.instantiate()
+	if slope != Vector3.ZERO:
+		_truck.basis = floor.basis
+		_controls.lift = 1.0
+	_fixture.add_child(_truck)
+	root.add_child(_fixture)
+	_truck.apply_profile(profile)
+	await _steps(90)
+	_controls.lift = 0.0
+
+
+func _slab(at: Vector3, size: Vector3) -> StaticBody3D:
+	var floor := StaticBody3D.new()
+	floor.position = at
+	var shape := BoxShape3D.new()
+	shape.size = size
+	var collider := CollisionShape3D.new()
+	collider.shape = shape
+	floor.add_child(collider)
+	_fixture.add_child(floor)
+	return floor
+
+
+func _steps(count: int) -> void:
+	for frame in count:
+		await physics_frame
+
+
+func _expect(condition: bool, message: String) -> void:
+	if not condition:
+		_failures += 1
+		printerr(message)

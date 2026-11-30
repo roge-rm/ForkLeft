@@ -1,0 +1,341 @@
+extends Control
+
+const GAME := preload("res://scenes/main.tscn")
+const Dispatch := preload("res://scripts/dispatch.gd")
+const HUD := preload("res://scripts/job_hud.gd")
+const Kit := preload("res://art/kit/service_kit.gd")
+const Operator := preload("res://art/kit/operator_art.gd")
+const ScreenInsets := preload("res://scripts/screen_insets.gd")
+const WorkRadio := preload("res://scripts/work_radio.gd")
+const ICON := preload("res://art/kit/launcher.svg")
+const INK := Color("172640")
+const PANEL := Color("23395B")
+const LINE := Color("536580")
+const IVORY := Color("EFE8D6")
+const ENAMEL := Color("E8B923")
+
+enum Page { SPLASH, HOME, OPERATOR, SETTINGS, GAME }
+
+var options_path := Dispatch.OPTIONS_PATH
+var career_path := Dispatch.Career.SAVE_PATH
+var splash_seconds := 1.1
+var _options := ConfigFile.new()
+var _background: ColorRect
+var _page: MarginContainer
+var _screen := Page.SPLASH
+var _game: Dispatch
+var _radio: WorkRadio
+var _preview: Operator
+
+
+func _ready() -> void:
+	_options.load(options_path)
+	_background = ColorRect.new()
+	_background.color = INK
+	_background.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(_background)
+	_background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	resized.connect(_update_margins)
+	var page := _new_page(Page.SPLASH)
+	var brand := _column(page, 8)
+	_brand(brand, 186)
+	var version := _label(brand, str(ProjectSettings.get_setting("application/config/version")), 19)
+	version.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	get_tree().create_timer(splash_seconds).timeout.connect(_finish_splash)
+
+
+func _input(event: InputEvent) -> void:
+	if _screen != Page.SPLASH:
+		return
+	if (event is InputEventScreenTouch or event is InputEventMouseButton or event is InputEventKey) and event.is_pressed():
+		_finish_splash()
+		get_viewport().set_input_as_handled()
+
+
+func _unhandled_key_input(event: InputEvent) -> void:
+	if _screen != Page.GAME and event.pressed and not event.echo and event.physical_keycode == KEY_ESCAPE:
+		_back()
+		get_viewport().set_input_as_handled()
+
+
+func _notification(what: int) -> void:
+	if what == NOTIFICATION_WM_GO_BACK_REQUEST and _screen != Page.GAME:
+		_back()
+	elif what == NOTIFICATION_APPLICATION_RESUMED and is_node_ready():
+		_update_margins()
+
+
+func _back() -> void:
+	match _screen:
+		Page.SPLASH:
+			_finish_splash()
+		Page.SETTINGS, Page.OPERATOR:
+			for popup: PopupMenu in _page.find_children("*", "PopupMenu", true, false):
+				if popup.visible:
+					popup.hide()
+					return
+			_show_home()
+		Page.HOME:
+			get_tree().quit()
+
+
+func _finish_splash() -> void:
+	if _screen != Page.SPLASH:
+		return
+	_radio = WorkRadio.new()
+	_radio.name = "WorkRadio"
+	_radio.enabled = _play_option("music", true)
+	add_child(_radio)
+	_show_home()
+
+
+func _show_home() -> void:
+	var page := _new_page(Page.HOME)
+	var row := _row(page, 48)
+	var brand := _column(row, 14)
+	brand.alignment = BoxContainer.ALIGNMENT_CENTER
+	_brand(brand, 176)
+	var buttons := _column(row, 9)
+	buttons.custom_minimum_size.x = 248
+	var contracts := _button(buttons, "Contracts", func() -> void: _start_mode(HUD.PAID_SHIFT), true)
+	_button(buttons, "Practice", func() -> void: _start_mode(HUD.FIRST_LESSON))
+	_button(buttons, "Time trials", func() -> void: _start_mode(0))
+	_button(buttons, "Operator", _show_operator)
+	_button(buttons, "Settings", _show_settings)
+	contracts.grab_focus()
+
+
+func _show_settings() -> void:
+	var page := _new_page(Page.SETTINGS)
+	var column := _column(page, 10)
+	column.custom_minimum_size.x = 344.0
+	_label(column, "Settings", 30)
+	_toggle(column, "Music", _play_option("music", true), func(value: bool) -> void:
+		_set_play_option("music", value)
+		_radio.enabled = value)
+	_toggle(column, "Effects", _play_option("sound", true),
+		func(value: bool) -> void: _set_play_option("sound", value))
+	_select(column, "Camera", ["Chase", "Cab"], int(_play_option("cab", false)),
+		func(index: int) -> void: _set_play_option("cab", index == 1))
+	_button(column, "Back", _show_home)
+
+
+func _show_operator() -> void:
+	var page := _new_page(Page.OPERATOR)
+	var row := _row(page, 24)
+	_build_preview(row)
+	var column := _column(row, 7)
+	column.custom_minimum_size.x = 286.0
+	_label(column, "Operator", 30)
+	var profile := Operator.read_profile(_options)
+	_preview.dress(profile)
+	for field: String in Operator.CHOICES:
+		var title: String = {"skin": "Skin tone", "style": "Hair style", "hair": "Hair colour",
+			"workwear": "Workwear", "vest": "Hi-vis vest"}[field]
+		_select(column, title, Operator.CHOICES[field], profile[field], _dress_operator.bind(field))
+	_button(column, "Back", _show_home)
+
+
+func _dress_operator(index: int, field: String) -> void:
+	_options.set_value("operator", field, index)
+	_save_options()
+	_preview.dress(Operator.read_profile(_options))
+
+
+func _build_preview(parent: Control) -> void:
+	var panel := SubViewportContainer.new()
+	panel.name = "OperatorPreview"
+	panel.custom_minimum_size = Vector2(260, 344)
+	panel.stretch = true
+	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	parent.add_child(panel)
+	var preview := SubViewport.new()
+	preview.own_world_3d = true
+	preview.handle_input_locally = false
+	panel.add_child(preview)
+	var environment := WorldEnvironment.new()
+	var studio := Environment.new()
+	studio.background_mode = Environment.BG_COLOR
+	studio.background_color = Color("847F76")
+	studio.ambient_light_source = Environment.AMBIENT_SOURCE_COLOR
+	studio.ambient_light_color = Color("F1EBE1")
+	studio.ambient_light_energy = 0.72
+	environment.environment = studio
+	preview.add_child(environment)
+	var light := DirectionalLight3D.new()
+	light.rotation_degrees = Vector3(-38, -36, 0)
+	light.light_energy = 0.65
+	preview.add_child(light)
+	var seat := Kit.Builder.new()
+	seat.box(Vector3(0, 0.13, 0.30), Vector3(0.12, 0.29, 0.25), Kit.MAST, 0.014)
+	seat.box(Vector3(0, 0.38, 0.25), Vector3(0.48, 0.12, 0.45), Kit.SEAT, 0.022)
+	seat.box(Vector3(0, 0.62, 0.48), Vector3(0.47, 0.39, 0.12), Kit.SEAT, 0.022)
+	seat.box(Vector3(0, 0.255, -0.25), Vector3(0.60, 0.06, 0.69), Kit.MAST, 0.012)
+	seat.box(Vector3(0, 0.11, -0.25), Vector3(0.35, 0.23, 0.43), Kit.MAST, 0.020)
+	seat.box(Vector3(0, -0.05, 0.05), Vector3(2, 0.10, 2), Kit.CONCRETE)
+	var stand := Node3D.new()
+	preview.add_child(stand)
+	seat.build(stand, "Seat")
+	_preview = Operator.new()
+	preview.add_child(_preview)
+	var camera := Camera3D.new()
+	camera.projection = Camera3D.PROJECTION_ORTHOGONAL
+	camera.size = 1.54
+	preview.add_child(camera)
+	camera.look_at_from_position(Vector3(1.35, 1.20, -2.58), Vector3(0, 0.62, 0.05))
+	camera.make_current()
+
+
+func _start_mode(job: int) -> void:
+	if _game != null:
+		return
+	_screen = Page.GAME
+	_page.hide()
+	_page.queue_free()
+	_page = null
+	_preview = null
+	_background.hide()
+	_game = GAME.instantiate()
+	_game.options_path = options_path
+	_game.career_path = career_path
+	_game.entry_job = job
+	_game.from_main_menu = true
+	_game.shared_radio = _radio
+	_game.main_menu_requested.connect(_leave_mode, CONNECT_DEFERRED)
+	add_child(_game)
+
+
+func _leave_mode() -> void:
+	if _game == null:
+		return
+	remove_child(_game)
+	_game.queue_free()
+	_game = null
+	_options.load(options_path)
+	_show_home()
+
+
+func _play_option(field: String, fallback: bool) -> bool:
+	return bool(_options.get_value("play", field, fallback))
+
+
+func _set_play_option(field: String, value: bool) -> void:
+	_options.set_value("play", field, value)
+	_save_options()
+
+
+func _save_options() -> void:
+	if _options.save(options_path) != OK:
+		push_warning("Could not save ForkLeft options.")
+
+
+func _new_page(screen: Page) -> CenterContainer:
+	_screen = screen
+	_background.show()
+	if _page != null:
+		_page.hide()
+		_page.queue_free()
+	_preview = null
+	_page = MarginContainer.new()
+	add_child(_page)
+	_page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_update_margins()
+	var centre := CenterContainer.new()
+	_page.add_child(centre)
+	return centre
+
+
+func _update_margins() -> void:
+	if _page == null:
+		return
+	var safe := ScreenInsets.get_insets(get_viewport_rect().size)
+	_page.add_theme_constant_override("margin_left", 20 + ceili(safe.x))
+	_page.add_theme_constant_override("margin_top", 16 + ceili(safe.y))
+	_page.add_theme_constant_override("margin_right", 20 + ceili(safe.z))
+	_page.add_theme_constant_override("margin_bottom", 16 + ceili(safe.w))
+
+
+func _brand(parent: Control, width: float) -> void:
+	var icon := TextureRect.new()
+	icon.texture = ICON
+	icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	icon.custom_minimum_size = Vector2(width, width)
+	parent.add_child(icon)
+	var nameplate := _label(parent, "ForkLeft", 42)
+	nameplate.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+
+
+func _column(parent: Control, gap: int) -> VBoxContainer:
+	var column := VBoxContainer.new()
+	column.add_theme_constant_override("separation", gap)
+	parent.add_child(column)
+	return column
+
+
+func _row(parent: Control, gap: int) -> HBoxContainer:
+	var row := HBoxContainer.new()
+	row.add_theme_constant_override("separation", gap)
+	parent.add_child(row)
+	return row
+
+
+func _label(parent: Control, title: String, font_size: int) -> Label:
+	var label := Label.new()
+	label.text = title
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", IVORY)
+	parent.add_child(label)
+	return label
+
+
+func _button(parent: Control, title: String, action: Callable, primary := false) -> Button:
+	var button := Button.new()
+	button.text = title
+	_style_button(button, primary)
+	button.pressed.connect(action)
+	parent.add_child(button)
+	return button
+
+
+func _toggle(parent: Control, title: String, value: bool, action: Callable) -> void:
+	var toggle := CheckButton.new()
+	toggle.text = title
+	toggle.button_pressed = value
+	_style_button(toggle)
+	toggle.toggled.connect(action)
+	parent.add_child(toggle)
+
+
+func _select(parent: Control, title: String, items: Array, selected: int, action: Callable) -> void:
+	var row := _row(parent, 12)
+	var label := _label(row, title, 17)
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var options := OptionButton.new()
+	options.custom_minimum_size.x = 133
+	_style_button(options)
+	for item: String in items:
+		options.add_item(item)
+	options.select(selected)
+	options.get_popup().add_theme_constant_override("v_separation", 12)
+	options.item_selected.connect(action)
+	row.add_child(options)
+
+
+func _style_button(button: Button, primary := false) -> void:
+	button.custom_minimum_size.y = 46
+	button.add_theme_font_size_override("font_size", 17)
+	for state: String in ["normal", "hover", "pressed", "focus"]:
+		var plate := StyleBoxFlat.new()
+		plate.set_corner_radius_all(7)
+		plate.set_border_width_all(1 if state == "normal" else 2)
+		plate.border_color = LINE if state == "normal" else IVORY
+		plate.bg_color = ENAMEL if primary else PANEL
+		if state == "pressed":
+			plate.bg_color = plate.bg_color.darkened(0.14)
+		plate.draw_center = state != "focus"
+		plate.content_margin_left = 12.0
+		plate.content_margin_right = 12.0
+		button.add_theme_stylebox_override(state, plate)
+	for colour: String in ["font_color", "font_hover_color", "font_pressed_color", "font_focus_color"]:
+		button.add_theme_color_override(colour, INK if primary else IVORY)

@@ -1,49 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
-  <!-- ForkLeft launcher icon, Floor Plan Wayfinding palette. Artwork stays inside x 112-412, y 132-392. -->
-  <defs>
-    <linearGradient id="floor" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#B3ADA5"/>
-      <stop offset="1" stop-color="#9A948C"/>
-    </linearGradient>
-    <linearGradient id="enamel" x1="0" y1="0" x2="0" y2="1">
-      <stop offset="0" stop-color="#F2C744"/>
-      <stop offset="1" stop-color="#D9A81C"/>
-    </linearGradient>
-  </defs>
-  <rect width="512" height="512" fill="#23395B"/>
-  <circle cx="256" cy="262" r="196" fill="url(#floor)"/>
-  <!-- Painted route with dashed edges, ending in a chevron -->
-  <path d="M112 372 L384 372" stroke="#EFE8D6" stroke-width="12" fill="none"/>
-  <path d="M112 356 L384 356 M112 388 L384 388" stroke="#EFE8D6" stroke-width="5" stroke-dasharray="16 12" fill="none"/>
-  <path d="M384 350 L412 372 L384 394 Z" fill="#EFE8D6"/>
-  <!-- Floor shadow -->
-  <ellipse cx="262" cy="368" rx="150" ry="10" fill="#23395B" opacity="0.35"/>
-  <!-- Overhead guard -->
-  <rect x="174" y="166" width="14" height="100" rx="3" fill="#3A3D42"/>
-  <rect x="262" y="166" width="14" height="100" rx="3" fill="#3A3D42"/>
-  <rect x="164" y="152" width="124" height="20" rx="5" fill="#3A3D42"/>
-  <!-- Seat -->
-  <rect x="190" y="226" width="34" height="40" rx="7" fill="#2E3034"/>
-  <!-- Enamel body with a rounded cream counterweight cap -->
-  <path d="M118 306 Q118 264 160 264 L286 264 L300 300 L300 340 L118 340 Z" fill="url(#enamel)"/>
-  <path d="M118 290 Q118 264 160 264 L182 264 L182 290 Z" fill="#EFE3C2"/>
-  <!-- Mast with lift chain -->
-  <rect x="300" y="132" width="26" height="236" rx="4" fill="#3A3D42"/>
-  <line x1="313" y1="150" x2="313" y2="300" stroke="#8A8F94" stroke-width="6" stroke-dasharray="8 6"/>
-  <!-- Load: kraft carton on a pine pallet -->
-  <rect x="338" y="252" width="66" height="70" rx="3" fill="#C9A273"/>
-  <rect x="365" y="252" width="12" height="70" fill="#EFE8D6"/>
-  <rect x="334" y="322" width="74" height="12" rx="2" fill="#D9C3A0"/>
-  <rect x="334" y="334" width="14" height="22" fill="#BFA57C"/>
-  <rect x="364" y="334" width="14" height="22" fill="#BFA57C"/>
-  <rect x="394" y="334" width="14" height="22" fill="#BFA57C"/>
-  <!-- Carriage and fork with orange tip -->
-  <rect x="324" y="262" width="12" height="104" rx="2" fill="#3A3D42"/>
-  <path d="M330 344 L388 344 L388 358 L330 358 Z" fill="#8A8F94"/>
-  <path d="M388 344 L408 344 L414 351 L408 358 L388 358 Z" fill="#F26B1D"/>
-  <!-- Wheels -->
-  <circle cx="164" cy="344" r="32" fill="#1E1E1E"/>
-  <circle cx="164" cy="344" r="13" fill="#3A3D42"/>
-  <circle cx="262" cy="342" r="34" fill="#1E1E1E"/>
-  <circle cx="262" cy="342" r="14" fill="#3A3D42"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="432" height="432">
+  <!-- ForkLeft launcher icon. 108 units = adaptive icon canvas; motif kept inside the central r33 safe circle. -->
+  <rect width="108" height="108" fill="#8F8A80"/>
+  <g transform="translate(6 -2)">
+    <!-- Dashed route painted on the floor, coming in from below -->
+    <path d="M66 110 V94" stroke="#EFE8D6" stroke-width="13" stroke-dasharray="6 5"/>
+    <!-- Arrow shaft turning left -->
+    <path d="M66 90 V60 Q66 45 51 45 H44" fill="none" stroke="#EFE8D6" stroke-width="13"/>
+    <!-- Carriage plate with two tines as the arrowhead, orange tips -->
+    <rect x="38" y="28" width="8" height="34" fill="#EFE8D6"/>
+    <rect x="30" y="31" width="9" height="8" fill="#EFE8D6"/>
+    <path d="M30 31 H19 L17 35 V39 H30 Z" fill="#F26B1D"/>
+    <rect x="30" y="51" width="9" height="8" fill="#EFE8D6"/>
+    <path d="M30 51 H19 L17 55 V59 H30 Z" fill="#F26B1D"/>
+  </g>
 </svg>

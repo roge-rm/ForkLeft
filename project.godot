@@ -2,19 +2,30 @@ config_version=5
 
 [application]
 config/name="ForkLeft"
+config/version="0.2.0"
 config/icon="res://art/kit/launcher.svg"
-run/main_scene="res://scenes/main.tscn"
+run/main_scene="res://scenes/front_end.tscn"
+boot_splash/show_image=false
+boot_splash/bg_color=Color(0.09, 0.15, 0.25, 1)
 config/features=PackedStringArray("4.7", "GL Compatibility")
 config/quit_on_go_back=false
 
 [display]
-window/size/viewport_width=450
-window/size/viewport_height=900
-window/size/window_width_override=450
-window/size/window_height_override=900
+window/size/viewport_width=800
+window/size/viewport_height=450
+window/size/window_width_override=960
+window/size/window_height_override=540
 window/stretch/mode="canvas_items"
 window/stretch/aspect="expand"
-window/handheld/orientation=1
+window/handheld/orientation=4
+
+[layer_names]
+3d_physics/layer_1="Course structure"
+3d_physics/layer_2="Lift trucks"
+3d_physics/layer_3="Race loads"
+3d_physics/layer_4="Crossing traffic"
+3d_physics/layer_5="Movable scenery"
+3d_physics/layer_6="Chase camera obstacles"
 
 [physics]
 3d/physics_engine="Jolt Physics"

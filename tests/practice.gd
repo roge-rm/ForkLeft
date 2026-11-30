@@ -14,11 +14,21 @@ func _initialize() -> void:
 
 
 func _run() -> void:
+	if "--fork-fit" in OS.get_cmdline_user_args():
+		_open_game()
+		root.size = Vector2i(800, 360)
+		await _fork_fit_lesson()
+		DirAccess.remove_absolute(_options_path)
+		if _failures == 0:
+			print("Fork fit passed: Compact selection, both manual adjustments and physical delivery.")
+		quit(mini(_failures, 1))
+		return
 	var best := ConfigFile.new()
 	best.set_value("times", "floor", 32.0)
 	_expect(best.save(_best_path) == OK, "Seed a best from the original warehouse job")
 	_open_game()
-	root.size = Vector2i(360, 800)
+	root.size = Vector2i(800, 360)
+	_race.select_job(0)
 	await _steps(4)
 	_expect("Best  00:32.00" in _race.hud._clock.text, "Previous best is read")
 	_expect(_race.pallet.mass == 1050.0 and "1050 kg" in _race.hud._objective.text,
@@ -26,7 +36,10 @@ func _run() -> void:
 	_race.hud._practice.pressed.emit()
 	await _steps(3)
 	_expect(_race.job_index == 3 and _race.hud._lessons.visible, "Practice opens the reversing lesson")
-	_expect(_race.hud._dispatch.get_global_rect().end.x <= _race.controls.size.x, "Dispatch fits the narrow display")
+	var dispatch_rect: Rect2 = _race.hud._dispatch_panel.get_global_rect()
+	_expect(dispatch_rect.size.x < _race.controls.size.x * 0.75
+		and absf(dispatch_rect.get_center().x - _race.controls.size.x * 0.5) < 2.0,
+		"Dispatch stays compact and centred on a wide display")
 	await _reverse_lesson()
 	await _lift_lesson(false)
 	await _lift_lesson(true)
@@ -46,6 +59,9 @@ func _reverse_lesson() -> void:
 	await _steps(28)
 	_expect(_race.phase == Dispatch.Phase.RUNNING and not _race.pallet.visible and not _race.controls.fork_controls,
 		"Reversing runs without a load")
+	_expect(_race.hud._race_header.is_visible_in_tree() and _race.hud._race_pause.is_visible_in_tree()
+		and not _race.hud._dispatch.is_visible_in_tree() and not _race.hud._action.is_visible_in_tree(),
+		"Active race has an objective, timer and Pause without dispatch controls")
 	_race.controls.drive = -0.55
 	_race.controls.brake = false
 	await _steps(28)
@@ -63,7 +79,17 @@ func _reverse_lesson() -> void:
 	_expect(not paused and _race.controls.drive == 0.0, "Back resumes without restarting held input")
 	_race.hud.notification(Node.NOTIFICATION_WM_GO_BACK_REQUEST)
 	_expect(paused, "Back pauses an active job")
-	_race.hud._action.pressed.emit()
+	_expect(_race.hud._restart.is_visible_in_tree() and _race.hud._camera.is_visible_in_tree()
+		and _race.hud._dispatch_exit.is_visible_in_tree(),
+		"Pause shows Restart, Camera and Dispatch")
+	_race.hud._camera.pressed.emit()
+	_expect(not paused and _race.camera_rig.in_cab and _race.elapsed == previous_time,
+		"Camera selection resumes the same job in cab view")
+	_race.hud._race_pause.pressed.emit()
+	_race.hud._camera.pressed.emit()
+	_expect(not paused and not _race.camera_rig.in_cab, "Pause switches back to chase view")
+	_race.hud._race_pause.pressed.emit()
+	_race.hud._restart.pressed.emit()
 	await _steps(3)
 	_expect(not paused and _race.phase == Dispatch.Phase.RUNNING and _race.elapsed < 0.10,
 		"Restart from pause resets the clock")
@@ -73,9 +99,13 @@ func _reverse_lesson() -> void:
 	_expect(_race.phase == Dispatch.Phase.RUNNING, "Passing through the parking bay does not finish")
 	await _brake(45)
 	_expect(_race.phase == Dispatch.Phase.FINISHED, "Stopped and aligned in the marked bay finishes reversing")
+	_expect(_race.hud._race_again.is_visible_in_tree() and _race.hud._dispatch_exit.is_visible_in_tree()
+		and not _race.hud._race_header.is_visible_in_tree(), "Results show a replay and Dispatch")
 
 
 func _lift_lesson(raised: bool) -> void:
+	_race.hud._dispatch_exit.pressed.emit()
+	await _steps(3)
 	_race.hud._lesson_buttons[2 if raised else 1].pressed.emit()
 	await _steps(3)
 	var job := _race.jobs[_race.job_index]
@@ -107,6 +137,8 @@ func _lift_lesson(raised: bool) -> void:
 
 
 func _check_options() -> void:
+	_race.hud._dispatch_exit.pressed.emit()
+	await _steps(3)
 	_race.controls.sound_enabled = true
 	_race.hud._sound.pressed.emit()
 	_race.hud._truck.pressed.emit()
@@ -118,6 +150,65 @@ func _check_options() -> void:
 	_expect(not _race.controls.sound_enabled and _race.camera_rig.in_cab and _race.truck.profile_index == 1,
 		"Reload restores sound, cab mode and truck")
 	_expect(_race.hud._sound.text == "Sound off", "Settings show the saved sound choice")
+
+
+func _fork_fit_lesson() -> void:
+	_race.hud._practice.pressed.emit()
+	await _steps(3)
+	_expect(_race.hud._lesson_buttons[3].is_visible_in_tree(), "Fork fit appears in Practice")
+	_expect(_race.hud._lessons.get_global_rect().end.x <= _race.controls.size.x,
+		"Four practice choices fit the landscape display")
+	_race.hud._lesson_buttons[3].pressed.emit()
+	await _steps(3)
+	var job := _race.jobs[_race.job_index]
+	_expect(job.id == "practice_fork_fit" and _race.truck.profile_index == 1 and _race.hud._truck.disabled,
+		"Fork fit uses the Compact without asking the player to switch trucks")
+	_race.start_or_restart()
+	await _steps(30)
+	_expect(_race.hud._objective.text == "Narrow the forks", "Practice guides the spacing adjustment")
+	_race.controls.fork_spread = -1.0
+	for i: int in 120:
+		if _race.mast.half_spacing <= Dispatch.FIT_HALF_SPACING:
+			break
+		await physics_frame
+	_race.controls.fork_spread = 0.0
+	await _steps(2)
+	_expect(_race.hud._objective.text == "Shift the forks right", "Narrow forks still need side shift")
+	_race.controls.fork_shift = 1.0
+	for i: int in 120:
+		if _race.mast.side_shift >= Dispatch.FIT_OFFSET:
+			break
+		await physics_frame
+	_race.controls.fork_shift = 0.0
+	await _steps(2)
+	_expect(_race.hud._objective.text == "Pick up pallet", "Both adjustments align the forks")
+
+	await _move_until(0.26, func() -> bool: return _race.truck.position.z <= _race.pallet.position.z + 1.52)
+	await _brake(35)
+	await _lift(1.0, 39)
+	_expect(_race.collected and _race.mast.fork_contacts(_race.pallet),
+		"The shifted, narrow forks physically lift the pallet")
+	var loaded_x := _race.pallet.position.x
+	_race.controls.fork_shift = -1.0
+	await _steps(52)
+	_race.controls.fork_shift = 0.0
+	_expect(_race.pallet.position.x < loaded_x - 0.035 and _race.mast.fork_contacts(_race.pallet),
+		"Side shifting moves the raised pallet from %.3f m (now %.3f m, contact %s)" % [
+			loaded_x, _race.pallet.position.x, _race.mast.fork_contacts(_race.pallet)])
+	await _move_until(-0.46, func() -> bool: return _race.pallet.position.z >= job.bay.z - 0.15)
+	await _brake(36)
+	await _lift(-1.0, 40)
+	await _steps(36)
+	_expect(_race.phase == Dispatch.Phase.RUNNING, "Fork fit waits for the tines to clear")
+	_move(-0.43)
+	await _steps(85)
+	await _brake(40)
+	_expect(_race.phase == Dispatch.Phase.FINISHED, "Fork fit finishes after a full delivery")
+	_race.select_job(0)
+	await _steps(3)
+	_expect(_race.truck.profile_index == 0 and not _race.hud._truck.disabled
+		and _race.pallet._runner_widths == _race.pallet.STANDARD_RUNNERS,
+		"Leaving practice restores the chosen truck and standard pallet")
 
 
 func _check_compact_loads() -> void:
@@ -140,6 +231,11 @@ func _check_compact_loads() -> void:
 		await _steps(28)
 		_expect(_race.collected and _race.mast.fork_contacts(_race.pallet),
 			"Compact physically lifts the %s warehouse pallet" % job.id)
+		_race.hud._race_pause.pressed.emit()
+		_race.hud._dispatch_exit.pressed.emit()
+		await _steps(3)
+		_expect(not paused and _race.phase == Dispatch.Phase.READY and _race.job_index == index,
+			"Dispatch from Pause returns to the same job selection")
 
 
 func _open_game() -> void:
