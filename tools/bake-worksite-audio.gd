@@ -4,13 +4,13 @@ extends SceneTree
 const Bank := preload("res://scripts/work_audio_clips.gd")
 const Sound := Bank.Sound
 const RATE := 22050
-const DURATIONS: Array[float] = [4.0, 5.0, 3.0, 4.0, 5.0, 3.0, 8.0, 7.0, 1.2, 0.58, 0.55, 0.43, 0.78, 0.36]
+const DURATIONS: Array[float] = [4.0, 5.0, 3.0, 4.0, 5.0, 3.0, 8.0, 7.0, 1.2, 0.58, 0.55, 0.43, 0.78, 0.36, 5.0]
 
 
 func _initialize() -> void:
 	var bank := Bank.new()
 	for sound: Sound in Sound.values():
-		if sound <= Sound.AIR:
+		if Bank.is_loop(sound):
 			bank.clips[Vector3i(sound, 0, 0)] = _render(sound, 0, false)
 			continue
 		for variant: int in 3:
@@ -25,7 +25,7 @@ func _initialize() -> void:
 static func _render(sound: Sound, variant: int, indoor: bool) -> AudioStreamWAV:
 	var length := DURATIONS[sound]
 	var frames := roundi(RATE * length)
-	var loop := sound <= Sound.AIR
+	var loop := Bank.is_loop(sound)
 	var data := PackedByteArray()
 	data.resize(frames * 2)
 	var rng := RandomNumberGenerator.new()
@@ -48,6 +48,11 @@ static func _render(sound: Sound, variant: int, indoor: bool) -> AudioStreamWAV:
 				sample = (pulse - 0.246) * (0.51 if sound == Sound.IDLE else 0.69)
 				sample += sin(phase * 2.0 - 0.4) * 0.17 + sin(phase * 3.0) * 0.09
 				sample += mid * edge * (0.2 + pulse * 0.48)
+			Sound.ELECTRIC:
+				var phase := TAU * 154.0 * t + 0.19 * sin(TAU * t / length)
+				sample = 0.42 * sin(phase) + 0.17 * sin(phase * 2.0) + 0.07 * sin(phase * 4.0)
+				sample *= 0.92 + 0.08 * sin(TAU * 9.4 * t)
+				sample += mid * edge * 0.14
 			Sound.PUMP:
 				var phase := TAU * 144.0 * t
 				sample = (0.35 * sin(phase) + 0.18 * sin(phase * 3.0) + 0.11 * sin(phase * 5.0))

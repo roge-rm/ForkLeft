@@ -7,7 +7,9 @@ const Kit := preload("res://art/kit/service_kit.gd")
 const Operator := preload("res://art/kit/operator_art.gd")
 const ScreenInsets := preload("res://scripts/screen_insets.gd")
 const WorkRadio := preload("res://scripts/work_radio.gd")
+const AudioMix := preload("res://scripts/audio_mix.gd")
 const ICON := preload("res://art/kit/launcher.svg")
+const HOME_ART := preload("res://art/menu/loading-bay.jpg")
 const INK := Color("172640")
 const PANEL := Color("23395B")
 const LINE := Color("536580")
@@ -21,6 +23,7 @@ var career_path := Dispatch.Career.SAVE_PATH
 var splash_seconds := 1.1
 var _options := ConfigFile.new()
 var _background: ColorRect
+var _home_art: TextureRect
 var _page: MarginContainer
 var _screen := Page.SPLASH
 var _game: Dispatch
@@ -30,11 +33,19 @@ var _preview: Operator
 
 func _ready() -> void:
 	_options.load(options_path)
+	AudioMix.apply(_options)
 	_background = ColorRect.new()
 	_background.color = INK
 	_background.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	add_child(_background)
 	_background.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_home_art = TextureRect.new()
+	_home_art.texture = HOME_ART
+	_home_art.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	_home_art.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_COVERED
+	_home_art.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_background.add_child(_home_art)
+	_home_art.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	resized.connect(_update_margins)
 	var page := _new_page(Page.SPLASH)
 	var brand := _column(page, 8)
@@ -63,6 +74,8 @@ func _notification(what: int) -> void:
 		_back()
 	elif what == NOTIFICATION_APPLICATION_RESUMED and is_node_ready():
 		_update_margins()
+	elif what in [NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_WM_CLOSE_REQUEST] and _screen == Page.SETTINGS:
+		_save_options()
 
 
 func _back() -> void:
@@ -90,13 +103,16 @@ func _finish_splash() -> void:
 
 
 func _show_home() -> void:
-	var page := _new_page(Page.HOME)
-	var row := _row(page, 48)
-	var brand := _column(row, 14)
-	brand.alignment = BoxContainer.ALIGNMENT_CENTER
-	_brand(brand, 176)
-	var buttons := _column(row, 9)
-	buttons.custom_minimum_size.x = 248
+	if _screen == Page.SETTINGS:
+		_save_options()
+	_new_page(Page.HOME)
+	var buttons := _column(_page, 9)
+	buttons.custom_minimum_size.x = 230
+	buttons.size_flags_horizontal = Control.SIZE_SHRINK_END
+	buttons.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var title := _label(buttons, "ForkLeft", 53)
+	title.add_theme_constant_override("outline_size", 5)
+	title.add_theme_color_override("font_outline_color", INK)
 	var contracts := _button(buttons, "Contracts", func() -> void: _start_mode(HUD.PAID_SHIFT), true)
 	_button(buttons, "Practice", func() -> void: _start_mode(HUD.FIRST_LESSON))
 	_button(buttons, "Time trials", func() -> void: _start_mode(0))
@@ -110,11 +126,8 @@ func _show_settings() -> void:
 	var column := _column(page, 10)
 	column.custom_minimum_size.x = 344.0
 	_label(column, "Settings", 30)
-	_toggle(column, "Music", _play_option("music", true), func(value: bool) -> void:
-		_set_play_option("music", value)
-		_radio.enabled = value)
-	_toggle(column, "Effects", _play_option("sound", true),
-		func(value: bool) -> void: _set_play_option("sound", value))
+	_volume_slider(column, "Music", "music")
+	_volume_slider(column, "Effects", "sound")
 	_select(column, "Camera", ["Chase", "Cab"], int(_play_option("cab", false)),
 		func(index: int) -> void: _set_play_option("cab", index == 1))
 	_button(column, "Back", _show_home)
@@ -229,9 +242,10 @@ func _save_options() -> void:
 		push_warning("Could not save ForkLeft options.")
 
 
-func _new_page(screen: Page) -> CenterContainer:
+func _new_page(screen: Page) -> Control:
 	_screen = screen
 	_background.show()
+	_home_art.visible = screen == Page.HOME
 	if _page != null:
 		_page.hide()
 		_page.queue_free()
@@ -240,6 +254,8 @@ func _new_page(screen: Page) -> CenterContainer:
 	add_child(_page)
 	_page.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	_update_margins()
+	if screen == Page.HOME:
+		return _page
 	var centre := CenterContainer.new()
 	_page.add_child(centre)
 	return centre
@@ -249,9 +265,10 @@ func _update_margins() -> void:
 	if _page == null:
 		return
 	var safe := ScreenInsets.get_insets(get_viewport_rect().size)
+	var home_gutter := roundi(get_viewport_rect().size.x * 0.045) if _screen == Page.HOME else 0
 	_page.add_theme_constant_override("margin_left", 20 + ceili(safe.x))
 	_page.add_theme_constant_override("margin_top", 16 + ceili(safe.y))
-	_page.add_theme_constant_override("margin_right", 20 + ceili(safe.z))
+	_page.add_theme_constant_override("margin_right", 20 + home_gutter + ceili(safe.z))
 	_page.add_theme_constant_override("margin_bottom", 16 + ceili(safe.w))
 
 
@@ -298,13 +315,27 @@ func _button(parent: Control, title: String, action: Callable, primary := false)
 	return button
 
 
-func _toggle(parent: Control, title: String, value: bool, action: Callable) -> void:
-	var toggle := CheckButton.new()
-	toggle.text = title
-	toggle.button_pressed = value
-	_style_button(toggle)
-	toggle.toggled.connect(action)
-	parent.add_child(toggle)
+func _volume_slider(parent: Control, title: String, field: String) -> void:
+	var row := _row(parent, 14)
+	var level := AudioMix.volume(_options, field) if _play_option(field, true) else 0
+	var caption := _label(row, "%s · %d%%" % [title, level], 17)
+	caption.custom_minimum_size.x = 129
+	var slider := HSlider.new()
+	slider.custom_minimum_size = Vector2(0, 46)
+	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider.max_value = 100
+	slider.step = 5
+	slider.tick_count = 5
+	slider.value = level
+	slider.value_changed.connect(func(value: float) -> void:
+		caption.text = "%s · %d%%" % [title, int(value)]
+		_options.set_value("play", field, value > 0.0)
+		if value > 0.0:
+			_options.set_value("play", field + "_volume", int(value))
+		AudioMix.apply(_options)
+		if field == "music":
+			_radio.enabled = value > 0.0)
+	row.add_child(slider)
 
 
 func _select(parent: Control, title: String, items: Array, selected: int, action: Callable) -> void:

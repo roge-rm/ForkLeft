@@ -1,6 +1,8 @@
 extends Control
 
 const Yard := preload("res://scripts/workyard.gd")
+const Contracts := preload("res://scripts/contracts.gd")
+const Shop := preload("res://scripts/machine_shop.gd")
 const Crossing := preload("res://scripts/crossing.gd")
 const PAPER := Color("314862")
 const WALL := Color("8e9caa")
@@ -14,6 +16,8 @@ var _centre_x := 0.0
 func show_site(contract: Dictionary) -> void:
 	_contract = contract
 	_centre_x = Yard.CENTRE if contract.get("yard", false) else 0.0
+	if contract.get("shop", false):
+		_centre_x = Contracts.SHOP_X
 	queue_redraw()
 
 
@@ -30,6 +34,14 @@ func _draw() -> void:
 		for x: float in [23, 37]:
 			for z: float in [-7.7, 7.7]:
 				_block(Vector3(x, 0, z), Vector2(2.44, 5.6), span)
+	elif _contract.get("shop", false):
+		draw_rect(Rect2(_point(Vector3(_centre_x - 8, 0, -9.5), span), span.size * Vector2(0.8, 19.0 / 22)), WALL, false)
+		for x: float in Contracts.SHOP_LANES:
+			_block(Vector3(_centre_x + x, 0, -6.55), Vector2(2.6, 1.85), span)
+			for side: float in [-1.0, 1.0]:
+				_block(Vector3(_centre_x + x + side * Shop.GUIDE_X, 0, -2.88), Vector2(0.2, 2.08), span)
+		for x: float in [-5.6, 5.6]:
+			_block(Vector3(_centre_x + x, 0, -0.8), Vector2(1.75, 4.0), span)
 	else:
 		_block(Vector3(-3.2, 0, -3.5), Vector2(2.1, 6), span)
 		_block(Vector3(3.2, 0, -3.5), Vector2(2.1, 6), span)

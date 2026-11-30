@@ -47,6 +47,7 @@ func _ready() -> void:
 	paint.build(self, "FloorPaint", false, true)
 	# Aisle letter stencilled at the aisle mouth, read when driving towards -Z.
 	var aisle := Kit.label("C", 1.1, Kit.IVORY, true, true)
+	aisle.name = "AisleStencil"
 	aisle.position = Vector3(-1.05, 0.012, -0.2)
 	add_child(aisle)
 
@@ -70,6 +71,7 @@ func reset_props(active: bool, switchback := false) -> void:
 
 
 func set_receiving_ramp(active: bool) -> void:
+	$AisleStencil.visible = not active
 	if active and _receiving_ramp == null:
 		_receiving_ramp = _build_receiving_ramp()
 		add_child(_receiving_ramp)

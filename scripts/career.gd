@@ -1,7 +1,11 @@
 extends RefCounted
 
 const Contracts := preload("res://scripts/contracts.gd")
+const Truck := preload("res://scripts/truck.gd")
 const SAVE_PATH := "user://career.cfg"
+const COMPACT_PRICE := 1550
+const MINI_TRADE := 450
+const CEDAR_CLEAN_SHIFTS := 3
 
 var error: Error = OK
 var _path: String
@@ -18,6 +22,9 @@ func _init(path: String) -> void:
 			error = ERR_INVALID_DATA
 		else:
 			_state = state
+			if state.day >= 3 and Contracts.MACHINE_SHOP.id not in state.offers:
+				_state.offers.append(Contracts.MACHINE_SHOP.id)
+			_add_standing_offer(_state)
 	elif error == ERR_FILE_NOT_FOUND:
 		error = _commit({"day": 1, "cash": 0, "offers": Contracts.offers_for(1), "accepted": "",
 			"receipts": [], "invoice_pending": false})
@@ -25,12 +32,21 @@ func _init(path: String) -> void:
 
 func _valid(state: Dictionary) -> bool:
 	return state.get("day") is int and state.day >= 1 and state.get("cash") is int \
-		and state.get("offers") is Array and state.offers.size() in range(1, 4) \
+		and state.get("offers") is Array and state.offers.size() in range(1, 6) \
 		and state.offers.all(func(id: Variant) -> bool: return Contracts.BOOK.has(id)) \
 		and (state.get("accepted") == "" or state.get("accepted") in state.offers) \
 		and state.get("receipts") is Array and state.receipts.all(_valid_receipt) \
 		and state.get("invoice_pending") is bool \
-		and (not state.invoice_pending or not state.receipts.is_empty())
+		and (not state.invoice_pending or not state.receipts.is_empty()) \
+		and _valid_fleet(state)
+
+
+func _valid_fleet(state: Dictionary) -> bool:
+	var fleet: Variant = state.get("fleet", [Truck.STARTER])
+	var active: Variant = state.get("truck", Truck.STARTER)
+	return fleet is Array and fleet in [[Truck.STARTER], [Truck.COMPACT], [Truck.STARTER, Truck.COMPACT]] \
+		and active is int and active in fleet \
+		and (state.accepted.is_empty() or Contracts.equipment_requirement(Contracts.BOOK[state.accepted], active).is_empty())
 
 
 func _valid_receipt(value: Variant) -> bool:
@@ -51,6 +67,39 @@ func cash() -> int:
 	return _state.cash
 
 
+func truck() -> int:
+	return _state.get("truck", Truck.STARTER)
+
+
+func owns(profile: int) -> bool:
+	return profile in _state.get("fleet", [Truck.STARTER])
+
+
+func can_change_truck() -> bool:
+	return not _state.invoice_pending and accepted().is_empty()
+
+
+func buy_compact(trade: bool) -> Error:
+	if not can_change_truck() or owns(Truck.COMPACT) or (trade and not owns(Truck.STARTER)):
+		return ERR_INVALID_PARAMETER
+	var price := COMPACT_PRICE - MINI_TRADE if trade else COMPACT_PRICE
+	if cash() < price:
+		return ERR_UNAVAILABLE
+	var next := _state.duplicate(true)
+	next.cash -= price
+	next.fleet = [Truck.COMPACT] if trade else [Truck.STARTER, Truck.COMPACT]
+	next.truck = Truck.COMPACT
+	return _commit(next)
+
+
+func select_truck(profile: int) -> Error:
+	if not can_change_truck() or not owns(profile):
+		return ERR_INVALID_PARAMETER
+	var next := _state.duplicate(true)
+	next.truck = profile
+	return _commit(next)
+
+
 func offers() -> Array:
 	return _state.offers
 
@@ -61,6 +110,26 @@ func accepted() -> String:
 
 func pending_invoice() -> Dictionary:
 	return _state.receipts.back() if _state.invoice_pending else {}
+
+
+func cedar_progress() -> int:
+	return _cedar_progress(_state.receipts)
+
+
+func _cedar_progress(receipts: Array) -> int:
+	var clean := 0
+	for receipt: Dictionary in receipts:
+		if receipt.customer == Contracts.CEDAR_ROUTE.customer and receipt.contract != Contracts.CEDAR_ROUTE.id \
+				and receipt.delivered == receipt.total and receipt.charges == 0:
+			clean += 1
+			if clean == CEDAR_CLEAN_SHIFTS:
+				break
+	return clean
+
+
+func _add_standing_offer(state: Dictionary) -> void:
+	if Contracts.CEDAR_ROUTE.id not in state.offers and _cedar_progress(state.receipts) == CEDAR_CLEAN_SHIFTS:
+		state.offers.append(Contracts.CEDAR_ROUTE.id)
 
 
 func customer_note(contract: Dictionary) -> String:
@@ -80,6 +149,8 @@ func accept(id: String) -> Error:
 		return ERR_INVALID_PARAMETER
 	if accepted() == id:
 		return OK
+	if not Contracts.equipment_requirement(Contracts.BOOK[id], truck()).is_empty():
+		return ERR_UNAVAILABLE
 	var next := _state.duplicate(true)
 	next.accepted = id
 	return _commit(next)
@@ -97,6 +168,9 @@ func settle(id: String, shift_day: int, invoice: Dictionary) -> Error:
 	next.day += 1
 	next.cash += int(receipt.net)
 	next.offers = Contracts.offers_for(next.day)
+	_add_standing_offer(next)
+	if Contracts.CEDAR_ROUTE.id in next.offers and Contracts.CEDAR_ROUTE.id not in offers():
+		receipt.standing_earned = true
 	next.accepted = ""
 	next.invoice_pending = true
 	return _commit(next)

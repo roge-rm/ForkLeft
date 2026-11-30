@@ -8,6 +8,7 @@ const CAB_OFFSET := Vector3(0, 1.25, -0.02)
 const CAB_PITCH := -0.38
 const CHASE_OBSTACLES := 1 | 8 | 32
 const SNAP_BACK_DELAY := 2.0
+const Truck := preload("res://scripts/truck.gd")
 const Operator := preload("res://art/kit/operator_art.gd")
 
 @onready var truck: RigidBody3D = $"../Truck"
@@ -50,7 +51,10 @@ func _process(delta: float) -> void:
 		return
 
 	var target := truck.global_position + orbit * CHASE_TARGET
-	var offset := truck.global_position + orbit * angle * CHASE_OFFSET
+	var chase := CHASE_OFFSET
+	if truck.profile_index == Truck.STARTER:
+		chase *= Vector3(1, 0.88, 0.83)
+	var offset := truck.global_position + orbit * angle * chase
 	var ray := PhysicsRayQueryParameters3D.create(target, offset, CHASE_OBSTACLES)
 	ray.hit_from_inside = true
 	var hit := get_world_3d().direct_space_state.intersect_ray(ray)

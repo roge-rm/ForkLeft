@@ -3,12 +3,14 @@ extends Node
 const MUSIC_DIR := "res://audio/music/"
 const CROSSFADE := 2.0
 const LEVEL := 0.28
+const AudioMix := preload("res://scripts/audio_mix.gd")
 
 var enabled := true:
 	set(value):
 		enabled = value
 		_update_pause()
 var _background := false
+var _unfocused := false
 var _tracks: Array[AudioStream] = []
 var _queue: Array[int] = []
 var _previous := -1
@@ -22,6 +24,7 @@ func _ready() -> void:
 	process_mode = Node.PROCESS_MODE_ALWAYS
 	for index: int in 2:
 		var player := AudioStreamPlayer.new()
+		player.bus = AudioMix.MUSIC
 		add_child(player)
 		_players.append(player)
 	for file: String in ResourceLoader.list_directory(MUSIC_DIR):
@@ -31,6 +34,7 @@ func _ready() -> void:
 		if track != null and track.get_length() > 0.0:
 			track.loop = false
 			_tracks.append(track)
+	_update_focus()
 
 
 func has_tracks() -> bool:
@@ -38,18 +42,28 @@ func has_tracks() -> bool:
 
 
 func _notification(what: int) -> void:
-	if what == NOTIFICATION_APPLICATION_PAUSED or what == NOTIFICATION_APPLICATION_RESUMED:
-		_background = what == NOTIFICATION_APPLICATION_PAUSED
-		_update_pause()
+	match what:
+		NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_APPLICATION_RESUMED:
+			_background = what == NOTIFICATION_APPLICATION_PAUSED
+		NOTIFICATION_APPLICATION_FOCUS_OUT, NOTIFICATION_APPLICATION_FOCUS_IN:
+			_unfocused = what == NOTIFICATION_APPLICATION_FOCUS_OUT
+		_:
+			return
+	_update_focus()
+
+
+func _update_focus() -> void:
+	_update_pause()
+	AudioServer.set_bus_mute(AudioServer.get_bus_index(AudioMix.EFFECTS), _background or _unfocused)
 
 
 func _update_pause() -> void:
 	for player: AudioStreamPlayer in _players:
-		player.stream_paused = not enabled or _background
+		player.stream_paused = not enabled or _background or _unfocused
 
 
 func _process(delta: float) -> void:
-	if not enabled or _background or not has_tracks():
+	if not enabled or _background or _unfocused or not has_tracks():
 		return
 	var outgoing := _players[_current]
 	if _fade_left > 0.0:

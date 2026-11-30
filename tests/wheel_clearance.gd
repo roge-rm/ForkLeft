@@ -23,9 +23,13 @@ func _initialize() -> void:
 func _run() -> void:
 	for profile in 2:
 		await _setup(profile)
-		var body: MeshInstance3D = _truck.get_node("TruckArt/Body/Body")
+		var body := _truck_body()
 		await _check_locks(body, "flat")
 		var rear: Node3D = _truck.get_node("Wheels/RearRight")
+		if profile == Truck.COMPACT:
+			var hub: Node3D = rear.get_child(0)
+			_expect(hub.get_node("CompactTire").is_visible_in_tree() and not hub.get_child(0).is_visible_in_tree(),
+				"A fresh Compact shows only its own tire art")
 		var wheel_at := rear.global_position
 		_slab(Vector3(wheel_at.x, 0.045, wheel_at.z), Vector3(0.44, 0.09, 0.44))
 		await _steps(85)
@@ -37,7 +41,7 @@ func _run() -> void:
 		wheel_at = front.global_position
 		_slab(Vector3(wheel_at.x, 0.055, wheel_at.z), Vector3(0.44, 0.11, 0.44))
 		await _steps(85)
-		await _check_locks(_truck.get_node("TruckArt/Body/Body"), "raised front tire")
+		await _check_locks(_truck_body(), "raised front tire")
 
 		await _setup(profile)
 		front = _truck.get_node("Wheels/FrontLeft")
@@ -55,11 +59,51 @@ func _run() -> void:
 		var slope: Node3D = _fixture.get_node("Floor")
 		for wheel: Node3D in _truck.wheels.get_children():
 			_check_tread(wheel, slope.to_global(Vector3.UP * 0.15), slope.global_basis.y)
+	await _check_starter()
 	_fixture.queue_free()
 	await process_frame
 	if _failures == 0:
-		print("Wheel clearance passed: both trucks, full lock, articulated rear tire and sloping floor.")
+		print("Wheel clearance passed: all trucks, full lock, articulated rear tire and sloping floor.")
 	quit(mini(_failures, 1))
+
+
+func _truck_body() -> MeshInstance3D:
+	var art := "CompactElectric/Body" if _truck.profile_index == Truck.COMPACT else "Body"
+	return _truck.get_node("TruckArt/%s/Body" % art)
+
+
+func _check_starter() -> void:
+	await _setup(Truck.STARTER)
+	var body: MeshInstance3D = _truck.get_node("TruckArt/MiniElectric/Body/Body")
+	var rear: Node3D = _truck.get_node("Wheels/RearLeft")
+	var spare: Node3D = _truck.get_node("Wheels/RearRight")
+	_expect(rear.position.x == 0.0 and not spare.visible and _truck.grounded,
+		"Starter rests on two front tires and one centred rear tire")
+	for steer: float in [0.0, -0.5, 0.5, -1.0, 1.0]:
+		_controls.steer = steer
+		await _steps(18)
+		await process_frame
+		for wheel: Node3D in [_truck.wheels.get_node("FrontLeft"), _truck.wheels.get_node("FrontRight"), rear]:
+			var tire: Node3D = wheel.get_child(0)
+			var radius := Truck.STARTER_REAR_RADIUS if wheel == rear else Truck.STARTER_FRONT_RADIUS
+			var width := Truck.STARTER_REAR_WIDTH if wheel == rear else Truck.STARTER_FRONT_WIDTH
+			_expect(not _cuts_tire(body.mesh.get_faces(), tire.global_transform.affine_inverse() * body.global_transform,
+				radius, width), "Starter's %s clears the chassis at steer %.1f" % [wheel.name, steer])
+		var mount: MeshInstance3D = _truck.get_node("TruckArt/MiniElectric/SteeringMount")
+		_expect(_distance_to_link_end(mount, rear.get_child(0).global_position) < 0.02,
+			"The centred steering mount stays attached")
+	_truck.apply_profile(Truck.COMPACT)
+	_expect(spare.visible and rear.position.x < 0.0 and not body.is_visible_in_tree(),
+		"Switching trucks restores the four-wheel body and axle")
+	_expect(_truck_body().is_visible_in_tree() and rear.get_node("Tire/CompactTire").is_visible_in_tree(),
+		"Switching to the Compact enables its body and tire art")
+	_expect(_truck.mast._compact_guard.is_visible_in_tree() and _truck.mast._compact_forks[0].is_visible_in_tree(),
+		"Compact mast uses its load guard and orange forks")
+	_truck.apply_profile(0)
+	_expect(not _truck.mast._compact_guard.is_visible_in_tree() and not _truck.mast._compact_forks[0].is_visible_in_tree(),
+		"Switching away from the Compact restores the standard mast")
+	_expect(_truck_body().is_visible_in_tree() and not rear.get_node("Tire/CompactTire").is_visible_in_tree(),
+		"Switching to Counterbalance hides the Compact art")
 
 
 func _check_locks(body: MeshInstance3D, label: String) -> void:
@@ -130,7 +174,8 @@ func _slice_edge(a: Vector3, b: Vector3, level: float, points: PackedVector3Arra
 
 func _check_tread(wheel: Node3D, at: Vector3, normal: Vector3) -> void:
 	var tire: Node3D = wheel.get_child(0)
-	var tread: MeshInstance3D = tire.get_child(0).get_child(0)
+	var art: Node3D = tire.get_node("CompactTire") if _truck.profile_index == Truck.COMPACT else tire.get_child(0)
+	var tread: MeshInstance3D = art.get_child(0)
 	var faces := tread.mesh.get_faces()
 	var depth := INF
 	for point: Vector3 in faces:

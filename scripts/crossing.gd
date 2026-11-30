@@ -85,7 +85,21 @@ func contract_warning_at(truck_position: Vector3, truck_velocity: Vector3) -> bo
 	var gap := truck_position.z - CROSS_Z
 	# Allow room for projecting forks and a loaded truck to clear the crossing.
 	return absf(gap) >= 2.6 and absf(gap) < 4.3 \
-		and truck_velocity.z * signf(gap) < 0.12 and blocks(truck_position.x, 2.2)
+		and truck_velocity.z * signf(gap) < 0.12 and contract_blocks(truck_position.x)
+
+
+
+func contract_blocks(lane_x: float) -> bool:
+	const CLEARANCE_TIME := 4.6
+	if blocks(lane_x, CLEARANCE_TIME):
+		return true
+	if not _running:
+		return false
+	# The shuttle can turn back before a loaded truck clears the short end of the yard.
+	var end := END_X if _direction > 0.0 else START_X
+	var to_turn := maxf(_wait, 0.0) + absf(end - position.x) / SPEED
+	var return_distance := maxf(absf(lane_x - end) - LENGTH * 0.5 - 0.75, 0.0)
+	return to_turn + PAUSE_TIME + return_distance / SPEED < CLEARANCE_TIME
 
 
 func _physics_process(delta: float) -> void:

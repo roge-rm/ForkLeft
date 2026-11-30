@@ -13,6 +13,7 @@ const SHIFT_SPEED := 0.24
 const SPACING_SPEED := 0.16
 const Pallet := preload("res://scripts/pallet.gd")
 const Kit := preload("res://art/kit/service_kit.gd")
+const CompactArt := preload("res://art/kit/compact_truck.gd")
 const CHAIN_X := 0.29
 const CHAIN_TOP := 1.60
 const CHAIN_ANCHOR := 0.30
@@ -33,6 +34,10 @@ var _carriage: Node3D
 var _tines: Array[CollisionShape3D] = []
 var _backrest: CollisionShape3D
 var _chains: Array[Node3D] = []
+var _compact_forks: Array[Node3D] = []
+var _compact_guard: Node3D
+var _compact_carrier: Node3D
+var _compact_rails: Array[Node3D] = []
 
 
 func _ready() -> void:
@@ -63,12 +68,7 @@ func _ready() -> void:
 		carriage.box(Vector3(side * CHAIN_X, CHAIN_ANCHOR, -0.05), Vector3(0.06, 0.06, 0.04), Kit.MAST, Kit.MEDIUM)
 		var tine := _truck_box(TINE_SIZE)
 		tine.set_meta("fork_tine", true)
-		var blade := Kit.Builder.new()
-		blade.box(Vector3.ZERO, TINE_SIZE, Kit.STEEL, Kit.HEAVY)
-		blade.box(Vector3(0.0, 0.0, -0.45), Vector3(TINE_SIZE.x + 0.002, TINE_SIZE.y + 0.002, 0.14), Kit.TIP)
-		# Shank up the carriage face at the heel.
-		blade.box(Vector3(0.0, 0.2, TINE_SIZE.z * 0.5 - 0.015), Vector3(TINE_SIZE.x, 0.40, 0.03), Kit.STEEL, Kit.HEAVY)
-		blade.build(tine, "Art")
+		_build_tine(tine)
 		_tines.append(tine)
 	outer.build(_rails, "Art")
 	inner.build(_inner_rails, "Art")
@@ -87,6 +87,37 @@ func _ready() -> void:
 	if controls is Control:
 		controls.fork_controls = true
 	_update_shapes()
+
+
+func set_compact_art(compact: bool) -> void:
+	if compact and _compact_guard == null:
+		for tine: CollisionShape3D in _tines:
+			_compact_forks.append(CompactArt.fork(TINE_SIZE).build(tine, "CompactArt"))
+		var parts := CompactArt.build_mast(_rails, _inner_rails, _carriage)
+		_compact_rails = parts.slice(0, 2)
+		_compact_guard = parts[2]
+		var carrier := Kit.Builder.new()
+		carrier.box(Vector3(0, 0.102, -0.043), Vector3(1.00, 0.068, 0.068), Kit.MAST, Kit.MEDIUM)
+		_compact_carrier = carrier.build(_backrest, "CompactCarrier")
+	if _compact_guard != null:
+		_compact_guard.visible = compact
+		_compact_carrier.visible = compact
+		for part: Node3D in _compact_rails:
+			part.visible = compact
+		for stage: Node3D in [_rails, _inner_rails, _carriage]:
+			stage.get_node("Art").visible = not compact
+		for i: int in _tines.size():
+			_tines[i].get_node("Art").visible = not compact
+			_compact_forks[i].visible = compact
+
+
+func _build_tine(tine: CollisionShape3D) -> Node3D:
+	var blade := Kit.Builder.new()
+	blade.box(Vector3.ZERO, TINE_SIZE, Kit.STEEL, Kit.HEAVY)
+	blade.box(Vector3(0.0, 0.0, -0.45), Vector3(TINE_SIZE.x + 0.002, TINE_SIZE.y + 0.002, 0.14), Kit.TIP)
+	# Shank up the carriage face at the heel.
+	blade.box(Vector3(0.0, 0.2, TINE_SIZE.z * 0.5 - 0.015), Vector3(TINE_SIZE.x, 0.40, 0.03), Kit.STEEL, Kit.HEAVY)
+	return blade.build(tine, "Art")
 
 
 func _physics_process(delta: float) -> void:

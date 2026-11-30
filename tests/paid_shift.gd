@@ -130,11 +130,11 @@ func _check_loaded_ramp_restart() -> void:
 	await _steps(90)
 	_expect(_game.controls.parking_brake and load.tine_truck == _game.truck
 		and absf(_game.truck.position.x - parked_at.x) < 0.04,
-		"The parking brake holds the truck and its 800 kg pallet on the ramp")
+		"The parking brake holds the truck and its 450 kg pallet on the ramp")
 	_tap(park.get_center())
 	await _restart_uphill()
 	_expect(load.tine_truck == _game.truck and not load.cargo_damaged,
-		"The 800 kg pallet stays on the forks through the incline restart")
+		"The 450 kg pallet stays on the forks through the incline restart")
 	_position_truck(Vector3(0, 0.407, 5), Basis.IDENTITY)
 	_game.mast.reset()
 
@@ -151,8 +151,8 @@ func _restart_uphill() -> void:
 	_game.controls._input(touch)
 	await _steps(150)
 	_expect(_game.truck.position.x > start.x + 0.65 and _game.controls.drive > 0.0,
-		"Uphill throttle gets the truck moving again after rollback (x %.2f to %.2f, brake %.2f)" %
-		[start.x, _game.truck.position.x, _game.controls.brake_amount])
+		"Uphill throttle gets the truck moving again after rollback (x %.2f to %.2f, brake %.2f, drive %.2f, effort %.2f, speed %.2f)" %
+		[start.x, _game.truck.position.x, _game.controls.brake_amount, _game.controls.drive, _game.truck.drive_effort, _game.truck.linear_velocity.x])
 	touch.pressed = false
 	_game.controls._input(touch)
 
@@ -187,7 +187,7 @@ func _check_ramp() -> void:
 	_game.controls.drive = 0.35
 	var high := 0.0
 	var slope := 0.0
-	for step: int in 570:
+	for step: int in 750:
 		await physics_frame
 		high = maxf(high, _game.truck.position.y)
 		slope = maxf(slope, _game.truck.global_basis.y.dot(Vector3.LEFT))
@@ -217,7 +217,7 @@ func _pick_up_first_load() -> void:
 	var load := _game.shift.loads[0]
 	_game.controls.drive = 0.33
 	for step: int in 380:
-		if _game.truck.position.z < load.position.z + 1.67:
+		if _game.truck.position.z < load.position.z + 1.30:
 			break
 		await physics_frame
 	_game.controls.drive = 0.0

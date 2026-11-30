@@ -16,6 +16,7 @@ func _initialize() -> void:
 
 func _run() -> void:
 	_race = Main.instantiate()
+	_race.entry_job = 0
 	_race.best_path = "user://test-yard-%d.cfg" % Time.get_ticks_usec()
 	_race.options_path = _race.best_path + ".options"
 	root.add_child(_race)

@@ -1,10 +1,10 @@
 extends Node3D
-## Wayfinding body for the counterbalance truck. Sits under the Truck body and builds the
-## glossy enamel body, cream counterweight cap, dark grey guard, seat, dash and tires.
-## Visual only: the chassis collision and wheel rays stay in main.tscn and truck.gd.
+## Truck bodywork and wheel hardware. The driving profile sets collision and suspension.
 
 const Truck := preload("res://scripts/truck.gd")
 const Kit := preload("res://art/kit/service_kit.gd")
+const StarterArt := preload("res://art/kit/starter_truck.gd")
+const CompactArt := preload("res://art/kit/compact_truck.gd")
 const AXLE_HALF_SPAN := 0.21
 
 @export var wheels_path := NodePath("../Wheels")
@@ -13,6 +13,12 @@ const AXLE_HALF_SPAN := 0.21
 @export var cap := Kit.ENAMEL_CREAM
 
 var _axles: Array[Dictionary] = []
+var _compact: Node3D
+var _compact_tires: Array[Node3D] = []
+var _starter: Node3D
+var _starter_tires: Array[Node3D] = []
+var _rear_mount: MeshInstance3D
+var _mini_drive_axle: MeshInstance3D
 
 
 func _ready() -> void:
@@ -43,7 +49,70 @@ func _ready() -> void:
 	_pose_axles()
 
 
+func configure_profile(index: int, standard_scale: Vector3) -> void:
+	var tiny := index == Truck.STARTER
+	var compact := index == Truck.COMPACT
+	if compact and _compact == null:
+		_build_compact(standard_scale)
+	if tiny and _starter == null:
+		_build_starter()
+	scale = Vector3.ONE if tiny else standard_scale
+	$Body.visible = not tiny and not compact
+	$Guard.visible = not tiny and not compact
+	if _compact != null:
+		_compact.visible = compact
+		for mesh: Node3D in _compact_tires:
+			mesh.visible = compact
+	$LpgTank.visible = index == 0
+	$FrontAxle.visible = not tiny
+	$RearAxle.visible = not tiny
+	if _starter != null:
+		_starter.visible = tiny
+		for mesh: Node3D in _starter_tires:
+			mesh.visible = tiny
+	for wheel: Node3D in get_node(wheels_path).get_children():
+		var hub: Node3D = wheel.get_child(0)
+		hub.get_child(0).visible = not tiny and not compact
+		hub.get_node("Spindle").visible = not tiny
+	var operator := get_node_or_null("Operator") as Node3D
+	if operator != null:
+		operator.position.z = -0.072 if tiny else 0.0
+
+
+func _build_compact(art_scale: Vector3) -> void:
+	_compact = CompactArt.build(self, art_scale)
+	var front := CompactArt.tire(Truck.FRONT_WHEEL_RADIUS, Truck.FRONT_WHEEL_WIDTH)
+	var rear := CompactArt.tire(Truck.REAR_WHEEL_RADIUS, Truck.REAR_WHEEL_WIDTH)
+	for wheel: Node3D in get_node(wheels_path).get_children():
+		var tire := front if wheel.position.z < 0.0 else rear
+		_compact_tires.append(tire.build(wheel.get_child(0), "CompactTire"))
+
+
+func _build_starter() -> void:
+	_starter = StarterArt.build(self, enamel)
+	var wheels := get_node(wheels_path)
+	for at: String in ["FrontLeft", "FrontRight"]:
+		var hub: Node3D = wheels.get_node(at).get_child(0)
+		var tread := _tire(Truck.STARTER_FRONT_RADIUS, Truck.STARTER_FRONT_WIDTH, Kit.STEEL)
+		_starter_tires.append(tread.build(hub, "MiniDriveTire"))
+	var rear_hub: Node3D = wheels.get_node("RearLeft").get_child(0)
+	var tread := _tire(Truck.STARTER_REAR_RADIUS, Truck.STARTER_REAR_WIDTH, Kit.MAST)
+	_starter_tires.append(tread.build(rear_hub, "MiniSteerTire"))
+	_rear_mount = _link_piece(_starter, "SteeringMount", Vector3(0.13, 1.0, 0.13), Kit.MAST)
+	_mini_drive_axle = _link_piece(_starter, "DriveAxle", Vector3(0.10, 1.0, 0.105), Kit.MAST)
+
+
 func _process(_delta: float) -> void:
+	if _starter != null and _starter.visible:
+		var wheels := get_node(wheels_path)
+		var left: Node3D = wheels.get_node("FrontLeft").get_child(0)
+		var right: Node3D = wheels.get_node("FrontRight").get_child(0)
+		_pose_link(_mini_drive_axle, to_local(left.global_position) + Vector3.RIGHT * 0.07,
+			to_local(right.global_position) + Vector3.LEFT * 0.07)
+		var rear: Node3D = wheels.get_node("RearLeft").get_child(0)
+		var hub := to_local(rear.global_position)
+		_pose_link(_rear_mount, hub, Vector3(0, 0.11, hub.z))
+		return
 	_pose_axles()
 
 
@@ -197,11 +266,11 @@ func _build_guard() -> void:
 
 
 ## The wheel axle is local Y.
-func _tire(radius: float, width: float) -> Kit.Builder:
+func _tire(radius: float, width: float, hub_colour := Kit.MAST) -> Kit.Builder:
 	var b := Kit.Builder.new()
 	b.cylinder(Vector3.ZERO, radius, width, Kit.TIRE, Kit.LIGHT, Basis.IDENTITY, 24)
 	b.cylinder(Vector3.ZERO, radius * 0.89, width + 0.004, Kit.TIRE.lightened(0.06), 0, Basis.IDENTITY, 24)
-	b.cylinder(Vector3.ZERO, radius * 0.57, width + 0.018, Kit.MAST, Kit.LIGHT, Basis.IDENTITY, 18)
+	b.cylinder(Vector3.ZERO, radius * 0.57, width + 0.018, hub_colour, Kit.LIGHT, Basis.IDENTITY, 18)
 	b.cylinder(Vector3.ZERO, radius * 0.24, width + 0.04, Kit.STEEL, Kit.LIGHT, Basis.IDENTITY, 12)
 	for face: float in [-1.0, 1.0]:
 		for bolt: int in 5:

@@ -19,7 +19,7 @@ func _initialize() -> void:
 func _run() -> void:
 	root.size = Vector2i(960, 540)
 	for sound: int in [Sound.IDLE, Sound.POWER, Sound.PUMP, Sound.LOWER,
-			Sound.ROLL, Sound.SCRUB, Sound.VENT, Sound.AIR]:
+			Sound.ROLL, Sound.SCRUB, Sound.VENT, Sound.AIR, Sound.ELECTRIC]:
 		var loop: AudioStreamWAV = AudioBank.clip(sound)
 		var data := loop.data
 		var loop_end_byte := loop.loop_end * 2
@@ -32,8 +32,8 @@ func _run() -> void:
 	_game.hud.action_pressed.emit()
 	await _steps(28)
 	var feedback = _game.feedback
-	_expect(feedback._levels[Sound.IDLE] > 0.25 and feedback._levels[Sound.PUMP] == 0.0
-		and feedback._levels[Sound.VENT] > 0.10, "Parked Counterbalance idles under the ventilation bed")
+	_expect(feedback._levels[Sound.IDLE] == 0.0 and feedback._levels[Sound.ELECTRIC] == 0.0 and feedback._levels[Sound.PUMP] == 0.0
+		and feedback._levels[Sound.VENT] > 0.10, "Parked Mini Electric has ventilation and no motor idle")
 	var frame := _game.get_world_3d().direct_space_state
 	var open := frame.intersect_ray(PhysicsRayQueryParameters3D.create(
 		Vector3(Shell.DOCK.x, 1.0, 9.8), Vector3(Shell.DOCK.x, 1.0, 12.0), 1))
@@ -44,6 +44,12 @@ func _run() -> void:
 		Vector3(Shell.DOCK.x, 1.0, 12.0), Vector3(Shell.DOCK.x, -0.3, 12.0), 1))
 	_expect(open.is_empty() and not header.is_empty() and header.collider.name == &"DockHeader"
 		and not slab.is_empty(), "Open dock has a clear doorway, header collision and apron floor")
+	var markers: Node3D = _game.get_node("World/JobMarkers")
+	_expect(markers.has_node("PackingBench") and markers.has_node("LoadingCourt"),
+		"Paid warehouse shows packing and loading areas")
+	var inbound: Array = _game.shift.contract.pickups
+	_expect(inbound[0].z == inbound[1].z and inbound[1].z == inbound[2].z,
+		"First three receiving pallets start together in the inbound lane")
 	var jack := _game.get_node("World/DockEquipment/PalletJack") as RigidBody3D
 	_expect(not jack.freeze and is_equal_approx(jack.mass, 72.0), "Pallet jack is movable dock equipment")
 	var jack_at := jack.position
@@ -56,12 +62,12 @@ func _run() -> void:
 
 	var front := _game.truck.get_node("Wheels/FrontLeft/Tire") as Node3D
 	var rear := _game.truck.get_node("Wheels/RearLeft/Tire") as Node3D
-	var front_art := front.get_node("DriveTire/Body") as MeshInstance3D
-	var rear_art := rear.get_node("SteerTire/Body") as MeshInstance3D
-	_expect(is_equal_approx(front_art.get_aabb().size.x, Truck.FRONT_WHEEL_RADIUS * 2.0)
-		and is_equal_approx(rear_art.get_aabb().size.x, Truck.REAR_WHEEL_RADIUS * 2.0)
-		and absf(front.global_position.y - Truck.FRONT_WHEEL_RADIUS) < 0.015
-		and absf(rear.global_position.y - Truck.REAR_WHEEL_RADIUS) < 0.015,
+	var front_art := front.get_node("MiniDriveTire/Body") as MeshInstance3D
+	var rear_art := rear.get_node("MiniSteerTire/Body") as MeshInstance3D
+	_expect(is_equal_approx(front_art.get_aabb().size.x, Truck.STARTER_FRONT_RADIUS * 2.0)
+		and is_equal_approx(rear_art.get_aabb().size.x, Truck.STARTER_REAR_RADIUS * 2.0)
+		and absf(front.global_position.y - Truck.STARTER_FRONT_RADIUS) < 0.015
+		and absf(rear.global_position.y - Truck.STARTER_REAR_RADIUS) < 0.015,
 		"Smaller rear steering tires and larger front drive tires both sit on the floor")
 
 	await _capture("warehouse-chase")
@@ -90,10 +96,10 @@ func _run() -> void:
 	var load := _game.shift.loads[0]
 	_game.controls.drive = 0.33
 	await _steps(26)
-	_expect(feedback._levels[Sound.POWER] > 0.05 and feedback._levels[Sound.ROLL] > 0.01,
+	_expect(feedback._levels[Sound.ELECTRIC] > 0.025 and feedback._levels[Sound.ROLL] > 0.01,
 		"Travel brings up the drive and rolling layers")
 	for step: int in 300:
-		if _game.truck.position.z < load.position.z + 1.67:
+		if _game.truck.position.z < load.position.z + 1.30:
 			break
 		await physics_frame
 	_game.controls.drive = 0.0
@@ -112,18 +118,22 @@ func _run() -> void:
 	await _steps(62)
 	_expect(drop.cargo_damaged and feedback._variant.has(Sound.WOOD) and feedback._variant.has(Sound.CARTON),
 		"A dropped contract load produces wood impact and carton damage cues")
-	Delivery.reset_body(_game.truck, Vector3(-5.41, 0.407, 7.8), false)
+	Delivery.reset_body(_game.truck, Vector3(-5.41, 0.407, 8.5), false)
 	_game.truck.rotation.y = PI
 	_game.mast.reset()
+	_game.controls.brake = true
+	_game.controls.lift = 1.0
+	await _steps(9)
+	_game.controls.lift = 0.0
 	_game.controls.brake = false
-	_game.controls.drive = 0.39
-	await _steps(55)
+	_game.controls.drive = 0.52
+	await _steps(76)
 	_game.controls.drive = 0.0
 	_expect(feedback._variant.has(Sound.STEEL), "A fork striking a dock post triggers the steel cue")
 
 	_game.hud.sound_pressed.emit()
 	await _steps(30)
-	_expect(feedback._levels[Sound.IDLE] == 0.0 and feedback._levels[Sound.VENT] == 0.0,
+	_expect(feedback._levels[Sound.ELECTRIC] == 0.0 and feedback._levels[Sound.VENT] == 0.0,
 		"Effects mute silences both the truck and warehouse")
 	_game._clock_out_shift()
 	_game.hud.dispatch_pressed.emit()

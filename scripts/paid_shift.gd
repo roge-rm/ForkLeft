@@ -32,9 +32,10 @@ func prepare(active: bool) -> void:
 		var load := PALLET_SCENE.instantiate() as Pallet
 		load.name = "Load%d" % (index + 1)
 		load.contract_stock = true
+		load.steel_stillage = contract.get("shop", false)
 		load.freeze = true
 		load.mass = contract.mass
-		load.cargo_colour = contract.get("cargo_colour", Kit.CARTON)
+		load.cargo_colour = contract.get("cargo_colour", Kit.INK_LIGHT if load.steel_stillage else Kit.CARTON)
 		add_child(load)
 		Delivery.reset_body(load, contract.pickups[index] + Vector3.UP * 0.002, not active)
 		_label_load(load, index)
@@ -86,13 +87,14 @@ func _update_deliveries(mast: Node3D, delta: float) -> void:
 
 func _record_losses(elapsed: float) -> void:
 	var in_yard: bool = contract.get("yard", false)
-	var centre_x := Yard.CENTRE if in_yard else 0.0
+	var in_shop: bool = contract.get("shop", false)
+	var centre_x := Contracts.SHOP_X if in_shop else (Yard.CENTRE if in_yard else 0.0)
 	for index: int in load_count():
 		if _status[index] == LoadStatus.LOST:
 			continue
 		var load := loads[index]
 		var beyond_end := absf(load.position.z) > 11.50
-		if not in_yard and ReceivingShell.in_dock_apron(load.position):
+		if not in_yard and not in_shop and ReceivingShell.in_dock_apron(load.position):
 			beyond_end = false
 		var outside := load.position.y < -0.50 or absf(load.position.x - centre_x) > 10.50 or beyond_end
 		if not load.cargo_damaged and not outside:
@@ -100,7 +102,7 @@ func _record_losses(elapsed: float) -> void:
 		if _status[index] == LoadStatus.ACCEPTED:
 			delivered -= 1
 		_status[index] = LoadStatus.LOST
-		var cause := "stock lost" if outside else "stock crushed"
+		var cause := "stock lost" if outside else ("stillage damaged" if in_shop else "stock crushed")
 		_written_off.append("Load %d · %s" % [index + 1, cause])
 		_notice = "Load %d written off" % (index + 1)
 		_notice_until = elapsed + 3.0
@@ -127,6 +129,8 @@ func objective(truck: RigidBody3D, elapsed: float) -> String:
 		return ""
 	var pickup: Vector3 = contract.pickups[nearest]
 	if pickup.y > 0.0 and loads[nearest].position.distance_to(pickup) < 0.20:
+		if contract.get("shop", false):
+			return "Pick up Stillage %d · %.2f m stand" % [nearest + 1, pickup.y]
 		return "Pick up Load %d · %.2f m shelf" % [nearest + 1, pickup.y]
 	return "Pick up Load %d" % (nearest + 1)
 

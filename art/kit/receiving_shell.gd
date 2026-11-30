@@ -222,7 +222,83 @@ static func stock_contract(parent: Node3D, id: String) -> void:
 		"shelf_top_up":
 			Props.pallet(parent, Vector3(8.66, 0.002, 3.6), PI * 0.5)
 			Props.roll_cage(parent, Vector3(8.75, 0.002, 8.10), PI * 0.5)
+		"cedar_route":
+			Props.roll_cage(parent, Vector3(-8.60, 0.002, -2.10), PI * 0.5)
+			Props.stocked_pallet(parent, Vector3(8.60, 0.002, -6.9), PI * 0.5, true)
 
 
 static func in_dock_apron(at: Vector3) -> bool:
 	return absf(at.x - DOCK.x) < 2.0 and at.z >= DOCK.z and at.z < APRON_END + 0.35
+
+
+static func mark_inbound(art: Kit.Builder, parent: Node3D, pickups: Array) -> void:
+	var first: Vector3 = pickups[1]
+	var last: Vector3 = pickups[2]
+	var min_x := first.x - 0.68
+	var max_x := last.x + 0.68
+	var rear := first.z - 0.61
+	var front := first.z + 0.67
+	var height := 0.018
+	for x: float in [min_x, first.x * 0.5, last.x * 0.5, max_x]:
+		art.stripe(Vector3(x, height, rear), Vector3(x, height, front), 0.055, Kit.ENAMEL)
+	art.stripe(Vector3(min_x, height, rear), Vector3(max_x, height, rear), 0.055, Kit.ENAMEL)
+	var tag := Kit.label("INBOUND", 0.34, Kit.ENAMEL, true, true)
+	tag.rotation.x = -PI * 0.5
+	tag.position = Vector3(0, height + 0.004, front + 0.28)
+	parent.add_child(tag)
+
+
+static func build_packing_area(world: Node3D, parent: Node3D) -> void:
+	var area := Kit.Builder.new()
+	var bench := Vector3(-6.66, 0, -10.18)
+	world.solid(parent, "PackingBench", bench + Vector3.UP * 0.95, Vector3(3.0, 0.09, 0.64))
+	world.solid(parent, "BenchShelf", bench + Vector3.UP * 0.23, Vector3(2.85, 0.046, 0.58))
+	area.box(bench + Vector3.UP * 0.95, Vector3(3.0, 0.09, 0.64), Kit.IVORY_DARK, Kit.LIGHT)
+	area.box(bench + Vector3.UP * 0.23, Vector3(2.85, 0.046, 0.58), Kit.STEEL)
+	for x: float in [-1.32, 0, 1.32]:
+		for z: float in [-0.25, 0.25]:
+			var post := bench + Vector3(x, 0.46, z)
+			var size := Vector3(0.067, 0.90, 0.067)
+			area.box(post, size, Kit.INK)
+			world.solid(parent, "BenchLeg", post, size)
+	Pieces.cartons(area, bench + Vector3(-0.85, 0.995, 0), Vector2(0.92, 0.48), 0.32)
+	area.box(bench + Vector3(0.68, 1.02, 0.04), Vector3(0.54, 0.055, 0.44), Kit.MAST, Kit.LIGHT)
+	area.box(bench + Vector3(0.66, 1.20, -0.16), Vector3(0.20, 0.13, 0.08), Kit.INK, Kit.LIGHT)
+	area.box(bench + Vector3(0.66, 1.20, -0.113), Vector3(0.14, 0.046, 0.012), Kit.ENAMEL)
+	area.box(bench + Vector3(1.20, 1.08, -0.12), Vector3(0.28, 0.18, 0.24), Kit.MAST, Kit.LIGHT)
+	area.box(bench + Vector3(1.20, 1.08, 0.009), Vector3(0.18, 0.046, 0.020), Kit.IVORY)
+	area.box(bench + Vector3(0, 2.08, -0.60), Vector3(2.37, 0.42, 0.06), Kit.INK)
+	area.build(parent, "PackingStation")
+	var sign := Kit.label("WEIGH & LABEL", 0.30, Kit.IVORY, false, false, false)
+	sign.position = bench + Vector3(0, 2.08, -0.56)
+	parent.add_child(sign)
+
+
+
+static func build_loading_court(parent: Node3D) -> void:
+	var art := Kit.Builder.new()
+	var asphalt := Color("777773")
+	art.box(Vector3(0, -0.21, 21), Vector3(46, 0.12, 20), asphalt)
+	for x: float in [-5.65, -2.35]:
+		art.stripe(Vector3(x, -0.145, 14.45), Vector3(x, -0.145, 23.0), 0.09, Kit.IVORY_DARK)
+	for x: float in [-12.5, -10.0, -7.5, -5.0, -2.5, 0.0, 2.5]:
+		Pieces.fence(art, Vector3(x, -0.15, 26.8))
+	var hall := Vector3(-12, -0.15, 27.3)
+	art.box(hall + Vector3.UP * 2.04, Vector3(12.2, 4.08, 6.3), Kit.WALL)
+	art.box(hall + Vector3.UP * 4.09, Vector3(12.4, 0.21, 6.5), Kit.INK)
+	for x: float in [-3.2, 0.0, 3.2]:
+		art.box(hall + Vector3(x, 2.77, -3.17), Vector3(1.65, 0.52, 0.045), Kit.INK_LIGHT)
+	art.cylinder(Vector3(-6.45, 2.22, 22.2), 0.054, 4.77, Kit.MAST)
+	art.box(Vector3(-6.19, 4.52, 22.2), Vector3(0.57, 0.09, 0.17), Kit.INK)
+	var trailer := Vector3(DOCK.x - 0.08, -0.15, 19.0)
+	Pieces.container(art, trailer + Vector3.UP * 0.79, Color("899492"))
+	art.box(trailer + Vector3.UP * 0.75, Vector3(2.39, 0.21, 6.15), Kit.MAST)
+	for side: float in [-1.0, 1.0]:
+		art.box(trailer + Vector3(side * 0.89, 0.34, -1.75), Vector3(0.11, 0.68, 0.16), Kit.MAST)
+		art.box(trailer + Vector3(side * 0.93, 0.72, -3.09), Vector3(0.23, 0.09, 0.04), Kit.TIP)
+		art.box(trailer + Vector3(side * 0.50, 2.04, -3.042), Vector3(0.046, 2.25, 0.035), Kit.STEEL)
+		for z: float in [1.6, 2.37]:
+			art.cylinder(trailer + Vector3(side * 0.91, 0.37, z), 0.38, 0.28, Kit.TIRE, 0.0,
+				Basis(Vector3.FORWARD, PI * 0.5), 12)
+	art.box(trailer + Vector3(0, 0.34, -3.1), Vector3(2.31, 0.11, 0.14), Kit.INK)
+	art.build(parent, "LoadingCourt")

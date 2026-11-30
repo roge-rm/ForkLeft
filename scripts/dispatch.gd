@@ -9,10 +9,12 @@ const Pieces := preload("res://art/kit/pieces.gd")
 const Props := preload("res://scripts/scenery_props.gd")
 const Delivery := preload("res://scripts/delivery.gd")
 const Yard := preload("res://scripts/workyard.gd")
+const MachineShop := preload("res://scripts/machine_shop.gd")
 const Rival := preload("res://scripts/rival.gd")
 const Truck := preload("res://scripts/truck.gd")
 const JobHUD := preload("res://scripts/job_hud.gd")
 const WorkRadio := preload("res://scripts/work_radio.gd")
+const AudioMix := preload("res://scripts/audio_mix.gd")
 const Contracts := preload("res://scripts/contracts.gd")
 const Career := preload("res://scripts/career.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
@@ -74,7 +76,7 @@ const LESSONS: Array[Dictionary] = [
 		"route": [Vector3(0, 0, 1.2), Vector3(0, 0, 6.3)],
 	},
 ]
-const RECEIVING_JOB := {"id": "morning_receiving", "truck": 0}
+const RECEIVING_JOB := {"id": "morning_receiving", "truck": Truck.STARTER}
 
 enum Phase { READY, RUNNING, FINISHED, RECOVERY }
 
@@ -90,6 +92,7 @@ enum Phase { READY, RUNNING, FINISHED, RECOVERY }
 var job_index := 0
 var jobs: Array[Dictionary] = [JOBS[0], JOBS[1], YARD_JOB]
 var yard: Yard
+var shop: MachineShop
 var rival: Rival
 var shift: PaidShift
 var phase := Phase.READY
@@ -130,7 +133,8 @@ func _ready() -> void:
 	jobs.append(RECEIVING_JOB)
 	_best.load(best_path)
 	_options.load(options_path)
-	_selected_profile = clampi(int(_options.get_value("play", "truck", 0)), 0, Truck.PROFILES.size() - 1)
+	AudioMix.apply(_options)
+	_selected_profile = clampi(int(_options.get_value("play", "truck", 0)), 0, Truck.STARTER - 1)
 	controls.sound_enabled = bool(_options.get_value("play", "sound", true))
 	var operator := Operator.new()
 	operator.name = "Operator"
@@ -165,6 +169,8 @@ func _ready() -> void:
 	if not career_path.is_empty() and entry_job == JobHUD.PAID_SHIFT:
 		career = Career.new(career_path)
 		hud.contract_selected.connect(select_contract)
+		hud.dealer_purchase.connect(_buy_compact)
+		hud.dealer_truck_selected.connect(_select_career_truck)
 		if career.error == OK:
 			receipt = career.pending_invoice()
 			_pick_contract(receipt.get("contract", _dispatch_contract()))
@@ -189,6 +195,8 @@ func _android_back() -> void:
 		_toggle_pause()
 	elif phase != Phase.READY:
 		_return_to_dispatch()
+	elif hud.close_dispatch_page():
+		return
 	elif from_main_menu:
 		main_menu_requested.emit()
 	elif job_index != JobHUD.PAID_SHIFT:
@@ -244,6 +252,32 @@ func select_contract(id: String) -> void:
 		return
 	_pick_contract(id)
 	_pending_job = JobHUD.PAID_SHIFT
+
+
+func _buy_compact(trade: bool) -> void:
+	if not _can_use_dealer():
+		return
+	var result := career.buy_compact(trade)
+	_save_notice = "" if result == OK else "Purchase unavailable. Check your cash and truck."
+	if result == OK:
+		_pending_job = JobHUD.PAID_SHIFT
+	else:
+		_update_hud()
+
+
+func _select_career_truck(index: int) -> void:
+	if not _can_use_dealer():
+		return
+	var result := career.select_truck(index)
+	_save_notice = "" if result == OK else "Could not select that truck. Try again."
+	if result == OK:
+		_pending_job = JobHUD.PAID_SHIFT
+	else:
+		_update_hud()
+
+
+func _can_use_dealer() -> bool:
+	return phase == Phase.READY and not _pending_start and career != null and career.error == OK and career.can_change_truck()
 
 
 func _set_paused(paused: bool) -> void:
@@ -302,7 +336,8 @@ func _unhandled_key_input(event: InputEvent) -> void:
 		KEY_T:
 			cycle_truck()
 		KEY_ENTER, KEY_KP_ENTER:
-			start_or_restart()
+			if career == null or phase != Phase.READY or not hud.advance_dispatch_page():
+				start_or_restart()
 		_:
 			return
 	get_viewport().set_input_as_handled()
@@ -327,7 +362,7 @@ func start_or_restart() -> void:
 		return
 	if _pending_job < 0:
 		if career != null:
-			if career.error != OK:
+			if career.error != OK or not Contracts.equipment_requirement(_contract, career.truck()).is_empty():
 				return
 			if career.accept(_contract_id) != OK:
 				_save_notice = "Could not save the contract. Try again."
@@ -345,13 +380,13 @@ func select_truck(index: int) -> void:
 		return
 	if shift != null and phase == Phase.RUNNING:
 		return
-	if index >= 0 and index < Truck.PROFILES.size() and index != _selected_profile:
+	if index >= 0 and index < Truck.STARTER and index != _selected_profile:
 		_pending_profile = index
 		_pending_start = false
 
 
 func cycle_truck() -> void:
-	select_truck((truck.profile_index + 1) % Truck.PROFILES.size())
+	select_truck((_selected_profile + 1) % Truck.STARTER)
 
 
 func _physics_process(delta: float) -> void:
@@ -371,8 +406,10 @@ func _physics_process(delta: float) -> void:
 			_update_hud()
 		return
 	if controls.lift != 0.0 or controls.tilt != 0.0 or controls.fork_shift != 0.0 or controls.fork_spread != 0.0:
-		var layout: Node3D = yard if _is_yard() else warehouse
-		layout.wake_props_near(truck.global_position)
+		if _is_shop():
+			Props.wake_near(shop.equipment, truck.global_position)
+		else:
+			_active_layout().wake_props_near(truck.global_position)
 		if pallet.sleeping and pallet.global_position.distance_squared_to(truck.global_position) < 9.0:
 			pallet.sleeping = false
 		if _contract_props != null:
@@ -464,7 +501,10 @@ func _reset_job(index: int, start_now: bool) -> void:
 	var changed: bool = _markers == null or index != job_index or (shift != null and shift.contract.id != _contract_id)
 	job_index = index
 	var job := jobs[index]
-	truck.apply_profile(job.get("truck", _selected_profile))
+	var profile: int = job.get("truck", _selected_profile)
+	if index == JobHUD.PAID_SHIFT and career != null and career.error == OK:
+		profile = career.truck()
+	truck.apply_profile(profile)
 	_reset_layout(start_now)
 	if shift != null:
 		remove_child(shift)
@@ -487,7 +527,7 @@ func _reset_job(index: int, start_now: bool) -> void:
 	controls.clear_held()
 	mast.reset()
 	_reset_body(truck, _contract.get("start", START) if shift != null else job.get("start", START), not start_now)
-	truck.rear_angle = 0.0
+	truck.reset_wheel_pose()
 	var pickup: Vector3 = job.get("pickup", Vector3.ZERO)
 	var single_load := has_load and shift == null
 	pallet.set_narrow_slots(index == JobHUD.FORK_FIT)
@@ -501,10 +541,11 @@ func _reset_job(index: int, start_now: bool) -> void:
 	feedback.set_loads(shift.loads if shift != null else [pallet])
 	var scenery: Array[Node] = []
 	if not _is_yard():
-		scenery = warehouse.sound_props()
+		scenery = shop.equipment.get_children() if _is_shop() else warehouse.sound_props()
 		if _contract_props != null:
 			scenery.append_array(_contract_props.get_children())
-	feedback.set_site(not _is_yard(), scenery, Yard.SHED if _is_paid_yard() else Vector3.INF)
+	feedback.set_site(not _is_yard(), scenery, Yard.SHED if _is_paid_yard() else Vector3.INF,
+		MachineShop.EXTRACTOR if _is_shop() else Vector3.INF)
 	_settlement_saved = false
 	phase = Phase.RUNNING if start_now else Phase.READY
 	elapsed = 0.0
@@ -523,10 +564,19 @@ func _reset_body(body: RigidBody3D, location: Vector3, hold: bool) -> void:
 
 func _reset_layout(start_now: bool) -> void:
 	var in_yard := _is_yard()
-	warehouse.visible = not in_yard
+	var in_shop := _is_shop()
+	warehouse.visible = not (in_yard or in_shop)
 	$WorldEnvironment.environment.background_mode = Environment.BG_COLOR if in_yard and not _is_paid_yard() else Environment.BG_SKY
 	warehouse.set_receiving_ramp(job_index == JobHUD.PAID_SHIFT and _contract.get("ramp", false))
-	warehouse.reset_props(not in_yard and start_now, jobs[job_index].get("switchback", false))
+	warehouse.reset_props(warehouse.visible and start_now, jobs[job_index].get("switchback", false))
+	if in_shop and shop == null:
+		shop = MachineShop.new()
+		shop.name = "MachineShop"
+		shop.position.x = Contracts.SHOP_X
+		add_child(shop)
+	if shop != null:
+		shop.visible = in_shop
+		Props.reset(shop.equipment, in_shop and start_now)
 	if in_yard and yard == null:
 		yard = Yard.new()
 		yard.name = "Workyard"
@@ -551,6 +601,16 @@ func _is_yard() -> bool:
 
 func _is_paid_yard() -> bool:
 	return job_index == JobHUD.PAID_SHIFT and _contract.get("yard", false)
+
+
+func _is_shop() -> bool:
+	return job_index == JobHUD.PAID_SHIFT and _contract.get("shop", false)
+
+
+func _active_layout() -> Node3D:
+	if _is_shop():
+		return shop
+	return yard if _is_yard() else warehouse
 
 
 func _finish() -> void:
@@ -673,8 +733,9 @@ func _build_markers(job: Dictionary) -> void:
 	_contract_props = null
 	_markers = Node3D.new()
 	_markers.name = "JobMarkers"
-	var layout: Node3D = yard if _is_yard() else warehouse
-	layout.add_child(_markers)
+	_active_layout().add_child(_markers)
+	if _is_shop():
+		_markers.position.x = -Contracts.SHOP_X
 	if shift != null:
 		_build_contract_markers()
 		return
@@ -714,29 +775,62 @@ func _build_markers(job: Dictionary) -> void:
 
 func _build_contract_markers() -> void:
 	var paint := Kit.Builder.new()
+	var warehouse_contract := not _is_paid_yard()
+	var grouped := _contract_id == Contracts.RECEIVING.id
+	if grouped:
+		ReceivingShell.mark_inbound(paint, _markers, _contract.pickups)
 	for index: int in shift.load_count():
 		var pickup: Vector3 = _contract.pickups[index]
 		var bay: Vector3 = _contract.drops[index]
 		var number: String = _contract.numbers[index]
-		_pickup_circle(paint, pickup * Vector3(1, 0, 1), Vector3.BACK, str(index + 1))
+		var pickup_floor := pickup * Vector3(1, 0, 1)
+		if not warehouse_contract:
+			_pickup_circle(paint, pickup_floor, Vector3.BACK, str(index + 1))
+		elif not grouped or index >= 3:
+			_warehouse_slot(paint, pickup_floor, Vector2(0.71, 0.59), Vector3.FORWARD, "")
 		if pickup.y > 0.0:
 			_contract_stand(pickup)
-			_sign("LOAD %d" % (index + 1), pickup + Vector3(0.80, 1.1, -0.35), Kit.INK)
+			var tag := Kit.label(str(index + 1), 0.27, Kit.IVORY, false, false, false)
+			tag.position = pickup + Vector3(0, -0.12, 0.49)
+			_markers.add_child(tag)
 		var approach := Vector3.LEFT if bay.x < -4.0 else Vector3.BACK
-		if _is_paid_yard() and bay.z < 0.0:
+		if not warehouse_contract and bay.z < 0.0:
 			approach = Vector3.FORWARD
-		_bay_outline(paint, bay * Vector3(1, 0, 1), BAY_HALF, approach, number)
+		var floor_bay := bay * Vector3(1, 0, 1)
+		if warehouse_contract:
+			_warehouse_slot(paint, floor_bay, BAY_HALF, approach, number)
+		else:
+			_bay_outline(paint, floor_bay, BAY_HALF, approach, number)
+			_sign("BAY " + number, bay + approach * 1.45 + Vector3.UP * 1.30, Kit.INK)
 		if bay.y > 0.0:
 			_contract_stand(bay)
-		_sign("BAY " + number, bay + approach * 1.45 + Vector3.UP * 1.30, Kit.INK)
-	if not _is_paid_yard():
+	if warehouse_contract and not _is_shop():
 		_contract_props = Node3D.new()
 		_contract_props.name = "ShiftEquipment"
 		_markers.add_child(_contract_props)
 		ReceivingShell.stock_contract(_contract_props, _contract_id)
+		ReceivingShell.build_packing_area(warehouse, _markers)
+		ReceivingShell.build_loading_court(_markers)
 		if _contract.has("closure"):
 			Props.barrier(_contract_props, _contract.closure)
 	paint.build(_markers, "Paint", false, true)
+
+
+func _warehouse_slot(paint: Kit.Builder, at: Vector3, half: Vector2, approach: Vector3, number: String) -> void:
+	var side := approach.cross(Vector3.UP)
+	var depth := absf(approach.dot(Vector3(half.x, 0, half.y)))
+	var width := absf(side.dot(Vector3(half.x, 0, half.y)))
+	var centre := at + Vector3.UP * 0.017
+	for edge: float in [-1.0, 1.0]:
+		var offset := side * width * edge
+		paint.stripe(centre + offset - approach * depth, centre + offset + approach * depth, 0.043, Kit.IVORY)
+	paint.stripe(centre + approach * depth - side * width, centre + approach * depth + side * width,
+		0.043, Kit.IVORY)
+	if not number.is_empty():
+		var tag := Kit.label(number, 0.51, Kit.IVORY, true, true)
+		tag.basis = Basis(Vector3.UP, atan2(-approach.x, -approach.z)) * Basis(Vector3.RIGHT, -PI * 0.5)
+		tag.position = at - approach * (depth - 0.24) + Vector3.UP * 0.020
+		_markers.add_child(tag)
 
 
 func _contract_stand(at: Vector3) -> void:

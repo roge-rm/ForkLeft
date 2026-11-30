@@ -1,7 +1,9 @@
 extends Node
 
 const AudioBank := preload("res://audio/worksite.res")
+const AudioMix := preload("res://scripts/audio_mix.gd")
 const Sound := preload("res://scripts/work_audio_clips.gd").Sound
+const Truck := preload("res://scripts/truck.gd")
 const Pallet := preload("res://scripts/pallet.gd")
 const Breakable := preload("res://scripts/breakable_carton.gd")
 const RackFrame := preload("res://scripts/rack_frame.gd")
@@ -22,6 +24,7 @@ var _age := 0.0
 var _dock_delay := 0.0
 var _inside := false
 var _yard_ambience := false
+var _shop_ambience := false
 var _last_height := 0.0
 var _last_tilt := 0.0
 var _last_attachment := Vector2.ZERO
@@ -35,8 +38,9 @@ var _warning_time := 0.0
 func _ready() -> void:
 	name = "TruckFeedback"
 	for sound: int in [Sound.IDLE, Sound.POWER, Sound.PUMP, Sound.LOWER,
-			Sound.ROLL, Sound.SCRUB, Sound.VENT, Sound.AIR]:
+			Sound.ROLL, Sound.SCRUB, Sound.VENT, Sound.AIR, Sound.ELECTRIC]:
 		var player := AudioStreamPlayer.new()
+		player.bus = AudioMix.EFFECTS
 		_loops[sound] = player
 		_levels[sound] = 0.0
 		add_child(player)
@@ -61,7 +65,7 @@ func set_loads(loads: Array) -> void:
 		load.cargo_crushed.connect(_on_carton_break)
 
 
-func set_site(inside: bool, scenery: Array[Node], shed := Vector3.INF) -> void:
+func set_site(inside: bool, scenery: Array[Node], shed := Vector3.INF, extractor := Vector3.INF) -> void:
 	for prop: RigidBody3D in _site_props:
 		if not is_instance_valid(prop):
 			continue
@@ -79,7 +83,10 @@ func set_site(inside: bool, scenery: Array[Node], shed := Vector3.INF) -> void:
 			_site_props.append(prop)
 	_inside = inside
 	_yard_ambience = shed != Vector3.INF
+	_shop_ambience = extractor != Vector3.INF
 	_dock.position = shed + Vector3.UP * 1.7 if _yard_ambience else Shell.DOCK + Vector3(0, 1.7, 1.0)
+	if _shop_ambience:
+		_dock.position = extractor + Vector3.UP * 2.6
 	_dock_delay = _rng.randf_range(8.0, 16.0)
 	_impact_delay.clear()
 	for player: AudioStreamPlayer3D in _voices:
@@ -141,8 +148,14 @@ func _update_truck_mix(delta: float, sound: bool, lifting: bool, lowering: bool,
 	_mix(Sound.IDLE, (0.44 - rpm * 0.26) * cab_gain if lpg else 0.0, 0.99 + rpm * 0.50 + drift, delta)
 	_mix(Sound.POWER, rpm * (0.14 + effort * 0.25) * cab_gain if lpg else 0.0,
 		0.83 + 0.66 * rpm + drift, delta)
+	var compact: bool = _truck.profile_index == Truck.COMPACT
+	var electric: bool = sound and Truck.PROFILES[_truck.profile_index].get("electric", false)
+	var whine := clampf((speed - 0.09) / (4.91 if compact else 3.11), 0.0, 1.0)
+	var motor_gain: float = (whine * 0.19 + _truck.drive_effort * 0.13) * cab_gain
+	_mix(Sound.ELECTRIC, motor_gain if electric else 0.0,
+		(0.56 if compact else 0.64) + whine * 0.86 + _truck.drive_effort * 0.08 + drift, delta)
 	var pump := (0.24 + 0.16 * payload) if lifting else (0.15 if trimming else 0.0)
-	_mix(Sound.PUMP, pump * cab_gain if sound else 0.0, 1.0 - 0.09 * payload + drift, delta)
+	_mix(Sound.PUMP, pump * cab_gain if sound else 0.0, (0.92 if compact else 1.0) - 0.09 * payload + drift, delta)
 	_mix(Sound.LOWER, 0.25 * cab_gain if sound and lowering else 0.0, 0.97 + drift, delta)
 	var on_floor: bool = sound and _truck.grounded
 	_mix(Sound.ROLL, travel * 0.22 * cab_gain if on_floor else 0.0, 0.76 + travel * 0.57, delta)
@@ -152,6 +165,19 @@ func _update_truck_mix(delta: float, sound: bool, lifting: bool, lowering: bool,
 
 
 func _update_site_mix(delta: float, sound: bool) -> void:
+	if _shop_ambience:
+		var proximity := 1.0 - clampf(_truck.global_position.distance_to(_dock.position) / 14.0, 0.0, 1.0)
+		_mix(Sound.VENT, 0.09 + 0.13 * proximity if sound else 0.0, 0.78 + 0.012 * sin(_age * 0.39), delta)
+		_mix(Sound.AIR, 0.0, 1.0, delta)
+		if sound:
+			_dock_delay -= delta
+			if _dock_delay <= 0.0:
+				_dock_delay = _rng.randf_range(13.0, 29.0)
+				_dock.stream = AudioBank.clip(Sound.DOCK, _next_take(Sound.DOCK), true)
+				_dock.pitch_scale = _rng.randf_range(0.80, 0.96)
+				_dock.volume_db = -17.0
+				_dock.play()
+		return
 	var threshold := clampf((_truck.global_position.distance_to(Shell.DOCK) - 0.5) / 7.0, 0.0, 1.0)
 	if _truck.global_position.z >= Shell.DOCK.z:
 		threshold *= 0.3
@@ -190,7 +216,8 @@ func _on_load_contact(body: Node, load: Pallet) -> void:
 		velocity -= body.linear_velocity
 	var impact := velocity.length()
 	if impact > 0.20:
-		_play_at(Sound.WOOD, load.global_position, clampf(impact * 0.52, 0.16, 1.0))
+		_play_at(Sound.STEEL if load.steel_stillage else Sound.WOOD, load.global_position,
+			clampf(impact * 0.52, 0.16, 1.0))
 
 
 func _on_fork_struck(at: Vector3, strength: float) -> void:
@@ -198,7 +225,8 @@ func _on_fork_struck(at: Vector3, strength: float) -> void:
 
 
 func _on_carton_break(carton: RigidBody3D) -> void:
-	_play_at(Sound.CARTON, carton.global_position, 0.89)
+	var steel: bool = carton is Pallet and carton.steel_stillage
+	_play_at(Sound.STEEL if steel else Sound.CARTON, carton.global_position, 0.89)
 
 
 func _on_rack_fall(frame: RigidBody3D, _feet: Array[CollisionShape3D], _direction: Vector3) -> void:
@@ -233,6 +261,7 @@ func _next_take(sound: Sound) -> int:
 
 func _spatial_player(reach: float) -> AudioStreamPlayer3D:
 	var player := AudioStreamPlayer3D.new()
+	player.bus = AudioMix.EFFECTS
 	player.top_level = true
 	player.max_distance = reach
 	player.unit_size = 3.5

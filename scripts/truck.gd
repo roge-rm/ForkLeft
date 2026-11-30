@@ -4,6 +4,12 @@ signal fork_struck(at: Vector3, strength: float)
 
 const RackFrame := preload("res://scripts/rack_frame.gd")
 
+const COMPACT := 1
+const STARTER := 2
+const STARTER_FRONT_RADIUS := 0.192
+const STARTER_REAR_RADIUS := 0.143
+const STARTER_FRONT_WIDTH := 0.137
+const STARTER_REAR_WIDTH := 0.126
 const FRONT_WHEEL_RADIUS := 0.28
 const REAR_WHEEL_RADIUS := 0.21
 const FRONT_WHEEL_WIDTH := 0.235
@@ -39,9 +45,19 @@ const PROFILES: Array[Dictionary] = [
 	{
 		"name": "Compact", "capacity": 700, "warehouse_load": 650.0, "lift": 1.46, "steer": 0.94,
 		"fork_shift": 0.22, "fork_spacing": Vector2(0.17, 0.42),
+		"electric": true,
 		"mass": 1520.0, "centre": Vector3(0, -0.17, 0.11), "inertia": Vector3(560, 490, 420),
 		"track": 0.53, "wheelbase": 0.61, "mast_z": -0.88, "size": Vector3(0.96, 0.49, 1.66),
 		"release_drag": 1200.0, "release_force": 900.0,
+	},
+	{
+		"name": "Mini Electric", "capacity": 600, "warehouse_load": 480.0, "lift": 1.68, "steer": 1.05,
+		"mass": 1260.0, "centre": Vector3(0, -0.18, 0.10), "inertia": Vector3(290, 220, 245),
+		"track": 0.379, "wheelbase": 0.49, "mast_z": -0.65, "size": Vector3(0.66, 0.34, 1.28),
+		"release_drag": 1150.0, "release_force": 660.0, "forward_speed": 3.2, "reverse_speed": 2.3,
+		"drive_force": 2750.0, "drive_damping": 4000.0, "guard_size": Vector3(0.804, 0.07, 1.04),
+		"electric": true,
+		"guard_centre": Vector3(0, 1.44, -0.02),
 	},
 ]
 
@@ -91,23 +107,42 @@ func apply_profile(index: int) -> void:
 	center_of_mass = spec.centre
 	inertia = spec.inertia
 	_steer_limit = spec.steer
-	for wheel: Node3D in wheels.get_children():
-		wheel.position.x = signf(wheel.position.x) * spec.track
-		wheel.position.z = signf(wheel.position.z) * spec.wheelbase
+	var three_wheel := index == STARTER
+	$Wheels/FrontLeft.position = Vector3(-spec.track, 0.13, -spec.wheelbase)
+	$Wheels/FrontRight.position = Vector3(spec.track, 0.13, -spec.wheelbase)
+	_rear_left.position = Vector3(0.0 if three_wheel else -spec.track, 0.13, spec.wheelbase)
+	_rear_right.position = Vector3(spec.track, 0.13, spec.wheelbase)
+	_rear_right.visible = not three_wheel
+	rear_axle_roll = 0.0
 	var collision: CollisionShape3D = $ChassisCollision
 	var shape := BoxShape3D.new()
 	shape.size = spec.size
 	collision.shape = shape
 	var art_scale: Vector3 = spec.size / (PROFILES[0].size as Vector3)
-	$TruckArt.scale = art_scale
-	$TruckArt/LpgTank.visible = index == 0
+	$TruckArt.configure_profile(index, art_scale)
 	var guard := BoxShape3D.new()
-	guard.size = GUARD_SIZE * art_scale
+	guard.size = spec.get("guard_size", GUARD_SIZE * art_scale)
 	$OverheadGuard.shape = guard
-	$OverheadGuard.position = GUARD_CENTRE * art_scale
+	$OverheadGuard.position = spec.get("guard_centre", GUARD_CENTRE * art_scale)
 	mast.position.z = spec.mast_z
 	mast.max_height = spec.lift
+	mast.set_compact_art(index == COMPACT)
 	mast.configure_attachment(spec.get("fork_shift", 0.0), spec.get("fork_spacing", mast.FIXED_SPACING))
+
+
+func reset_wheel_pose() -> void:
+	for wheel: Node3D in wheels.get_children():
+		wheel.basis = Basis.IDENTITY
+		var tire: Node3D = wheel.get_child(0)
+		tire.position = Vector3(0, _wheel_radius(wheel.position.z > 0.0) - position.y - wheel.position.y, 0)
+	rear_angle = 0.0
+	rear_axle_roll = 0.0
+
+
+func _wheel_radius(rear: bool) -> float:
+	if profile_index == STARTER:
+		return STARTER_REAR_RADIUS if rear else STARTER_FRONT_RADIUS
+	return REAR_WHEEL_RADIUS if rear else FRONT_WHEEL_RADIUS
 
 
 func _physics_process(delta: float) -> void:
@@ -126,16 +161,20 @@ func _physics_process(delta: float) -> void:
 	var lateral_damping := lerpf(LATERAL_DAMPING, CRAWL_LATERAL_DAMPING, crawl)
 	# Recover speed lost to a tight turn once the wheels are rolling.
 	var turn := absf(sin(rear_angle)) * crawl * smoothstep(0.05, 0.18, forward_speed)
-	var drive_damping := lerpf(DRIVE_DAMPING, CRAWL_DRIVE_DAMPING, turn)
+	var profile := PROFILES[profile_index]
+	var drive_damping := lerpf(profile.get("drive_damping", DRIVE_DAMPING), CRAWL_DRIVE_DAMPING, turn)
 	# Give the first part of the slider more travel for lining up the forks.
 	var pedal := lerpf(0.6 * request + 0.4 * request * request, request, smoothstep(0.15, 0.25, request))
-	var target := pedal * (FORWARD_SPEED if direction >= 0.0 else REVERSE_SPEED)
-	var profile := PROFILES[profile_index]
+	var three_wheel := profile_index == STARTER
+	var speed_limit: float = profile.get("forward_speed", FORWARD_SPEED) if direction >= 0.0 \
+		else profile.get("reverse_speed", REVERSE_SPEED)
+	var target := pedal * speed_limit
+	var drive_force: float = profile.get("drive_force", MAX_DRIVE_FORCE)
 	var release_drag: float = profile.release_drag
 	var release_force: float = profile.release_force
 	var space := get_world_3d().direct_space_state
 	var up := global_basis.y
-	var axle_demand := _rear_axle_demand(space, up)
+	var axle_demand := 0.0 if three_wheel else _rear_axle_demand(space, up)
 	rear_axle_roll = clampf(axle_demand, -REAR_AXLE_TRAVEL, REAR_AXLE_TRAVEL)
 	var axle_roll := Basis(Vector3.BACK, rear_axle_roll)
 	var axle_stop := smoothstep(REAR_AXLE_TRAVEL, REAR_AXLE_TRAVEL + REAR_AXLE_STOP_RANGE, absf(axle_demand))
@@ -146,8 +185,13 @@ func _physics_process(delta: float) -> void:
 	var scrub := 0.0
 	var steering_ratio := tan(rear_angle)
 	for wheel: Node3D in wheels.get_children():
+		if three_wheel and wheel == _rear_right:
+			continue
 		var is_rear := wheel.position.z > 0.0
-		var radius := REAR_WHEEL_RADIUS if is_rear else FRONT_WHEEL_RADIUS
+		var radius := _wheel_radius(is_rear)
+		var width := REAR_WHEEL_WIDTH if is_rear else FRONT_WHEEL_WIDTH
+		if three_wheel:
+			width = STARTER_REAR_WIDTH if is_rear else STARTER_FRONT_WIDTH
 		# Both rear tires point around the same turn centre on the front axle.
 		var steer_angle := atan2(steering_ratio,
 			1.0 - wheel.position.x * steering_ratio / (2.0 * wheel.position.z)) if is_rear else 0.0
@@ -168,8 +212,10 @@ func _physics_process(delta: float) -> void:
 		var distance := origin.distance_to(contact)
 		var arm := contact - global_position
 		var velocity := linear_velocity + angular_velocity.cross(arm - global_basis * center_of_mass)
-		var support := clampf((SUSPENSION_LENGTH - distance) * 80000.0 - velocity.dot(normal) * 5500.0, 0.0, 22000.0)
-		var width := REAR_WHEEL_WIDTH if is_rear else FRONT_WHEEL_WIDTH
+		# The single rear steering assembly carries the rear load through one contact.
+		var spring := 1.55 if three_wheel and is_rear else 1.0
+		var support := clampf(((SUSPENSION_LENGTH - distance) * 80000.0 - velocity.dot(normal) * 5500.0)
+			* spring, 0.0, 22000.0)
 		var camber := clampf(absf(normal.dot(tire_mesh.global_basis.y)), 0.0, 1.0)
 		# The tread edge meets the plane on slopes and when the axle rocks.
 		var tread_height := radius * sqrt(1.0 - camber * camber) + width * 0.5 * camber
@@ -188,8 +234,8 @@ func _physics_process(delta: float) -> void:
 				var across := global_basis.x * arm.dot(global_basis.x)
 				speed_error -= angular_velocity.cross(across).dot(forward) * crawl
 			if speed_error * direction < 0.0:
-				traction = clampf(-speed_error * drive_damping, -MAX_DRIVE_FORCE, MAX_DRIVE_FORCE)
-				drive_effort += (1.0 - braking) * minf(absf(traction), grip) / (2.0 * MAX_DRIVE_FORCE)
+				traction = clampf(-speed_error * drive_damping, -drive_force, drive_force)
+				drive_effort += (1.0 - braking) * minf(absf(traction), grip) / (2.0 * drive_force)
 			else:
 				# Let a lower pedal target blend into the same drag used on release.
 				traction = -speed_error * release_drag - clampf(speed_error / RELEASE_BLEND_SPEED, -1.0, 1.0) * release_force
