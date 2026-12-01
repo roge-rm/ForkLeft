@@ -4,7 +4,7 @@ extends SceneTree
 const Bank := preload("res://scripts/work_audio_clips.gd")
 const Sound := Bank.Sound
 const RATE := 22050
-const DURATIONS: Array[float] = [4.0, 5.0, 3.0, 4.0, 5.0, 3.0, 8.0, 7.0, 1.2, 0.58, 0.55, 0.43, 0.78, 0.36, 5.0]
+const DURATIONS: Array[float] = [4.0, 5.0, 3.0, 4.0, 5.0, 3.0, 8.0, 7.0, 1.2, 0.58, 0.55, 0.43, 0.78, 0.36, 5.0, 5.0, 6.0]
 
 
 func _initialize() -> void:
@@ -48,6 +48,13 @@ static func _render(sound: Sound, variant: int, indoor: bool) -> AudioStreamWAV:
 				sample = (pulse - 0.246) * (0.51 if sound == Sound.IDLE else 0.69)
 				sample += sin(phase * 2.0 - 0.4) * 0.17 + sin(phase * 3.0) * 0.09
 				sample += mid * edge * (0.2 + pulse * 0.48)
+			Sound.DIESEL_IDLE, Sound.DIESEL_POWER:
+				var loaded := sound == Sound.DIESEL_POWER
+				var phase := TAU * (51.0 if loaded else 28.0) * t + 0.24 * sin(TAU * t / length)
+				var knock := pow(0.5 + 0.5 * cos(phase), 12.0)
+				var uneven := 0.87 + 0.13 * cos(phase * 0.5)
+				sample = (knock - 0.16) * uneven * 0.54 + 0.22 * sin(phase - 0.72)
+				sample += 0.095 * sin(phase * 4.0 - 0.25) + mid * edge * (0.27 + knock * 0.55)
 			Sound.ELECTRIC:
 				var phase := TAU * 154.0 * t + 0.19 * sin(TAU * t / length)
 				sample = 0.42 * sin(phase) + 0.17 * sin(phase * 2.0) + 0.07 * sin(phase * 4.0)

@@ -1,6 +1,7 @@
 extends SceneTree
 
 const MAIN := preload("res://scenes/main.tscn")
+const Truck := preload("res://scripts/truck.gd")
 
 var _scene
 var _controls
@@ -24,6 +25,15 @@ func _run() -> void:
 	_feedback = _controls.get_node("TruckFeedback")
 
 	var args := OS.get_cmdline_user_args()
+	if "--reach" in args:
+		await _check_reach()
+		DirAccess.remove_absolute(_scene.options_path)
+		_scene.queue_free()
+		await _steps(2)
+		if _failures == 0:
+			print("Reach input and high-lift camera checks passed.")
+		quit(mini(_failures, 1))
+		return
 	if "--brakes" in args or "--layout" in args:
 		await _steps(3)
 		await _check_brakes(Vector2i(800, 450))
@@ -78,7 +88,7 @@ func _check_brakes(window_size: Vector2i) -> void:
 	_expect(_controls._locked_drive > 0.0 and _scene.truck.linear_velocity.z < -0.5,
 		"Truck is moving under drive lock")
 	var lift_box: Rect2 = boxes.lift
-	var lift_at := lift_box.position + lift_box.size * Vector2(0.5, 0.2)
+	var lift_at := lift_box.position + lift_box.size * Vector2(0.5, 0.12)
 	var steer_box: Rect2 = boxes.steer
 	var steer_at := steer_box.position + steer_box.size * Vector2(0.77, 0.5)
 	_touch(0, brake_box.get_center(), true)
@@ -180,9 +190,9 @@ func _check_landscape(window_size: Vector2i) -> void:
 	var reverse := drive.position + drive.size * Vector2(0.86, 0.84)
 	var creep := drive.position + drive.size * Vector2(0.8, 0.60)
 	var brake_at := drive.position + drive.size * Vector2(0.16, 0.34)
-	var lift_up := lift_rocker.position + lift_rocker.size * Vector2(0.5, 0.2)
-	var tilt_up := tilt_rocker.position + tilt_rocker.size * Vector2(0.5, 0.2)
-	var tilt_down := tilt_rocker.position + tilt_rocker.size * Vector2(0.5, 0.8)
+	var lift_up := lift_rocker.position + lift_rocker.size * Vector2(0.5, 0.12)
+	var tilt_up := tilt_rocker.position + tilt_rocker.size * Vector2(0.5, 0.12)
+	var tilt_down := tilt_rocker.position + tilt_rocker.size * Vector2(0.5, 0.88)
 	_controls.driving_enabled = true
 	_touch(2, look_back.get_center(), true)
 	_touch(2, look_back.get_center(), false)
@@ -238,9 +248,23 @@ func _check_landscape(window_size: Vector2i) -> void:
 	_touch(1, lift_up, true)
 	_expect(_controls.lift == 1.0 and _controls.steer == 1.0 and _controls.drive == 0.0,
 		"Lift works with steering held after releasing drive")
+	_slide(1, lift_rocker.position + lift_rocker.size * Vector2(0.5, 0.43))
+	var fine_lift: float = _controls.lift
+	_expect(fine_lift > 0.0 and fine_lift < 0.15, "Lift runs slowly near centre")
+	_slide(1, lift_rocker.position + lift_rocker.size * Vector2(0.5, 0.28))
+	_expect(_controls.lift > fine_lift and _controls.lift < 1.0, "Lift speeds up with thumb travel")
+	_slide(1, lift_rocker.get_center())
+	_expect(_controls.lift == 0.0, "Lift stops at centre")
+	_slide(1, lift_rocker.position + lift_rocker.size * Vector2(0.5, 0.57))
+	_expect(is_equal_approx(_controls.lift, -fine_lift), "Lowering has the same fine control")
 	_slide(1, tilt_up)
 	_expect(_controls.tilt == -1.0 and _controls.lift == 0.0 and _controls.steer == 1.0,
 		"Sliding from Lift to Tilt leaves steering intact")
+	_slide(1, tilt_rocker.position + tilt_rocker.size * Vector2(0.5, 0.43))
+	_expect(is_equal_approx(_controls.tilt, -fine_lift), "Tilt up gives a small forward adjustment near centre")
+	_slide(1, tilt_rocker.position + tilt_rocker.size * Vector2(0.5, 0.57))
+	_expect(is_equal_approx(_controls.tilt, fine_lift), "Tilt down gives a small back adjustment near centre")
+	_slide(1, tilt_up)
 	_touch(3, lift_up, true)
 	_slide(3, tilt_down)
 	_expect(_controls.tilt == -1.0 and _controls.steer == 1.0,
@@ -346,7 +370,7 @@ func _check_drive_lock() -> void:
 	var forward := pedal.position + pedal.size * Vector2(0.5, 0.35)
 	var reverse := pedal.position + pedal.size * Vector2(0.5, 0.65)
 	var lift: Rect2 = _controls._regions.lift
-	var lift_up := lift.position + lift.size * Vector2(0.5, 0.2)
+	var lift_up := lift.position + lift.size * Vector2(0.5, 0.12)
 	var barely_out := Vector2(pedal.position.x - 1.0, forward.y)
 	var fully_out := Vector2(pedal.position.x - 16.0, forward.y)
 
@@ -404,8 +428,8 @@ func _check_feedback() -> void:
 	_expect(not _controls.stability_warning, "A parked truck is stable")
 	_expect(_controls._readout_remaining == 0.0, "Idle forks leave the race readout hidden")
 	var tilt_rocker: Rect2 = _controls._regions.tilt
-	var tilt_up := tilt_rocker.position + tilt_rocker.size * Vector2(0.5, 0.2)
-	var tilt_down := tilt_rocker.position + tilt_rocker.size * Vector2(0.5, 0.8)
+	var tilt_up := tilt_rocker.position + tilt_rocker.size * Vector2(0.5, 0.12)
+	var tilt_down := tilt_rocker.position + tilt_rocker.size * Vector2(0.5, 0.88)
 	_controls.lift = 1.0
 	await _steps(16)
 	_controls.lift = 0.0
@@ -498,6 +522,63 @@ func _check_attachments() -> void:
 	await _steps(3)
 	_expect(not paused and is_zero_approx(mast.side_shift) and is_equal_approx(mast.half_spacing, mast.TINE_SPACING),
 		"Restart centres side shift and restores the default spacing")
+
+
+func _check_reach() -> void:
+	root.size = Vector2i(1000, 450)
+	await _steps(3)
+	_scene.start_or_restart()
+	await _steps(8)
+	_scene.truck.apply_profile(Truck.REACH)
+	var mast = _scene.mast
+	var pad: Rect2 = _controls._regions.attachment
+	var extend := pad.position + pad.size * Vector2(0.50, 0.17)
+	var retract := pad.position + pad.size * Vector2(0.50, 0.83)
+	var shift := pad.position + pad.size * Vector2(0.81, 0.50)
+	var steer: Rect2 = _controls._regions.steer
+	var turn := steer.position + steer.size * Vector2(0.82, 0.50)
+	_touch(0, turn, true)
+	_touch(1, extend, true)
+	_expect(_controls._region_enabled("attachment") and _controls.reach == 1.0
+		and _controls.steer > 0.5 and _controls.fork_spread == 0.0, "Reach and steering can be held together")
+	_slide(1, shift)
+	_expect(_controls.fork_shift == 0.0 and _controls.reach == 0.0, "The vertical gesture keeps its axis")
+	_slide(1, extend)
+	await _steps(36)
+	var extended: float = mast.reach_extension
+	_expect(extended > 0.08 and absf(mast.side_shift) < 0.001, "The carriage extends without shifting")
+	_touch(1, extend, false)
+	_touch(0, turn, false)
+	_touch(1, retract, true)
+	_expect(_controls.reach == -1.0, "The lower half retracts the carriage")
+	await _steps(30)
+	_touch(1, retract, false)
+	_expect(mast.reach_extension < extended - 0.06 and _controls.reach == 0.0, "Release centres Reach input")
+	_touch(1, shift, true)
+	_expect(_controls.fork_shift == 1.0 and _controls.reach == 0.0, "A fresh horizontal gesture controls side shift")
+	_touch(1, shift, false)
+
+	mast.height = mast.max_height - 0.25
+	mast._update_shapes()
+	_rig.set_cab_view(true)
+	await process_frame
+	await process_frame
+	_expect(_controls.fork_cues.size() == 2 and -_rig.camera.global_basis.z.y > 0.5,
+		"Cab view tracks both high fork tips")
+	for cue: Vector2 in _controls.fork_cues:
+		_expect(_controls._fork_cue_visible(cue), "The high fork cue clears the touch controls")
+	_rig.set_cab_view(false)
+	await process_frame
+	await process_frame
+	for tip: Vector3 in mast.tine_tips():
+		_expect(_rig.camera.is_position_in_frustum(tip), "Chase view keeps the raised forks in frame")
+	_controls.looking_back = true
+	_rig.set_cab_view(true)
+	await process_frame
+	await process_frame
+	_expect(_controls.fork_cues.is_empty() and absf(_rig.camera.global_basis.z.y) < 0.28,
+		"Rear cab view stays near the horizon with the mast raised")
+	_controls.looking_back = false
 
 
 func _touch(index: int, point: Vector2, pressed: bool, cancelled := false) -> void:

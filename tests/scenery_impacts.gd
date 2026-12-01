@@ -91,10 +91,10 @@ func _rack_collapse() -> void:
 func _rack_chain() -> void:
 	await _start()
 	var props: Node3D = _game.warehouse.racks
-	var rack := props.get_node("EastRack1") as Rack
-	var next_rack := props.get_node("EastRack2") as Rack
-	var next_stock := _body_at(props, Vector3(2.69, 1.097, -3.50))
-	_position_truck(Vector3(3.41, 0.407, -9.65), PI)
+	var rack := props.get_node("EastReceivingRack1") as Rack
+	var next_rack := props.get_node("EastReceivingRack2") as Rack
+	var next_stock := _body_at(props, Vector3(2.69, 1.097, -7.50))
+	_position_truck(Vector3(3.41, 0.407, -13.65), PI)
 	_game.controls.lift = 1.0
 	await _steps(158)
 	_game.controls.lift = 0.0
@@ -109,10 +109,10 @@ func _rack_chain() -> void:
 	var farthest_tine := -INF
 	for tip: Vector3 in _game.mast.tine_tips():
 		farthest_tine = maxf(farthest_tine, tip.z)
-	_expect(farthest_tine < -4.6, "The truck stays clear of the second rack")
-	_expect(rack.position.distance_to(Vector3(3.2, 0, -5.5)) > 0.20
-		and next_rack.position.distance_to(Vector3(3.2, 0, -3.5)) > 0.12
-		and next_stock.position.distance_to(Vector3(2.69, 1.097, -3.5)) > 0.14,
+	_expect(farthest_tine < -8.6, "The truck stays clear of the second rack")
+	_expect(rack.position.distance_to(Vector3(3.2, 0, -9.5)) > 0.20
+		and next_rack.position.distance_to(Vector3(3.2, 0, -7.5)) > 0.12
+		and next_stock.position.distance_to(Vector3(2.69, 1.097, -7.5)) > 0.14,
 		"The first rack moves the second rack and its stock by contact")
 
 

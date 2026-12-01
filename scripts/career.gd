@@ -4,6 +4,12 @@ const Contracts := preload("res://scripts/contracts.gd")
 const Truck := preload("res://scripts/truck.gd")
 const SAVE_PATH := "user://career.cfg"
 const COMPACT_PRICE := 1550
+const COUNTERBALANCE_PRICE := 2150
+const REACH_PRICE := 2700
+const PNEUMATIC_PRICE := 3350
+const TIMBER_NIMBLE_PRICE := 3825
+const TIMBER_HEAVY_PRICE := 4600
+const STAND_UP_PRICE := 2950
 const MINI_TRADE := 450
 const CEDAR_CLEAN_SHIFTS := 3
 
@@ -22,7 +28,9 @@ func _init(path: String) -> void:
 			error = ERR_INVALID_DATA
 		else:
 			_state = state
-			if state.day >= 3 and Contracts.MACHINE_SHOP.id not in state.offers:
+			if state.day >= Contracts.EXPANSION_DAY and state.accepted.is_empty():
+				state.offers = Contracts.offers_for(state.day)
+			elif state.day >= 3 and Contracts.MACHINE_SHOP.id not in state.offers:
 				_state.offers.append(Contracts.MACHINE_SHOP.id)
 			_add_standing_offer(_state)
 	elif error == ERR_FILE_NOT_FOUND:
@@ -44,7 +52,11 @@ func _valid(state: Dictionary) -> bool:
 func _valid_fleet(state: Dictionary) -> bool:
 	var fleet: Variant = state.get("fleet", [Truck.STARTER])
 	var active: Variant = state.get("truck", Truck.STARTER)
-	return fleet is Array and fleet in [[Truck.STARTER], [Truck.COMPACT], [Truck.STARTER, Truck.COMPACT]] \
+	return fleet is Array and fleet.size() in range(1, Truck.PROFILES.size() + 1) \
+		and fleet.all(func(profile: Variant) -> bool:
+			return profile is int and profile >= 0 and profile < Truck.PROFILES.size() \
+				and fleet.count(profile) == 1) \
+		and (Truck.STARTER in fleet or Truck.COMPACT in fleet) \
 		and active is int and active in fleet \
 		and (state.accepted.is_empty() or Contracts.equipment_requirement(Contracts.BOOK[state.accepted], active).is_empty())
 
@@ -56,7 +68,7 @@ func _valid_receipt(value: Variant) -> bool:
 		if not value.get(field) is int:
 			return false
 	return Contracts.BOOK.has(value.get("contract")) and value.get("customer") is String \
-		and value.get("reason") is String and value.get("losses") is Array
+		and value.get("reason") is String and value.get("losses") is Array and value.get("turn_credit", 0) is int
 
 
 func day() -> int:
@@ -87,8 +99,49 @@ func buy_compact(trade: bool) -> Error:
 		return ERR_UNAVAILABLE
 	var next := _state.duplicate(true)
 	next.cash -= price
-	next.fleet = [Truck.COMPACT] if trade else [Truck.STARTER, Truck.COMPACT]
+	next.fleet = next.get("fleet", [Truck.STARTER])
+	if trade:
+		next.fleet.erase(Truck.STARTER)
+	next.fleet.append(Truck.COMPACT)
 	next.truck = Truck.COMPACT
+	return _commit(next)
+
+
+func buy_counterbalance() -> Error:
+	return _buy_expansion_truck(Truck.COUNTERBALANCE, COUNTERBALANCE_PRICE, Contracts.EXPANSION_DAY)
+
+
+func buy_reach() -> Error:
+	return _buy_expansion_truck(Truck.REACH, REACH_PRICE, Contracts.REACH_DAY)
+
+
+func buy_pneumatic() -> Error:
+	return _buy_expansion_truck(Truck.PNEUMATIC, PNEUMATIC_PRICE, Contracts.PNEUMATIC_DAY)
+
+
+func buy_stand_up() -> Error:
+	return _buy_expansion_truck(Truck.STAND_UP, STAND_UP_PRICE, Contracts.STAND_UP_DAY)
+
+
+func buy_rough_terrain(profile: int) -> Error:
+	match profile:
+		Truck.ROUGH_NIMBLE:
+			return _buy_expansion_truck(profile, TIMBER_NIMBLE_PRICE, Contracts.TIMBER_NIMBLE_DAY)
+		Truck.ROUGH_HEAVY:
+			return _buy_expansion_truck(profile, TIMBER_HEAVY_PRICE, Contracts.TIMBER_HEAVY_DAY)
+	return ERR_INVALID_PARAMETER
+
+
+func _buy_expansion_truck(profile: int, price: int, available_day: int) -> Error:
+	if not can_change_truck() or day() < available_day or owns(profile):
+		return ERR_INVALID_PARAMETER
+	if cash() < price:
+		return ERR_UNAVAILABLE
+	var next := _state.duplicate(true)
+	next.cash -= price
+	next.fleet = next.get("fleet", [Truck.STARTER])
+	next.fleet.append(profile)
+	next.truck = profile
 	return _commit(next)
 
 

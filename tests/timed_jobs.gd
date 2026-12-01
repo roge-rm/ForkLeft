@@ -143,7 +143,7 @@ func _drive_switchback(profile: int) -> void:
 	_camera.set_cab_view(profile == 1)
 	_race.start_or_restart()
 	await _steps(45)
-	var extension: RigidBody3D = _race.warehouse.get_node("SwitchbackRacks/NorthExtension1")
+	var extension: RigidBody3D = _race.warehouse.get_node("SwitchbackRacks/SouthExtension1")
 	var extension_spawn := extension.position
 	_expect(not extension.freeze, "Switchback extension is physical during the race")
 	await _lift(1.0, 72)

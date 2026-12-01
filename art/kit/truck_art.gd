@@ -5,12 +5,23 @@ const Truck := preload("res://scripts/truck.gd")
 const Kit := preload("res://art/kit/service_kit.gd")
 const StarterArt := preload("res://art/kit/starter_truck.gd")
 const CompactArt := preload("res://art/kit/compact_truck.gd")
+const CounterArt := preload("res://art/kit/counterbalance_truck.gd")
+const ReachArt := preload("res://art/kit/reach_truck.gd")
+const StandUpArt := preload("res://art/kit/stand_up_truck.gd")
+const ModelParts := preload("res://art/kit/model_parts.gd")
+const VARIANT_ART := {
+	Truck.PNEUMATIC: [preload("res://art/models/diesel.glb"), "PneumaticDiesel", "PneumaticTire"],
+	Truck.ROUGH_HEAVY: [preload("res://art/models/rough_heavy.glb"), "RoughHeavy", "RoughHeavyTire"],
+	Truck.ROUGH_NIMBLE: [preload("res://art/models/rough_nimble.glb"), "RoughNimble", "RoughNimbleTire"],
+	Truck.STAND_UP: [StandUpArt.MODEL, "StandUp", "StandUpTire"],
+}
 const AXLE_HALF_SPAN := 0.21
 
 @export var wheels_path := NodePath("../Wheels")
-## Body and counterweight cap colours. The rival sets these before the truck enters the tree.
-@export var enamel := Kit.ENAMEL
-@export var cap := Kit.ENAMEL_CREAM
+## Counterbalance lower body and upper body colours; clear keeps the model's yellow and
+## graphite. The rival sets these before the truck enters the tree.
+@export var enamel := Color.TRANSPARENT
+@export var cap := Color.TRANSPARENT
 
 var _axles: Array[Dictionary] = []
 var _compact: Node3D
@@ -19,30 +30,27 @@ var _starter: Node3D
 var _starter_tires: Array[Node3D] = []
 var _rear_mount: MeshInstance3D
 var _mini_drive_axle: MeshInstance3D
+var _reach: Node3D
+var _reach_tires: Array[Node3D] = []
+var _variant_bodies: Dictionary[int, Node3D] = {}
+var _variant_tires: Dictionary[int, Array] = {}
 
 
 func _ready() -> void:
-	_build_body()
-	_build_guard()
-	_build_lpg_tank()
-	# truck.gd positions each wheel mesh from its ground contact.
-	var front: Node3D
-	var rear: Node3D
+	CounterArt.build(self)
+	if enamel.a > 0.0 or cap.a > 0.0:
+		CounterArt.paint($Body, enamel, cap)
+	# truck.gd positions each wheel mesh from its ground contact. The Counterbalance tire is
+	# the hub's first child.
 	var front_ends: Array[Node3D] = []
 	var rear_ends: Array[Node3D] = []
 	for wheel: Node3D in get_node(wheels_path).get_children():
 		var hub: Node3D = wheel.get_child(0)
-		if wheel.position.z < 0.0:
-			if front == null:
-				front = _tire(Truck.FRONT_WHEEL_RADIUS, Truck.FRONT_WHEEL_WIDTH).build(hub, "DriveTire")
-			else:
-				hub.add_child(front.duplicate())
+		var front := wheel.position.z < 0.0
+		CounterArt.tire(hub, front, signf(wheel.position.x))
+		if front:
 			front_ends.append(_build_spindle(hub, signf(wheel.position.x), Truck.FRONT_WHEEL_WIDTH))
 		else:
-			if rear == null:
-				rear = _tire(Truck.REAR_WHEEL_RADIUS, Truck.REAR_WHEEL_WIDTH).build(hub, "SteerTire")
-			else:
-				hub.add_child(rear.duplicate())
 			rear_ends.append(_build_spindle(hub, signf(wheel.position.x), Truck.REAR_WHEEL_WIDTH))
 	_build_axle("FrontAxle", front_ends, -0.74)
 	_build_axle("RearAxle", rear_ends, 0.74)
@@ -52,57 +60,110 @@ func _ready() -> void:
 func configure_profile(index: int, standard_scale: Vector3) -> void:
 	var tiny := index == Truck.STARTER
 	var compact := index == Truck.COMPACT
+	var reach_truck := index == Truck.REACH
+	var variant_truck := VARIANT_ART.has(index)
 	if compact and _compact == null:
 		_build_compact(standard_scale)
 	if tiny and _starter == null:
 		_build_starter()
-	scale = Vector3.ONE if tiny else standard_scale
-	$Body.visible = not tiny and not compact
-	$Guard.visible = not tiny and not compact
+	if reach_truck and _reach == null:
+		_build_reach()
+	if variant_truck and not _variant_bodies.has(index):
+		_build_variant_truck(index)
+	scale = Vector3.ONE if tiny or reach_truck or variant_truck else standard_scale
+	if _reach != null:
+		_reach.visible = reach_truck
+		for tire: Node3D in _reach_tires:
+			tire.visible = reach_truck
+	for profile: int in _variant_bodies:
+		_variant_bodies[profile].visible = index == profile
+		for tire: Node3D in _variant_tires[profile]:
+			tire.visible = index == profile
+	var standard_body := not (tiny or compact or reach_truck or variant_truck)
+	$Body.visible = standard_body
+	$Guard.visible = standard_body
 	if _compact != null:
 		_compact.visible = compact
 		for mesh: Node3D in _compact_tires:
 			mesh.visible = compact
-	$LpgTank.visible = index == 0
-	$FrontAxle.visible = not tiny
-	$RearAxle.visible = not tiny
+	$FrontAxle.visible = not tiny and not reach_truck
+	$RearAxle.visible = not tiny and not reach_truck
 	if _starter != null:
 		_starter.visible = tiny
 		for mesh: Node3D in _starter_tires:
 			mesh.visible = tiny
 	for wheel: Node3D in get_node(wheels_path).get_children():
 		var hub: Node3D = wheel.get_child(0)
-		hub.get_child(0).visible = not tiny and not compact
-		hub.get_node("Spindle").visible = not tiny
+		hub.get_child(0).visible = standard_body
+		var spindle: Node3D = hub.get_node("Spindle")
+		spindle.visible = not tiny and not reach_truck
+		var front := wheel.position.z < 0.0
+		var width := Truck.FRONT_WHEEL_WIDTH if front else Truck.REAR_WHEEL_WIDTH
+		var display_width: float = get_parent().wheel_width(not front, wheel) if variant_truck else width
+		spindle.position.y = signf(wheel.position.x) * (display_width - width) * 0.5
+	for axle: Dictionary in _axles:
+		var pivot: Vector3 = axle.pivot
+		pivot.z = signf(pivot.z) * (Truck.PROFILES[index].wheelbase if variant_truck else 0.74)
+		axle.pivot = pivot
+		axle.half_span = 0.145 if index == Truck.STAND_UP and pivot.z > 0.0 else AXLE_HALF_SPAN
 	var operator := get_node_or_null("Operator") as Node3D
 	if operator != null:
-		operator.position.z = -0.072 if tiny else 0.0
+		var seat := Vector3(0, 0, -0.072 if tiny else 0.0)
+		if variant_truck:
+			seat = Truck.PROFILES[index].get("cab_offset", Vector3.ZERO)
+		if index == Truck.STAND_UP:
+			seat = StandUpArt.OPERATOR
+		# True size inside the Compact's scaled bodywork; the operator picks its hand targets.
+		operator.transform = ReachArt.OPERATOR if reach_truck else Transform3D(Basis.from_scale(Vector3.ONE / scale), seat)
+		operator.call(&"seat", index)
+
+
+func _build_reach() -> void:
+	_reach = ReachArt.build(self)
+	for wheel: Node3D in get_node(wheels_path).get_children():
+		var label := "TireLoad"
+		if wheel.position.z > 0.0:
+			label = "TireDrive" if wheel.name == &"RearRight" else "TireCaster"
+		_reach_tires.append(ReachArt.tire(wheel.get_child(0), label, signf(wheel.position.x)))
+
+
+func _build_variant_truck(index: int) -> void:
+	var spec: Array = VARIANT_ART[index]
+	var parts := ModelParts.new(spec[0])
+	var body := Node3D.new()
+	body.name = spec[1]
+	add_child(body)
+	_variant_bodies[index] = body
+	parts.part(body, "Body", "Body")
+	parts.part(body, "Guard", "Guard")
+	var tires: Array[Node3D] = []
+	for wheel: Node3D in get_node(wheels_path).get_children():
+		var front := wheel.position.z < 0.0
+		var tire := parts.part(wheel.get_child(0), "TireFront" if front else "TireRear", spec[2])
+		if wheel.position.x > 0.0:
+			tire.basis = Basis(Vector3.RIGHT, PI)
+		tires.append(tire)
+	_variant_tires[index] = tires
 
 
 func _build_compact(art_scale: Vector3) -> void:
 	_compact = CompactArt.build(self, art_scale)
-	var front := CompactArt.tire(Truck.FRONT_WHEEL_RADIUS, Truck.FRONT_WHEEL_WIDTH)
-	var rear := CompactArt.tire(Truck.REAR_WHEEL_RADIUS, Truck.REAR_WHEEL_WIDTH)
 	for wheel: Node3D in get_node(wheels_path).get_children():
-		var tire := front if wheel.position.z < 0.0 else rear
-		_compact_tires.append(tire.build(wheel.get_child(0), "CompactTire"))
+		_compact_tires.append(CompactArt.tire(wheel.get_child(0), wheel.position.z < 0.0, signf(wheel.position.x)))
 
 
 func _build_starter() -> void:
-	_starter = StarterArt.build(self, enamel)
-	var wheels := get_node(wheels_path)
-	for at: String in ["FrontLeft", "FrontRight"]:
-		var hub: Node3D = wheels.get_node(at).get_child(0)
-		var tread := _tire(Truck.STARTER_FRONT_RADIUS, Truck.STARTER_FRONT_WIDTH, Kit.STEEL)
-		_starter_tires.append(tread.build(hub, "MiniDriveTire"))
-	var rear_hub: Node3D = wheels.get_node("RearLeft").get_child(0)
-	var tread := _tire(Truck.STARTER_REAR_RADIUS, Truck.STARTER_REAR_WIDTH, Kit.MAST)
-	_starter_tires.append(tread.build(rear_hub, "MiniSteerTire"))
+	_starter = StarterArt.build(self)
+	for wheel: Node3D in get_node(wheels_path).get_children():
+		if wheel.name != "RearRight":
+			_starter_tires.append(StarterArt.tire(wheel.get_child(0), wheel.position.z < 0.0, signf(wheel.position.x)))
 	_rear_mount = _link_piece(_starter, "SteeringMount", Vector3(0.13, 1.0, 0.13), Kit.MAST)
 	_mini_drive_axle = _link_piece(_starter, "DriveAxle", Vector3(0.10, 1.0, 0.105), Kit.MAST)
 
 
 func _process(_delta: float) -> void:
+	if _reach != null and _reach.visible:
+		return
 	if _starter != null and _starter.visible:
 		var wheels := get_node(wheels_path)
 		var left: Node3D = wheels.get_node("FrontLeft").get_child(0)
@@ -141,7 +202,7 @@ func _build_axle(label: String, ends: Array[Node3D], centre_z: float) -> void:
 	var left_link := _link_piece(housing, "LeftLink", Vector3(0.078, 1.0, 0.088), Kit.MAST)
 	var right_link := _link_piece(housing, "RightLink", Vector3(0.078, 1.0, 0.088), Kit.MAST)
 	_axles.append({"ends": ends, "beam": beam, "mount": mount, "left_link": left_link,
-		"right_link": right_link, "pivot": Vector3(0, 0.10, centre_z)})
+		"right_link": right_link, "pivot": Vector3(0, 0.10, centre_z), "half_span": AXLE_HALF_SPAN})
 
 
 func _link_piece(parent: Node3D, label: String, size: Vector3, colour: Color) -> MeshInstance3D:
@@ -159,7 +220,7 @@ func _pose_axles() -> void:
 		var right := to_local(axle.ends[1].global_position)
 		var centre := Vector3(0, (left.y + right.y) * 0.5, axle.pivot.z)
 		var tilt := atan2(right.y - left.y, right.x - left.x)
-		var half_beam := Vector3(cos(tilt), sin(tilt), 0) * AXLE_HALF_SPAN
+		var half_beam := Vector3(cos(tilt), sin(tilt), 0) * float(axle.half_span)
 		# The centre beam rocks on the chassis pin while the outer links follow the hubs.
 		_pose_link(axle.beam, centre - half_beam, centre + half_beam)
 		_pose_link(axle.left_link, centre - half_beam, left)
@@ -173,108 +234,3 @@ func _pose_link(piece: MeshInstance3D, start: Vector3, end: Vector3) -> void:
 	var basis := Basis(Quaternion(Vector3.UP, delta / length)) if length > 0.0001 else Basis.IDENTITY
 	basis.y *= length + 0.02
 	piece.transform = Transform3D(basis, (start + end) * 0.5)
-
-
-func _build_body() -> void:
-	var b := Kit.Builder.new()
-	var body := Kit.HEAVY
-	# The lower chassis steps inward at each axle to clear the tires.
-	b.box(Vector3(0, -0.02, -0.665), Vector3(0.77, 0.36, 0.57), enamel, body)
-	b.box(Vector3(0, -0.02, 0.03), Vector3(0.86, 0.36, 0.82), enamel, body)
-	b.box(Vector3(0, -0.02, 0.715), Vector3(0.51, 0.36, 0.55), enamel, body)
-	b.box(Vector3(0, 0.22, -0.665), Vector3(0.79, 0.12, 0.57), enamel, body)
-	b.box(Vector3(0, 0.22, 0.03), Vector3(1.04, 0.12, 0.82), enamel, body)
-	b.box(Vector3(0, 0.22, 0.715), Vector3(0.51, 0.12, 0.55), enamel, body)
-	# The counterweight overhang leaves room for rear steer and axle articulation.
-	b.box(Vector3(0, 0.27, 0.75), Vector3(1.04, 0.10, 0.16), enamel, body)
-	b.box(Vector3(0, 0.27, 0.83), Vector3(0.72, 0.10, 0.32), enamel, body)
-	for side: float in [-1.0, 1.0]:
-		b.cylinder(Vector3(side * 0.36, 0.27, 0.83), 0.16, 0.10, enamel)
-		b.cylinder(Vector3(side * 0.36, 0.35, 0.83), 0.165, 0.09, cap)
-		b.box(Vector3(side * 0.36, 0.265, 0.995), Vector3(0.09, 0.05, 0.012), Kit.TIP)
-		_fender(b, Vector3(side * 0.57, -0.06, -0.74), 0.39, 0.275)
-		b.box(Vector3(side * 0.53, 0.255, 0.74), Vector3(0.42, 0.055, 0.52), enamel, body)
-		b.box(Vector3(side * 0.48, -0.065, -0.23), Vector3(0.16, 0.043, 0.30), Kit.MAST, Kit.LIGHT)
-		for z: float in [-0.33, -0.27, -0.21, -0.15]:
-			b.box(Vector3(side * 0.49, -0.041, z), Vector3(0.13, 0.008, 0.011), Kit.STEEL)
-	b.box(Vector3(0, 0.35, 0.83), Vector3(0.72, 0.09, 0.33), cap, Kit.MEDIUM)
-	b.box(Vector3(0, 0.35, 0.75), Vector3(1.05, 0.09, 0.17), cap, Kit.MEDIUM)
-	# Grille slot and tow pin on the counterweight.
-	for y: float in [0.03, 0.06, 0.09]:
-		b.box(Vector3(0, y, 0.995), Vector3(0.36, 0.014, 0.02), Kit.MAST, Kit.LIGHT)
-	b.cylinder(Vector3(0, -0.10, 1.0), 0.035, 0.06, Kit.STEEL, 0.0, Basis(Vector3.RIGHT, PI * 0.5), 8)
-	# Seat deck, seat and backrest.
-	b.box(Vector3(0, 0.32, 0.30), Vector3(0.78, 0.08, 0.62), Kit.MAST, Kit.MEDIUM)
-	b.box(Vector3(0, 0.41, 0.24), Vector3(0.50, 0.10, 0.48), Kit.SEAT, Kit.HEAVY)
-	b.box(Vector3(0, 0.63, 0.47), Vector3(0.48, 0.40, 0.10), Kit.SEAT, Kit.HEAVY,
-		Basis(Vector3.RIGHT, -0.12))
-	# Dash, steering wheel and the three lift and tilt levers.
-	b.box(Vector3(0, 0.38, -0.66), Vector3(0.86, 0.24, 0.24), enamel, body)
-	# Kept low so it stays under the fork tips in the cab view.
-	var column := Basis(Vector3.RIGHT, 0.9)
-	b.cylinder(Vector3(0, 0.53, -0.50), 0.028, 0.22, Kit.MAST, 0.0, column, 8)
-	var wheel := TorusMesh.new()
-	wheel.inner_radius = 0.13
-	wheel.outer_radius = 0.165
-	wheel.rings = 20
-	wheel.ring_segments = 6
-	b.add(wheel, Transform3D(column, Vector3(0, 0.60, -0.42)), Kit.SEAT)
-	for i: int in 3:
-		var x := 0.26 + i * 0.06
-		b.cylinder(Vector3(x, 0.54, -0.66), 0.010, 0.12, Kit.MAST, 0.0, Basis.IDENTITY, 6)
-		b.cylinder(Vector3(x, 0.61, -0.66), 0.017, 0.035, Kit.SEAT, 0.0, Basis.IDENTITY, 8)
-	# Hydraulic hoses from the dash down to the mast.
-	for side: float in [-1.0, 1.0]:
-		var from := Vector3(side * 0.22, 0.30, -0.79)
-		var to := Vector3(side * 0.30, -0.12, -0.97)
-		var along := to - from
-		var bend := Basis(Vector3.RIGHT, atan2(along.z, along.y))
-		b.cylinder((from + to) * 0.5, 0.018, along.length(), Kit.HOSE, 0.0, bend, 6)
-	b.build(self, "Body")
-
-
-func _fender(b: Kit.Builder, centre: Vector3, radius: float, width: float) -> void:
-	const SEGMENT_ANGLE := PI / 8.0
-	var chord := 2.0 * radius * tan(SEGMENT_ANGLE * 0.5)
-	for segment: int in range(-3, 4):
-		var turn := Basis(Vector3.RIGHT, segment * SEGMENT_ANGLE)
-		b.box(centre + turn.y * radius, Vector3(width, 0.046, chord + 0.004), enamel, Kit.LIGHT, turn)
-
-
-func _build_lpg_tank() -> void:
-	var b := Kit.Builder.new()
-	var across := Basis(Vector3.FORWARD, PI * 0.5)
-	b.cylinder(Vector3(0, 0.49, 0.80), 0.105, 0.64, Kit.STEEL, 0.0, across)
-	for side: float in [-1.0, 1.0]:
-		b.cylinder(Vector3(side * 0.23, 0.49, 0.80), 0.115, 0.032, Kit.MAST, 0.0, across)
-	b.cylinder(Vector3(0.34, 0.49, 0.80), 0.05, 0.04, Kit.MAST, 0.0, across)
-	b.build(self, "LpgTank")
-
-
-func _build_guard() -> void:
-	var b := Kit.Builder.new()
-	for x: float in [-0.48, 0.48]:
-		for z: float in [-0.43, 0.52]:
-			b.box(Vector3(x, 0.85, z), Vector3(0.07, 1.23, 0.07), Kit.MAST, Kit.MEDIUM)
-	for z: float in [-0.47, 0.56]:
-		b.box(Vector3(0, 1.46, z), Vector3(1.04, 0.07, 0.07), Kit.MAST, Kit.MEDIUM)
-	for x: float in [-0.50, 0.50]:
-		b.box(Vector3(x, 1.46, 0.045), Vector3(0.07, 0.07, 1.10), Kit.MAST, Kit.MEDIUM)
-	for x: float in [-0.27, -0.09, 0.09, 0.27]:
-		b.box(Vector3(x, 1.47, 0.045), Vector3(0.045, 0.045, 1.0), Kit.MAST, Kit.LIGHT)
-	b.build(self, "Guard")
-
-
-## The wheel axle is local Y.
-func _tire(radius: float, width: float, hub_colour := Kit.MAST) -> Kit.Builder:
-	var b := Kit.Builder.new()
-	b.cylinder(Vector3.ZERO, radius, width, Kit.TIRE, Kit.LIGHT, Basis.IDENTITY, 24)
-	b.cylinder(Vector3.ZERO, radius * 0.89, width + 0.004, Kit.TIRE.lightened(0.06), 0, Basis.IDENTITY, 24)
-	b.cylinder(Vector3.ZERO, radius * 0.57, width + 0.018, hub_colour, Kit.LIGHT, Basis.IDENTITY, 18)
-	b.cylinder(Vector3.ZERO, radius * 0.24, width + 0.04, Kit.STEEL, Kit.LIGHT, Basis.IDENTITY, 12)
-	for face: float in [-1.0, 1.0]:
-		for bolt: int in 5:
-			var angle := TAU * bolt / 5.0
-			var at := Vector3(cos(angle) * radius * 0.41, face * (width * 0.5 + 0.013), sin(angle) * radius * 0.41)
-			b.cylinder(at, radius * 0.045, 0.012, Kit.STEEL, 0.0, Basis.IDENTITY, 6)
-	return b

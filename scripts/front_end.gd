@@ -29,6 +29,7 @@ var _screen := Page.SPLASH
 var _game: Dispatch
 var _radio: WorkRadio
 var _preview: Operator
+var _facial_row: Control
 
 
 func _ready() -> void:
@@ -74,7 +75,7 @@ func _notification(what: int) -> void:
 		_back()
 	elif what == NOTIFICATION_APPLICATION_RESUMED and is_node_ready():
 		_update_margins()
-	elif what in [NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_WM_CLOSE_REQUEST] and _screen == Page.SETTINGS:
+	elif what in [NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_WM_CLOSE_REQUEST] and _screen in [Page.SETTINGS, Page.OPERATOR]:
 		_save_options()
 
 
@@ -103,7 +104,7 @@ func _finish_splash() -> void:
 
 
 func _show_home() -> void:
-	if _screen == Page.SETTINGS:
+	if _screen in [Page.SETTINGS, Page.OPERATOR]:
 		_save_options()
 	_new_page(Page.HOME)
 	var buttons := _column(_page, 9)
@@ -135,30 +136,73 @@ func _show_settings() -> void:
 
 func _show_operator() -> void:
 	var page := _new_page(Page.OPERATOR)
-	var row := _row(page, 24)
+	var row := _row(page, 18)
 	_build_preview(row)
 	var column := _column(row, 7)
-	column.custom_minimum_size.x = 286.0
 	_label(column, "Operator", 30)
 	var profile := Operator.read_profile(_options)
 	_preview.dress(profile)
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.follow_focus = true
+	var safe := ScreenInsets.get_insets(get_viewport_rect().size)
+	# Page height less the margins, the title and Back.
+	scroll.custom_minimum_size = Vector2(490, maxf(get_viewport_rect().size.y - safe.y - safe.w - 32.0 - 109.0, 180.0))
+	column.add_child(scroll)
+	var lists := _row(scroll, 12)
+	var choices := _column(lists, 7)
+	choices.custom_minimum_size.x = 244.0
 	for field: String in Operator.CHOICES:
-		var title: String = {"skin": "Skin tone", "style": "Hair style", "hair": "Hair colour",
-			"workwear": "Workwear", "vest": "Hi-vis vest"}[field]
-		_select(column, title, Operator.CHOICES[field], profile[field], _dress_operator.bind(field))
+		var title: String = {"body": "Body", "skin": "Skin tone", "style": "Hair style", "hair": "Hair colour",
+			"facial": "Facial hair", "headwear": "Headwear", "glasses": "Glasses", "workwear": "Workwear",
+			"vest": "Hi-vis vest"}[field]
+		var choice := _select(choices, title, Operator.CHOICES[field], profile[field], _dress_operator.bind(field))
+		# One width for every list so they line up.
+		choice.get_child(1).custom_minimum_size.x = 140
+		if field == "facial":
+			_facial_row = choice
+	var features := _column(lists, 7)
+	features.custom_minimum_size.x = 220.0
+	for field: String in Operator.FEATURES:
+		var title: String = {"build": "Build", "face": "Face width", "jaw": "Jaw width", "cheeks": "Cheeks",
+			"nose": "Nose size", "eyes": "Eye size", "brow": "Brow height", "lips": "Lips"}[field]
+		_feature_slider(features, title, field, profile[field])
+	_facial_row.visible = profile.body == 0
 	_button(column, "Back", _show_home)
 
 
 func _dress_operator(index: int, field: String) -> void:
 	_options.set_value("operator", field, index)
 	_save_options()
-	_preview.dress(Operator.read_profile(_options))
+	var profile := Operator.read_profile(_options)
+	_preview.dress(profile)
+	# Facial hair is only on the man's model.
+	_facial_row.visible = profile.body == 0
+
+
+func _feature_slider(parent: Control, title: String, field: String, value: float) -> void:
+	var row := _row(parent, 12)
+	var label := _label(row, title, 17)
+	label.custom_minimum_size.x = 100
+	var slider := HSlider.new()
+	slider.custom_minimum_size = Vector2(0, 46)
+	slider.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	slider.min_value = -1.0
+	slider.max_value = 1.0
+	slider.step = 0.05
+	slider.tick_count = 3
+	slider.value = value
+	slider.value_changed.connect(func(weight: float) -> void:
+		_options.set_value("operator", field, weight)
+		_preview.dress(Operator.read_profile(_options)))
+	slider.drag_ended.connect(func(_changed: bool) -> void: _save_options())
+	row.add_child(slider)
 
 
 func _build_preview(parent: Control) -> void:
 	var panel := SubViewportContainer.new()
 	panel.name = "OperatorPreview"
-	panel.custom_minimum_size = Vector2(260, 344)
+	panel.custom_minimum_size = Vector2(210, 344)
 	panel.stretch = true
 	panel.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(panel)
@@ -186,6 +230,22 @@ func _build_preview(parent: Control) -> void:
 	seat.box(Vector3(0, 0.255, -0.25), Vector3(0.60, 0.06, 0.69), Kit.MAST, 0.012)
 	seat.box(Vector3(0, 0.11, -0.25), Vector3(0.35, 0.23, 0.43), Kit.MAST, 0.020)
 	seat.box(Vector3(0, -0.05, 0.05), Vector3(2, 0.10, 2), Kit.CONCRETE)
+	# Wheel and levers where the LPG Counterbalance has them, for the operator's hands.
+	var column := Basis(Vector3.RIGHT, 0.86)
+	var rim := TorusMesh.new()
+	rim.inner_radius = 0.133
+	rim.outer_radius = 0.167
+	rim.rings = 24
+	rim.ring_segments = 8
+	seat.add(rim, Transform3D(column, Vector3(0, 0.625, -0.405)), Kit.SEAT)
+	seat.cylinder(Vector3(0, 0.625, -0.405) - column.y * 0.12, 0.032, 0.22, Kit.MAST, 0.0, column)
+	seat.box(Vector3(0, 0.43, -0.60), Vector3(0.34, 0.30, 0.18), Kit.MAST, 0.02)
+	seat.box(Vector3(0.22, 0.50, -0.55), Vector3(0.14, 0.12, 0.14), Kit.MAST, 0.014)
+	for lever: int in 2:
+		var x := 0.19 + lever * 0.055
+		seat.cylinder(Vector3(x, 0.605, -0.50), 0.009, 0.12, Kit.STEEL, 0.0, column)
+		seat.box(Vector3(x, 0.645, -0.455), Vector3(0.03, 0.045, 0.038), Kit.TIP if lever == 0 else Kit.SEAT,
+			0.008, column)
 	var stand := Node3D.new()
 	preview.add_child(stand)
 	seat.build(stand, "Seat")
@@ -338,7 +398,7 @@ func _volume_slider(parent: Control, title: String, field: String) -> void:
 	row.add_child(slider)
 
 
-func _select(parent: Control, title: String, items: Array, selected: int, action: Callable) -> void:
+func _select(parent: Control, title: String, items: Array, selected: int, action: Callable) -> HBoxContainer:
 	var row := _row(parent, 12)
 	var label := _label(row, title, 17)
 	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -351,6 +411,7 @@ func _select(parent: Control, title: String, items: Array, selected: int, action
 	options.get_popup().add_theme_constant_override("v_separation", 12)
 	options.item_selected.connect(action)
 	row.add_child(options)
+	return row
 
 
 func _style_button(button: Button, primary := false) -> void:

@@ -22,18 +22,35 @@ func _run() -> void:
 	options.set_value("play", "music", false)
 	options.set_value("play", "sound", false)
 	_expect(options.save(_path + ".options") == OK, "Write isolated test settings")
+	if "--pneumatic" in OS.get_cmdline_user_args():
+		await _pneumatic_book()
+		DirAccess.remove_absolute(_path)
+		DirAccess.remove_absolute(_path + ".options")
+		if _failures == 0:
+			print("Pneumatic career passed: Dealer, equipment gates, booked shift restore, apron deliveries and invoices.")
+		quit(mini(_failures, 1))
+		return
+	if "--reach" in OS.get_cmdline_user_args():
+		await _reach_book()
+		DirAccess.remove_absolute(_path)
+		DirAccess.remove_absolute(_path + ".options")
+		if _failures == 0:
+			print("Reach career passed: Day 9 offers, equipment gating, Dealer purchase and booked shift restore.")
+		quit(mini(_failures, 1))
+		return
 	await _open(_path)
 	var pick := ["morning_receiving", "yard_outbound", "shelf_top_up", "shelf_rotation", "gate_collection"]
 	await _week(_path, pick, false)
 	await _standing_route(_path)
 	await _close()
+	await _expanded_book(_path + ".expanded")
 	await _open(_path + ".loss")
 	await _week(_path + ".loss", ["dock_staging", "floor_returns", "gate_collection", "shelf_rotation", "shelf_top_up"], true)
 	await _close()
-	for path: String in [_path, _path + ".loss", _path + ".options"]:
+	for path: String in [_path, _path + ".loss", _path + ".expanded", _path + ".options"]:
 		DirAccess.remove_absolute(path)
 	if _failures == 0:
-		print("Career week passed: clean and loss weeks, saved invoices, Cedar's standing offer and physical deliveries.")
+		print("Career week passed: saved invoices, Cedar's standing route, the LPG fleet and expanded freight.")
 	quit(mini(_failures, 1))
 
 
@@ -94,7 +111,8 @@ func _week(path: String, picks: Array, loss_week: bool) -> void:
 			await _reopen(path)
 			_expect(_game.phase == Dispatch.Phase.READY and _game.career.offers() == offers
 				and _game.career.accepted() == id and _game.career.cash() == cash
-				and _game.shift.delivered == 0 and _game.hud._action.text == "Restart shift",
+				and _game.shift.delivered == 0 and _game.hud._action.text == "Start shift"
+				and _game.hud._job_warning.text == "Your booked shift starts from the beginning.",
 				"Reopen before settlement retains the offer and restarts the same contract")
 			_game.select_contract(offers[0])
 			_expect(_game.shift.contract.id == id, "An accepted contract cannot be swapped")
@@ -113,7 +131,7 @@ func _week(path: String, picks: Array, loss_week: bool) -> void:
 				Delivery.reset_body(_game.shift.loads[index], data.drops[index] + Vector3.UP * 0.002, false)
 				await _steps(30)
 			if loss_week and day == 3:
-				_expect("Watch the stock today" in _game.hud._career_note.text,
+				_expect("Watch the stock today" in _game.hud._job_brief.text,
 					"A returning customer remembers the loss")
 		cash += pay
 		var earned_today := false
@@ -143,7 +161,7 @@ func _week(path: String, picks: Array, loss_week: bool) -> void:
 			"Next day dismisses the invoice and opens Dispatch")
 	var next_offers := Contracts.offers_for(6)
 	next_offers.append(regular)
-	_expect(_game.career.offers() == next_offers, "The opening rota and Cedar's standing offer stay available")
+	_expect(_game.career.offers() == next_offers, "The expanded rota keeps Cedar's standing offer")
 
 
 func _standing_route(path: String) -> void:
@@ -157,6 +175,13 @@ func _standing_route(path: String) -> void:
 	await _reopen(path)
 	_expect(_game.hud._standing_offer.visible and _game.career.cash() == state.cash and _game.career.day() == state.day,
 		"An older save earns the offer from its existing receipts")
+	_game.hud._job_board.pressed.emit()
+	_game.hud._contract_buttons.back().pressed.emit()
+	await _steps(4)
+	var viewport := Rect2(Vector2.ZERO, root.get_visible_rect().size)
+	_expect(_game.hud._job_warning.is_visible_in_tree() and _game.hud._action.disabled
+		and viewport.encloses(_game.hud._action.get_global_rect()),
+		"A locked job on a full board keeps its equipment warning and the action in view")
 	_game.hud._standing_offer.pressed.emit()
 	await _steps(4)
 	var dispatch: Rect2 = _game.hud._dispatch_panel.get_global_rect()
@@ -196,16 +221,279 @@ func _yard_delivery() -> void:
 		"Traffic warning clears while driving away")
 	await _yard_drive(-1, func() -> bool: return _game.truck.position.z - load.position.z < 1.30)
 	await _brake()
-	await _lift(1.0, 36)
+	await _lift(1.0, 23)
+	_game.controls.tilt = 1.0
+	await _steps(18)
+	_game.controls.tilt = 0.0
 	_expect(load.tine_truck == _game.truck and load.position.y > 0.07, "Mini Electric lifts yard freight (truck %s, load %s)" % [_game.truck.position, load.position])
 	await _yard_drive(1, func() -> bool: return load.position.z > Contracts.YARD.drops[0].z - 0.17)
 	await _brake()
+	_game.controls.tilt = -1.0
+	await _steps(18)
+	_game.controls.tilt = 0.0
 	await _lift(-1.0, 50)
 	await _drive(-0.50, func() -> bool: return _game.mast.pallet_is_clear(load), 200)
 	await _brake()
 	await _steps(32)
 	_expect(_game.shift.delivered == 1 and _game.phase == Dispatch.Phase.RUNNING,
 		"One physically driven yard delivery pays independently of traffic")
+
+
+func _expanded_book(path: String) -> void:
+	var save := ConfigFile.new()
+	var old_offers := ["morning_receiving", "dock_staging", "floor_returns", Contracts.MACHINE_SHOP.id]
+	var state := {"day": 6, "cash": 4500, "offers": old_offers, "accepted": "dock_staging",
+		"receipts": [], "invoice_pending": false}
+	save.set_value("career", "state", state)
+	save.save(path)
+	var resumed := Career.new(path)
+	_expect(resumed.accepted() == "dock_staging" and resumed.offers() == old_offers
+		and resumed.buy_counterbalance() == ERR_INVALID_PARAMETER, "Update preserves an accepted old contract")
+	state.accepted = ""
+	save.set_value("career", "state", state)
+	save.save(path)
+
+	await _open(path)
+	var job := Contracts.HEAVY_OUTBOUND
+	var career := _game.career
+	_expect(job.id in career.offers() and career.cash() == 4500
+		and career.accept(job.id) == ERR_UNAVAILABLE, "An older open board gains heavy work gated by capacity")
+	_game.hud._dealer.pressed.emit()
+	_game.hud._buy_counterbalance.pressed.emit()
+	await _steps(4)
+	_expect(career.truck() == Truck.COUNTERBALANCE and career.owns(Truck.STARTER)
+		and career.cash() == 4500 - Career.COUNTERBALANCE_PRICE
+		and career.buy_counterbalance() == ERR_INVALID_PARAMETER, "Dealer sells and equips the LPG truck once")
+	_expect(career.buy_compact(false) == OK and career.owns(Truck.COUNTERBALANCE)
+		and career.select_truck(Truck.COUNTERBALANCE) == OK, "Buying the Compact keeps the LPG truck")
+	await _reopen(path)
+	career = _game.career
+	_expect(career.truck() == Truck.COUNTERBALANCE and career.owns(Truck.COMPACT)
+		and career.owns(Truck.STARTER), "All three fleet entries survive reopening")
+	_game.hud._job_board.pressed.emit()
+	_game.hud._contract_buttons[career.offers().find(job.id)].pressed.emit()
+	await _steps(4)
+	_game.hud._action.pressed.emit()
+	await _steps(12)
+	var load := _game.shift.loads[0]
+	_expect(load.steel_stillage and is_equal_approx(load.mass, 900.0)
+		and not load.narrow_slots, "The heavy freight uses full-width steel stillages")
+	await _yard_drive(-1, func() -> bool: return _game.truck.position.z - load.position.z < 1.54)
+	await _brake()
+	await _lift(1.0, 36)
+	_expect(load.tine_truck == _game.truck and load.position.y > 0.10, "The LPG truck lifts 900 kg")
+	await _yard_drive(1, func() -> bool: return load.position.z > job.drops[0].z - 0.17)
+	await _brake()
+	await _lift(-1.0, 50)
+	await _drive(-0.26, func() -> bool: return _game.mast.pallet_is_clear(load), 350)
+	await _brake()
+	await _steps(32)
+	_expect(_game.shift.delivered == 1 and not load.cargo_damaged,
+		"A driven heavy stillage settles cleanly after fork withdrawal")
+	for index: int in [1, 2]:
+		Delivery.reset_body(_game.shift.loads[index], job.drops[index] + Vector3.UP * 0.002, false)
+	await _steps(38)
+	_expect(career.pending_invoice().get("labour") == 705 and career.pending_invoice().get("bonus") == 75,
+		"The completed heavy shift earns its labour and clean bonus")
+	_game.hud._dispatch_exit.pressed.emit()
+	await _steps(4)
+
+	var glass := Contracts.GLASS_STOCK
+	_game.hud._contract_buttons[career.offers().find(glass.id)].pressed.emit()
+	await _steps(4)
+	_game.hud._action.pressed.emit()
+	await _steps(12)
+	load = _game.shift.loads[0]
+	Delivery.reset_body(load, load.position + Vector3.UP * 0.28, false)
+	await _steps(40)
+	_expect(load.cargo_damaged, "A short hard drop damages fragile glass")
+	Delivery.reset_body(_game.shift.loads[1], glass.drops[1] + Vector3.UP * 0.002, false)
+	await _steps(38)
+	_expect(career.pending_invoice().get("charges") == 200
+		and career.pending_invoice().get("bonus") == 0 and career.pending_invoice().get("net") == -15,
+		"Broken glass incurs a write-off and costs the clean bonus")
+	_game.hud._dispatch_exit.pressed.emit()
+	await _steps(4)
+
+	var raised := Contracts.TRANSFER_STANDS
+	_game.hud._contract_buttons[career.offers().find(raised.id)].pressed.emit()
+	await _steps(4)
+	_game.hud._action.pressed.emit()
+	await _steps(20)
+	load = _game.shift.loads[0]
+	_expect(absf(load.position.y - raised.pickups[0].y) < 0.025 and not load.cargo_damaged,
+		"The raised job has physical stands for the 1025 kg stillages")
+	await _yard_drive(-1, func() -> bool: return _game.truck.position.z - load.position.z < 2.65)
+	await _brake()
+	await _lift(1.0, 57)
+	await _drive(0.24, func() -> bool: return _game.truck.position.z - load.position.z < 1.54, 500)
+	await _brake()
+	await _lift(1.0, 32)
+	_expect(load.tine_truck == _game.truck and load.position.y > 0.73,
+		"The LPG truck lifts the raised stillage clear of its stand (truck %s, load %s)" %
+		[_game.truck.position, load.position])
+	_game.controls.tilt = 1.0
+	await _steps(18)
+	_game.controls.tilt = 0.0
+	await _drive(-0.21, func() -> bool: return load.position.z > raised.pickups[0].z + 1.05, 600)
+	await _brake()
+	_expect(load.tine_truck == _game.truck and load.position.y > 0.72,
+		"The raised stillage stays on the forks while backing clear (%s)" % [load.position])
+	await _lift(-1.0, 64)
+	_expect(load.tine_truck == _game.truck and load.position.y > 0.06 and load.position.y < 0.35,
+		"The raised stillage can be lowered for travel (%s)" % [load.position])
+	await _close()
+
+
+func _reach_book() -> void:
+	var job := Contracts.HIGH_BAY
+	var save := ConfigFile.new()
+	var old_day := Contracts.REACH_DAY - 1
+	var state := {"day": old_day, "cash": 7350, "offers": Contracts.offers_for(old_day),
+		"accepted": "", "receipts": [], "invoice_pending": false}
+	save.set_value("career", "state", state)
+	_expect(save.save(_path) == OK and Career.new(_path).buy_reach() == ERR_INVALID_PARAMETER,
+		"The Reach truck is unavailable before Day 9")
+	state.day = Contracts.REACH_DAY
+	save.set_value("career", "state", state)
+	_expect(save.save(_path) == OK, "Save a Day 9 board written before high-bay offers")
+	await _open(_path)
+	var career := _game.career
+	var offer := career.offers().find(job.id)
+	_expect(offer >= 0 and career.offers().size() == 4 and career.accept(job.id) == ERR_UNAVAILABLE,
+		"An older Day 9 save gains a locked high-bay offer")
+	if offer < 0:
+		await _close()
+		return
+	_game.select_contract(job.id)
+	await _steps(4)
+	_expect(_game.hud._action.disabled and "reach truck" in _game.hud._job_warning.text
+		and _game.warehouse.has_node("HighBay"), "Dispatch previews the high bay and explains the requirement")
+	_game.select_contract(career.offers()[0])
+	await _steps(4)
+	_expect(not _game.warehouse.has_node("HighBay"), "The high-bay layout clears when choosing other work")
+	_game.hud._dealer.pressed.emit()
+	_expect(_game.hud._buy_reach.is_visible_in_tree() and not _game.hud._buy_reach.disabled,
+		"Dealer shows the affordable Reach truck")
+	_game.hud._buy_reach.pressed.emit()
+	await _steps(4)
+	_expect(career.truck() == Truck.REACH and _game.truck.profile_index == Truck.REACH
+		and career.cash() == 7350 - Career.REACH_PRICE and career.buy_reach() == ERR_INVALID_PARAMETER,
+		"Buying Reach equips it and charges the purchase once")
+	_expect(career.buy_compact(false) == OK and career.buy_counterbalance() == OK
+		and career.select_truck(Truck.REACH) == OK, "A career may keep all four truck models")
+	await _reopen(_path)
+	career = _game.career
+	_expect(career.error == OK and career.truck() == Truck.REACH
+		and career.owns(Truck.STARTER) and career.owns(Truck.COMPACT) and career.owns(Truck.COUNTERBALANCE),
+		"A four-truck fleet with Reach equipped survives opening the save")
+	_expect(not Contracts.equipment_requirement(Contracts.YARD, Truck.REACH).is_empty(),
+		"The Reach truck is restricted to indoor work")
+	_game.hud._job_board.pressed.emit()
+	_game.hud._contract_buttons[offer].pressed.emit()
+	await _steps(4)
+	_game.hud._action.pressed.emit()
+	await _steps(12)
+	_expect(_game.phase == Dispatch.Phase.RUNNING and career.accepted() == job.id
+		and _game.shift.loads.size() == job.pickups.size(), "The equipped Reach can book and start the job")
+	await _reopen(_path)
+	_expect(_game.career.accepted() == job.id and _game.truck.profile_index == Truck.REACH
+		and _game.warehouse.has_node("HighBay") and not _game.career.can_change_truck(),
+		"Reopening a booked shift restores the Reach truck and its high-bay layout")
+	await _close()
+
+
+func _pneumatic_book() -> void:
+	var indoor := Contracts.HEAVY_INDOOR
+	var yard_job := Contracts.ROUGH_TRANSFER
+	var cash := 6200
+	var save := ConfigFile.new()
+	var state := {"day": Contracts.PNEUMATIC_DAY - 1, "cash": cash,
+		"offers": Contracts.offers_for(Contracts.PNEUMATIC_DAY - 1), "accepted": "",
+		"receipts": [], "invoice_pending": false, "fleet": [Truck.STARTER, Truck.COUNTERBALANCE],
+		"truck": Truck.COUNTERBALANCE}
+	save.set_value("career", "state", state)
+	_expect(save.save(_path) == OK and Career.new(_path).buy_pneumatic() == ERR_INVALID_PARAMETER,
+		"The diesel is unavailable before Day 10")
+	_expect(indoor.id in Contracts.offers_for(6) and indoor.id in Contracts.offers_for(11)
+		and yard_job.id in Contracts.offers_for(10) and yard_job.id in Contracts.offers_for(15),
+		"Heavy Restock and Wet Apron Transfer return on their own days")
+	_expect(Contracts.equipment_requirement(indoor, Truck.COUNTERBALANCE).is_empty()
+		and not Contracts.equipment_requirement(indoor, Truck.PNEUMATIC).is_empty()
+		and not Contracts.equipment_requirement(yard_job, Truck.COUNTERBALANCE).is_empty(),
+		"The LPG truck and diesel have distinct jobs")
+
+	state.day = Contracts.PNEUMATIC_DAY
+	state.offers = [Contracts.RECEIVING.id, Contracts.HEAVY_OUTBOUND.id, Contracts.TOP_UP.id, Contracts.MACHINE_SHOP.id]
+	state.accepted = Contracts.HEAVY_OUTBOUND.id
+	save.set_value("career", "state", state)
+	_expect(save.save(_path) == OK and Career.new(_path).accepted() == Contracts.HEAVY_OUTBOUND.id,
+		"An older Day 10 LPG yard booking still opens")
+	state.accepted = ""
+	save.set_value("career", "state", state)
+	_expect(save.save(_path) == OK, "Save the older open Day 10 board")
+	await _open(_path)
+	var career := _game.career
+	_expect(yard_job.id in career.offers() and career.accept(yard_job.id) == ERR_UNAVAILABLE,
+		"The Day 10 board gets the diesel job and keeps it locked for the LPG truck")
+	_game.select_contract(yard_job.id)
+	await _steps(3)
+	_expect(_game.hud._action.disabled and "pneumatic diesel" in _game.hud._job_warning.text
+		and _game.yard != null and _game.yard.has_node("RaisedTransferApron"),
+		"Dispatch previews the raised apron and its equipment requirement")
+	_game.select_contract(Contracts.RECEIVING.id)
+	await _steps(3)
+	var apron := _game.yard.get_node("RaisedTransferApron") as Node3D
+	var deck := apron.get_node("TransferDeck") as StaticBody3D
+	_expect(not apron.visible and deck.collision_layer == 0, "The apron is cleared when leaving the yard job")
+	_game.hud._dealer.pressed.emit()
+	await _steps(2)
+	var viewport := Rect2(Vector2.ZERO, root.get_visible_rect().size)
+	_expect(_game.hud._buy_pneumatic.is_visible_in_tree() and not _game.hud._buy_pneumatic.disabled
+		and viewport.encloses(_game.hud._dealer.get_global_rect()), "The Diesel offer and Dealer navigation fit the screen")
+	_game.hud._buy_pneumatic.pressed.emit()
+	await _steps(3)
+	_expect(career.truck() == Truck.PNEUMATIC and _game.truck.profile_index == Truck.PNEUMATIC
+		and career.owns(Truck.COUNTERBALANCE) and career.cash() == cash - Career.PNEUMATIC_PRICE
+		and career.buy_pneumatic() == ERR_INVALID_PARAMETER, "Buying the diesel equips it and debits the price once")
+	_game.select_contract(yard_job.id)
+	await _steps(3)
+	_game.start_or_restart()
+	await _steps(10)
+	_expect(career.accepted() == yard_job.id and _game.phase == Dispatch.Phase.RUNNING
+		and _game.shift.loads[0].steel_stillage and is_equal_approx(_game.shift.loads[0].mass, yard_job.mass),
+		"The new truck can book and start the 1350 kg stillage job")
+	await _reopen(_path)
+	_expect(_game.career.accepted() == yard_job.id and _game.truck.profile_index == Truck.PNEUMATIC
+		and _game.yard.has_node("RaisedTransferApron"), "Reopening restores the truck and its booked yard layout")
+	_game.start_or_restart()
+	await _steps(10)
+	for i: int in yard_job.drops.size():
+		Delivery.reset_body(_game.shift.loads[i], yard_job.drops[i] + Vector3.UP * 0.01, false)
+	await _steps(45)
+	var invoice := _game.career.pending_invoice()
+	_expect(invoice.get("delivered") == yard_job.drops.size() and invoice.get("charges") == 0
+		and invoice.get("net") == yard_job.drops.size() * yard_job.rate + yard_job.bonus_cap,
+		"All three stillages settle at apron height and earn the full invoice")
+	_game.hud._dispatch_exit.pressed.emit()
+	await _steps(4)
+
+	_game.hud._dealer.pressed.emit()
+	_game.hud._fleet_buttons[Truck.COUNTERBALANCE].pressed.emit()
+	await _steps(3)
+	_game.select_contract(indoor.id)
+	await _steps(3)
+	_game.start_or_restart()
+	await _steps(24)
+	_expect(_game.career.accepted() == indoor.id and _game.truck.profile_index == Truck.COUNTERBALANCE
+		and absf(_game.shift.loads[1].position.y - indoor.pickups[1].y) < 0.035,
+		"The LPG contract starts and its raised stillage rests on the pickup stand")
+	for i: int in indoor.drops.size():
+		Delivery.reset_body(_game.shift.loads[i], indoor.drops[i] + Vector3.UP * 0.01, false)
+	await _steps(45)
+	_expect(_game.career.pending_invoice().get("delivered") == indoor.drops.size(),
+		"Heavy Restock accepts floor and raised deliveries")
+	await _close()
 
 
 func _yard_drive(direction: float, reached: Callable) -> void:

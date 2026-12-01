@@ -2,7 +2,7 @@ extends Control
 
 signal job_selected(index: int)
 signal contract_selected(id: String)
-signal dealer_purchase(trade: bool)
+signal dealer_purchase(profile: int, trade: bool)
 signal dealer_truck_selected(index: int)
 signal action_pressed
 signal truck_pressed
@@ -12,6 +12,7 @@ signal pause_pressed
 signal camera_pressed
 signal dispatch_pressed
 signal clock_out_pressed
+signal dock_stamp_pressed
 signal android_back
 signal safe_area_changed
 signal main_menu_pressed
@@ -30,6 +31,9 @@ const LESSON_INDICES := [FIRST_LESSON, FIRST_LESSON + 1, FIRST_LESSON + 2, FORK_
 const PANEL_COLOUR := Color(0.06, 0.105, 0.145, 0.91)
 const MENU_COLOUR := Color(0.06, 0.105, 0.145)
 const TEXT_COLOUR := Color(1.0, 0.97, 0.90)
+const BOARD_MUTED := Color("BECBD3")
+const BOARD_ACCENT := Color("F0C747")
+const BOARD_CARD := Color("273C4C")
 enum Status { DISPATCH, ACTIVE, PAUSE, RESULTS }
 enum CareerPage { LOBBY, JOB_BOARD, DEALER }
 
@@ -50,6 +54,7 @@ var _pause_music: Button
 var _music_available := false
 var _main_menu: Button
 var _race_pause: Button
+var _dock_stamp: Button
 var _pause: Button
 var _restart: Button
 var _clock_out: Button
@@ -63,6 +68,13 @@ var _career_panel: VBoxContainer
 var _contract_buttons: Array[Button]
 var _offer_ids: Array
 var _career_note: Label
+var _board_summary: Label
+var _job_title: Label
+var _job_customer: Label
+var _job_load: Label
+var _job_pay: Label
+var _job_brief: Label
+var _job_warning: Label
 var _career_page := CareerPage.LOBBY
 var _office: TextureRect
 var _lobby_summary: Label
@@ -70,10 +82,20 @@ var _job_board: Button
 var _standing_offer: Button
 var _standing_progress: Label
 var _dealer_panel: VBoxContainer
+var _dealer_scroll: ScrollContainer
+var _dealer_offers: VBoxContainer
 var _dealer: Button
 var _dealer_note: Label
 var _buy: Button
 var _trade: Button
+var _counterbalance_offer: HBoxContainer
+var _buy_counterbalance: Button
+var _reach_offer: HBoxContainer
+var _buy_reach: Button
+var _pneumatic_offer: HBoxContainer
+var _buy_pneumatic: Button
+var _specialist_offers: Dictionary[int, HBoxContainer]
+var _specialist_buttons: Dictionary[int, Button]
 var _fleet_buttons: Dictionary[int, Button]
 var _dealer_allowed := false
 var _dispatch_mode_locked := false
@@ -162,37 +184,7 @@ func _build_dispatch(parent: Control) -> void:
 		_lesson_buttons.append(_job_button(_lessons, label, lesson_group,
 			LESSON_INDICES[_lesson_buttons.size()]))
 
-	_career_panel = _column(column)
-	_career_panel.hide()
-	var offers := _row(_career_panel)
-	var offer_group := ButtonGroup.new()
-	for slot: int in 4:
-		var offer := _button(offers, "")
-		offer.toggle_mode = true
-		offer.button_group = offer_group
-		offer.pressed.connect(_choose_offer.bind(slot))
-		_contract_buttons.append(offer)
-	_standing_offer = _button(_career_panel, "")
-	_standing_offer.toggle_mode = true
-	_standing_offer.button_group = offer_group
-	_standing_offer.pressed.connect(func() -> void: contract_selected.emit(Contracts.CEDAR_ROUTE.id))
-	_standing_progress = Label.new()
-	_standing_progress.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	_standing_progress.add_theme_color_override("font_color", TEXT_COLOUR)
-	_standing_progress.add_theme_font_size_override("font_size", 13)
-	_career_panel.add_child(_standing_progress)
-	var preview := _row(_career_panel)
-	_site_plan = ContractMap.new()
-	_site_plan.custom_minimum_size = Vector2(126, 122)
-	_site_plan.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	preview.add_child(_site_plan)
-	_career_note = Label.new()
-	_career_note.add_theme_color_override("font_color", TEXT_COLOUR)
-	_career_note.add_theme_font_size_override("font_size", 14)
-	_career_note.custom_minimum_size.x = 315
-	_career_note.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	_career_note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	preview.add_child(_career_note)
+	_build_job_board(column)
 	_build_dealer(column)
 
 	var actions := _row(column)
@@ -219,6 +211,118 @@ func _build_dispatch(parent: Control) -> void:
 	_main_menu.pressed.connect(func() -> void: main_menu_pressed.emit())
 
 
+func _build_job_board(parent: Control) -> void:
+	_career_panel = _column(parent)
+	_career_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_career_panel.add_theme_constant_override("separation", 10)
+	_career_panel.hide()
+	var heading := _row(_career_panel)
+	var title := _board_label(heading, 30, TEXT_COLOUR)
+	title.text = "Job board"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_board_summary = _board_label(heading, 16, BOARD_MUTED)
+	_board_summary.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_board_summary.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_career_panel.add_child(scroll)
+	var content := _row(scroll)
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.add_theme_constant_override("separation", 14)
+	var offers := _column(content)
+	offers.custom_minimum_size.x = 222
+	offers.add_theme_constant_override("separation", 5)
+	var group := ButtonGroup.new()
+	for slot: int in 4:
+		var offer := _board_offer(offers, group)
+		offer.pressed.connect(_choose_offer.bind(slot))
+		_contract_buttons.append(offer)
+	_standing_offer = _board_offer(offers, group)
+	_standing_offer.pressed.connect(func() -> void: contract_selected.emit(Contracts.CEDAR_ROUTE.id))
+	_standing_progress = _board_label(offers, 13, BOARD_MUTED)
+
+	var card := _panel(content, BOARD_CARD)
+	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var details := _column(card)
+	details.add_theme_constant_override("separation", 4)
+	_job_customer = _board_label(details, 14, BOARD_MUTED)
+	_job_title = _board_label(details, 25, TEXT_COLOUR)
+	_job_load = _board_label(details, 16, TEXT_COLOUR)
+	var preview := _row(details)
+	preview.add_theme_constant_override("separation", 10)
+	var terms := _column(preview)
+	terms.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	terms.add_theme_constant_override("separation", 4)
+	_job_pay = _board_label(terms, 21, BOARD_ACCENT)
+	_career_note = _board_label(terms, 15, TEXT_COLOUR)
+	_career_note.add_theme_constant_override("line_spacing", 5)
+	_job_warning = _board_label(terms, 15, BOARD_ACCENT)
+	_job_warning.hide()
+
+	_site_plan = ContractMap.new()
+	_site_plan.custom_minimum_size = Vector2(152, 134)
+	_site_plan.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_site_plan.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	preview.add_child(_site_plan)
+	_job_brief = _board_label(details, 15, BOARD_MUTED)
+	_job_brief.add_theme_constant_override("line_spacing", 4)
+
+
+func _board_label(parent: Control, font_size: int, colour: Color) -> Label:
+	var label := Label.new()
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", colour)
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	parent.add_child(label)
+	return label
+
+
+func _board_offer(parent: Control, group: ButtonGroup) -> Button:
+	var offer := _button(parent, "")
+	offer.custom_minimum_size.y = 55
+	offer.toggle_mode = true
+	offer.button_group = group
+	var colours := {
+		"normal": BOARD_CARD, "hover": BOARD_CARD.lightened(0.12),
+		"pressed": BOARD_ACCENT, "hover_pressed": BOARD_ACCENT.lightened(0.1),
+		"disabled": BOARD_CARD.darkened(0.25),
+	}
+	for state: String in colours:
+		var style := _panel_style(colours[state])
+		style.content_margin_top = 3
+		style.content_margin_bottom = 3
+		offer.add_theme_stylebox_override(state, style)
+	var lines := _column(offer)
+	lines.name = "Lines"
+	lines.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	lines.offset_left = 12
+	lines.offset_right = -10
+	lines.alignment = BoxContainer.ALIGNMENT_CENTER
+	lines.add_theme_constant_override("separation", 3)
+	var title := _board_label(lines, 17, TEXT_COLOUR)
+	title.name = "Title"
+	var terms := _board_label(lines, 14, BOARD_MUTED)
+	terms.name = "Terms"
+	for label: Label in [title, terms]:
+		label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		label.autowrap_mode = TextServer.AUTOWRAP_OFF
+		label.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	return offer
+
+
+func _set_board_offer(offer: Button, title: String, terms: String, selected: bool) -> void:
+	offer.accessibility_name = "%s, %s" % [title, terms]
+	offer.set_pressed_no_signal(selected)
+	var title_label: Label = offer.get_node("Lines/Title")
+	title_label.text = title
+	title_label.add_theme_color_override("font_color", MENU_COLOUR if selected and not offer.disabled else TEXT_COLOUR)
+	var terms_label: Label = offer.get_node("Lines/Terms")
+	terms_label.text = terms
+	terms_label.add_theme_color_override("font_color", MENU_COLOUR if selected and not offer.disabled else BOARD_MUTED)
+
+
 func _build_dealer(parent: Control) -> void:
 	_dealer_panel = _column(parent)
 	_dealer_panel.hide()
@@ -227,15 +331,70 @@ func _build_dealer(parent: Control) -> void:
 	_dealer_note.add_theme_color_override("font_color", TEXT_COLOUR)
 	_dealer_note.add_theme_font_size_override("font_size", 14)
 	_dealer_panel.add_child(_dealer_note)
-	var actions := _row(_dealer_panel)
+	_dealer_scroll = ScrollContainer.new()
+	_dealer_scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	_dealer_panel.add_child(_dealer_scroll)
+	_dealer_offers = _column(_dealer_scroll)
+	_dealer_offers.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var actions := _row(_dealer_offers)
 	_buy = _button(actions, "Buy · $%d" % Career.COMPACT_PRICE)
-	_buy.pressed.connect(func() -> void: dealer_purchase.emit(false))
+	_buy.pressed.connect(func() -> void: dealer_purchase.emit(Truck.COMPACT, false))
 	_trade = _button(actions, "Trade Mini · $%d" % (Career.COMPACT_PRICE - Career.MINI_TRADE))
-	_trade.pressed.connect(func() -> void: dealer_purchase.emit(true))
-	for profile: int in [Truck.STARTER, Truck.COMPACT]:
-		var button := _button(actions, Truck.PROFILES[profile].name)
+	_trade.pressed.connect(func() -> void: dealer_purchase.emit(Truck.COMPACT, true))
+	_counterbalance_offer = _row(_dealer_offers)
+	_dealer_spec(_counterbalance_offer, "LPG Counterbalance · %d kg" % Truck.PROFILES[Truck.COUNTERBALANCE].capacity)
+	_buy_counterbalance = _button(_counterbalance_offer, "Buy Counterbalance · $%d" % Career.COUNTERBALANCE_PRICE)
+	_buy_counterbalance.pressed.connect(func() -> void: dealer_purchase.emit(Truck.COUNTERBALANCE, false))
+	_reach_offer = _row(_dealer_offers)
+	_dealer_spec(_reach_offer, "Reach · %d kg · %.1f m lift" % [
+		Truck.PROFILES[Truck.REACH].capacity, Truck.PROFILES[Truck.REACH].lift])
+	_buy_reach = _button(_reach_offer, "Buy Reach · $%d" % Career.REACH_PRICE)
+	_buy_reach.pressed.connect(func() -> void: dealer_purchase.emit(Truck.REACH, false))
+	_pneumatic_offer = _row(_dealer_offers)
+	_dealer_spec(_pneumatic_offer, "Pneumatic diesel · %d kg · Wet yards" % Truck.PROFILES[Truck.PNEUMATIC].capacity)
+	_buy_pneumatic = _button(_pneumatic_offer, "Buy Diesel · $%d" % Career.PNEUMATIC_PRICE)
+	_buy_pneumatic.pressed.connect(func() -> void: dealer_purchase.emit(Truck.PNEUMATIC, false))
+	_build_specialist_offer(Truck.ROUGH_NIMBLE, "Nimble · 1,650 kg · Mud lanes", Career.TIMBER_NIMBLE_PRICE)
+	_build_specialist_offer(Truck.ROUGH_HEAVY, "Heavy · 2,600 kg · Gravel haul", Career.TIMBER_HEAVY_PRICE)
+	_build_specialist_offer(Truck.STAND_UP, "Stand-up · 800 kg · Dock work", Career.STAND_UP_PRICE)
+	var fleet := GridContainer.new()
+	fleet.columns = 4
+	fleet.add_theme_constant_override("h_separation", 5)
+	fleet.add_theme_constant_override("v_separation", 5)
+	_dealer_panel.add_child(fleet)
+	var names := {
+		Truck.STARTER: "Mini Electric", Truck.COMPACT: "Compact", Truck.COUNTERBALANCE: "LPG",
+		Truck.REACH: "Reach", Truck.PNEUMATIC: "Diesel",
+		Truck.ROUGH_NIMBLE: "Nimble", Truck.ROUGH_HEAVY: "Heavy", Truck.STAND_UP: "Stand-up",
+	}
+	for profile: int in names:
+		var button := _button(fleet, names[profile])
+		button.accessibility_name = Truck.PROFILES[profile].name
 		button.pressed.connect(func() -> void: dealer_truck_selected.emit(profile))
 		_fleet_buttons[profile] = button
+
+
+func _build_specialist_offer(profile: int, spec: String, price: int) -> void:
+	var row := _row(_dealer_offers)
+	_specialist_offers[profile] = row
+	_dealer_spec(row, spec)
+	var button := _button(row, "Buy · $%d" % price)
+	button.accessibility_name = "Buy %s for $%d" % [Truck.PROFILES[profile].name, price]
+	button.pressed.connect(func() -> void: dealer_purchase.emit(profile, false))
+	_specialist_buttons[profile] = button
+
+
+func _update_specialist_offer(career: Career, profile: int, day: int, price: int) -> void:
+	_specialist_offers[profile].visible = career.day() >= day and not career.owns(profile)
+	_specialist_buttons[profile].disabled = career.cash() < price
+
+
+func _dealer_spec(row: HBoxContainer, text: String) -> void:
+	var label := _board_label(row, 15, TEXT_COLOUR)
+	label.text = text
+	label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 
 
 func _show_dispatch_page() -> void:
@@ -244,8 +403,18 @@ func _show_dispatch_page() -> void:
 	var dealer := _career_page == CareerPage.DEALER
 	_career_panel.visible = board
 	_dealer_panel.visible = dealer
-	_clock.visible = board
+	_clock.hide()
+	_objective.visible = not board
 	_action.visible = board
+	if board:
+		_action.add_theme_stylebox_override("normal", _panel_style(BOARD_ACCENT))
+		_action.add_theme_stylebox_override("hover", _panel_style(BOARD_ACCENT.lightened(0.1)))
+		_action.add_theme_stylebox_override("pressed", _panel_style(BOARD_ACCENT.darkened(0.17)))
+		_action.add_theme_color_override("font_color", MENU_COLOUR)
+		_action.add_theme_color_override("font_hover_color", MENU_COLOUR)
+		_action.add_theme_color_override("font_pressed_color", MENU_COLOUR)
+	else:
+		_reset_board_action()
 	_lobby_summary.visible = lobby
 	_job_board.visible = not dealer
 	_job_board.text = "Job board" if lobby else "Back to Dispatch"
@@ -255,10 +424,19 @@ func _show_dispatch_page() -> void:
 	_main_menu.visible = _dispatch_mode_locked and lobby
 	_dispatch_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN if lobby else Control.SIZE_SHRINK_CENTER
 	_dispatch_panel.custom_minimum_size.x = 270 if lobby else 440
-	_objective.text = ["Dispatch", "Job board", "Dealer"][_career_page]
+	_objective.text = "Dispatch" if lobby else "Dealer"
 	_objective.add_theme_font_size_override("font_size", 37 if lobby else 22)
 	_objective.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if lobby else HORIZONTAL_ALIGNMENT_CENTER
 	_update_margins()
+
+
+func _reset_board_action() -> void:
+	_action.remove_theme_stylebox_override("normal")
+	_action.remove_theme_stylebox_override("hover")
+	_action.remove_theme_stylebox_override("pressed")
+	_action.remove_theme_color_override("font_color")
+	_action.remove_theme_color_override("font_hover_color")
+	_action.remove_theme_color_override("font_pressed_color")
 
 
 func close_dispatch_page() -> bool:
@@ -288,6 +466,10 @@ func _build_race_header(parent: Control) -> void:
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_race_header.add_child(spacer)
+	_dock_stamp = _button(_race_header, "Stamp manifest")
+	_dock_stamp.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	_dock_stamp.pressed.connect(func() -> void: dock_stamp_pressed.emit())
+	_dock_stamp.hide()
 	_race_pause = _button(_race_header, "Ⅱ")
 	_race_pause.tooltip_text = "Pause"
 	_race_pause.custom_minimum_size.x = 45
@@ -298,6 +480,10 @@ func _build_race_header(parent: Control) -> void:
 		var colour := PANEL_COLOUR if state == "normal" else PANEL_COLOUR.lightened(0.18)
 		_race_pause.add_theme_stylebox_override(state, _panel_style(colour))
 	_race_pause.pressed.connect(func() -> void: pause_pressed.emit())
+
+
+func show_dock_stamp(available: bool) -> void:
+	_dock_stamp.visible = available
 
 
 func _build_modal() -> void:
@@ -353,11 +539,22 @@ func _update_margins() -> void:
 	var viewport_size := get_viewport_rect().size
 	_safe_insets = ScreenInsets.get_insets(viewport_size)
 	var lobby := _office.visible and _career_page == CareerPage.LOBBY
-	var left := roundi(viewport_size.x * 0.073) if lobby else 12
-	var top := roundi(viewport_size.y * 0.31) if lobby else 12
-	_header.add_theme_constant_override("margin_left", left + ceili(_safe_insets.x))
-	_header.add_theme_constant_override("margin_right", 12 + ceili(_safe_insets.z))
+	var left := (roundi(viewport_size.x * 0.073) if lobby else 12) + ceili(_safe_insets.x)
+	var right := 12 + ceili(_safe_insets.z)
+	var board := _office.visible and _career_page == CareerPage.JOB_BOARD
+	var top := roundi(viewport_size.y * 0.31) if lobby else (18 if board else 12)
+	_header.add_theme_constant_override("margin_left", left)
+	_header.add_theme_constant_override("margin_right", right)
 	_header.add_theme_constant_override("margin_top", top + ceili(_safe_insets.y))
+	if board:
+		_dispatch_panel.custom_minimum_size.x = minf(900, viewport_size.x - left - right)
+		_header.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+		_header.add_theme_constant_override("margin_bottom", 12 + ceili(_safe_insets.w))
+		_dispatch_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	else:
+		_header.set_anchors_and_offsets_preset(Control.PRESET_TOP_WIDE)
+		_header.add_theme_constant_override("margin_bottom", 0)
+		_dispatch_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 
 
 func _check_safe_area() -> void:
@@ -383,6 +580,9 @@ func show_job(index: int, elapsed: float, best: float, objective: String, action
 		_clock.text += "\nRival  " + _format_time(rival_time)
 	if status == Status.DISPATCH:
 		_select_tab(index)
+		_objective.show()
+		_clock.show()
+		_reset_board_action()
 		_career_panel.hide()
 		_dealer.hide()
 		_dealer_panel.hide()
@@ -422,6 +622,8 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 			_select_tab(PAID_SHIFT)
 			_truck.hide()
 			_action.show()
+			_objective.show()
+			_clock.show()
 			_action.text = "Start shift"
 			_clock.text = "%d pallets · %d min · $%d per accepted load\nClean finish $%d/min up to $%d · $%d per write-off" % [
 				total, int(contract.deadline) / 60, contract.rate, contract.bonus_rate, contract.bonus_cap, contract.loss]
@@ -436,6 +638,8 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 				"%s · %d / %d delivered" % [invoice.reason, delivered, total],
 				"Labour  $%d    Time bonus  $%d" % [invoice.labour, invoice.bonus],
 			])
+			if invoice.get("turn_credit", 0) > 0:
+				lines.append("Dock turn credit  $%d" % invoice.turn_credit)
 			if invoice.charges > 0:
 				lines.append("Stock charges  −$%d" % invoice.charges)
 				lines.append_array(PackedStringArray(invoice.losses))
@@ -478,17 +682,16 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	_dealer_allowed = career.can_change_truck()
 	_show_dispatch_page()
 	_lobby_summary.text = "Day %d   ·   Cash %s" % [career.day(), _money(career.cash())]
-	_clock.text = "%s · %s" % [contract.name, contract.customer]
-	_action.text = "Restart shift" if accepted else "Start shift"
+	_board_summary.text = _lobby_summary.text
 	_offer_ids = career.offers()
 	var standing := Contracts.CEDAR_ROUTE.id in _offer_ids
 	_standing_offer.visible = standing
 	_standing_offer.disabled = accepted
-	_standing_offer.text = "Standing contract · %s · $%d labour" % [
-		Contracts.CEDAR_ROUTE.name, Contracts.CEDAR_ROUTE.rate * Contracts.CEDAR_ROUTE.pickups.size()]
-	_standing_offer.set_pressed_no_signal(standing and contract.id == Contracts.CEDAR_ROUTE.id)
+	_set_board_offer(_standing_offer, Contracts.CEDAR_ROUTE.name,
+		"Standing contract   ·   $%d" % (Contracts.CEDAR_ROUTE.rate * Contracts.CEDAR_ROUTE.pickups.size()),
+		standing and contract.id == Contracts.CEDAR_ROUTE.id)
 	_standing_progress.visible = not standing
-	_standing_progress.text = "Cedar standing contract · %d / %d clean Cedar shifts" % [
+	_standing_progress.text = "Cedar route   ·   %d / %d clean shifts" % [
 		career.cedar_progress(), Career.CEDAR_CLEAN_SHIFTS]
 	for slot: int in _contract_buttons.size():
 		var offer := _contract_buttons[slot]
@@ -496,24 +699,32 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 		if not offer.visible:
 			continue
 		var available: Dictionary = Contracts.BOOK[_offer_ids[slot]]
-		var pay := "$%d labour" % (available.rate * available.pickups.size())
+		var pay := "$%d   ·   %d min" % [available.rate * available.pickups.size(), int(available.deadline) / 60]
 		if not Contracts.equipment_requirement(available, career.truck()).is_empty():
 			pay += " · Locked"
-		offer.text = available.name + "\n" + pay
 		offer.disabled = accepted
-		offer.set_pressed_no_signal(available.id == contract.id)
+		_set_board_offer(offer, available.name, pay, available.id == contract.id)
 	_site_plan.show_site(contract)
 	var total: int = contract.pickups.size()
-	var conditions := "%s · %s · %d kg/load\n%d pallets · %d min · $%d/load · %s\nClean bonus $%d/min, up to $%d\n$%d/write-off · $%d max charge" % [
-		contract.site, contract.freight, roundi(contract.mass), total, int(contract.deadline) / 60,
-		contract.rate, truck_name, contract.bonus_rate, contract.bonus_cap, contract.loss, total * contract.loss]
-	_career_note.text = conditions + "\n" + career.customer_note(contract)
+	_job_title.text = contract.name
+	_job_customer.text = str(contract.customer) if contract.customer == contract.site else "%s   ·   %s" % [contract.customer, contract.site]
+	_job_load.text = "%d pallets   ·   %s   ·   %d kg/load   ·   %d min" % [
+		total, contract.freight, roundi(contract.mass), int(contract.deadline) / 60]
+	_job_pay.text = "$%d base pay" % (total * contract.rate)
+	_career_note.text = "%s   ·   $%d/load\nClean bonus $%d/min, up to $%d\n$%d/write-off   ·   $%d max charge" % [
+		truck_name, contract.rate, contract.bonus_rate, contract.bonus_cap, contract.loss, total * contract.loss]
+	if contract.get("dock_check_in", false) and career.truck() == Truck.STAND_UP:
+		_career_note.text += "\n$%d clean dock credit" % Contracts.DOCK_TURN_CREDIT
+	_job_brief.text = career.customer_note(contract)
+	var warnings := PackedStringArray()
 	if not requirement.is_empty():
-		_career_note.text += "\nRequires " + requirement.to_lower() + "."
+		warnings.append("Requires " + requirement.left(1).to_lower() + requirement.substr(1) + ".")
 	if accepted:
-		_career_note.text += "\nThis contract restarts from the beginning."
+		warnings.append("Your booked shift starts from the beginning.")
 	if not notice.is_empty():
-		_career_note.text += "\n" + notice
+		warnings.append(notice)
+	_job_warning.text = "\n".join(warnings)
+	_job_warning.visible = not warnings.is_empty()
 	var owns_compact := career.owns(Truck.COMPACT)
 	_dealer_note.text = "Dealer · %s in use\nCompact · 700 kg · Side shift and adjustable fork spacing" % truck_name
 	if not owns_compact:
@@ -524,9 +735,31 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	_buy.disabled = career.cash() < Career.COMPACT_PRICE
 	_trade.visible = not owns_compact and career.owns(Truck.STARTER)
 	_trade.disabled = career.cash() < Career.COMPACT_PRICE - Career.MINI_TRADE
+	var owns_counterbalance := career.owns(Truck.COUNTERBALANCE)
+	_counterbalance_offer.visible = career.day() >= Contracts.EXPANSION_DAY and not owns_counterbalance
+	_buy_counterbalance.disabled = career.cash() < Career.COUNTERBALANCE_PRICE
+	var owns_reach := career.owns(Truck.REACH)
+	_reach_offer.visible = career.day() >= Contracts.REACH_DAY and not owns_reach
+	_buy_reach.disabled = career.cash() < Career.REACH_PRICE
+	var owns_pneumatic := career.owns(Truck.PNEUMATIC)
+	_pneumatic_offer.visible = career.day() >= Contracts.PNEUMATIC_DAY and not owns_pneumatic
+	_buy_pneumatic.disabled = career.cash() < Career.PNEUMATIC_PRICE
+	_update_specialist_offer(career, Truck.ROUGH_NIMBLE, Contracts.TIMBER_NIMBLE_DAY, Career.TIMBER_NIMBLE_PRICE)
+	_update_specialist_offer(career, Truck.ROUGH_HEAVY, Contracts.TIMBER_HEAVY_DAY, Career.TIMBER_HEAVY_PRICE)
+	_update_specialist_offer(career, Truck.STAND_UP, Contracts.STAND_UP_DAY, Career.STAND_UP_PRICE)
+	var offer_count := int(not owns_compact) + int(_counterbalance_offer.visible) + int(_reach_offer.visible) \
+		+ int(_pneumatic_offer.visible) + int(_specialist_offers[Truck.ROUGH_HEAVY].visible) \
+		+ int(_specialist_offers[Truck.ROUGH_NIMBLE].visible) + int(_specialist_offers[Truck.STAND_UP].visible)
+	_dealer_scroll.visible = offer_count > 0
+	_dealer_scroll.custom_minimum_size.y = minf(210.0, offer_count * 45.0 \
+		+ maxi(0, offer_count - 1) * _dealer_offers.get_theme_constant("separation"))
+	var fleet_count := 0
+	for profile: int in _fleet_buttons:
+		if career.owns(profile):
+			fleet_count += 1
 	for profile: int in _fleet_buttons:
 		var truck_button := _fleet_buttons[profile]
-		truck_button.visible = owns_compact and career.owns(profile)
+		truck_button.visible = career.owns(profile) and (fleet_count > 1 or profile != Truck.STARTER)
 		truck_button.disabled = career.truck() == profile
 
 
@@ -591,6 +824,7 @@ func _move_details(status: Status) -> void:
 	_clock.reparent(target, false)
 	var alignment := HORIZONTAL_ALIGNMENT_LEFT if status == Status.ACTIVE else HORIZONTAL_ALIGNMENT_CENTER
 	_objective.horizontal_alignment = alignment
+	_objective.show()
 	_clock.horizontal_alignment = alignment
 	_objective.add_theme_font_size_override("font_size", 17)
 	_clock.show()

@@ -56,7 +56,7 @@ func _trade_and_work() -> void:
 	_game.hud._contract_buttons.back().pressed.emit()
 	await _steps(4)
 	_expect(_game.shop.visible and not _game.warehouse.visible and _game.hud._action.disabled
-		and "Requires side shift and adjustable fork spacing" in _game.hud._career_note.text,
+		and "Requires side shift and adjustable fork spacing" in _game.hud._job_warning.text,
 		"Locked work previews the new location and shows why it is locked")
 	_game.hud._action.pressed.emit()
 	_expect(career.accept(job.id) == ERR_UNAVAILABLE and career.accepted().is_empty(),

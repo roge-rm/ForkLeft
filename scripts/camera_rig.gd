@@ -6,9 +6,14 @@ const CHASE_OFFSET := Vector3(0, 2.6, 5.0)
 const CHASE_TARGET := Vector3(0, 0.35, -1.2)
 const CAB_OFFSET := Vector3(0, 1.25, -0.02)
 const CAB_PITCH := -0.38
+const REACH_CAB_OFFSET := Vector3(-0.22, 1.18, 0.70)
+const REACH_CAB_MIN_PITCH := -0.65
+const REACH_CAB_MAX_PITCH := 1.40
 const CHASE_OBSTACLES := 1 | 8 | 32
 const SNAP_BACK_DELAY := 2.0
+const Contracts := preload("res://scripts/contracts.gd")
 const Truck := preload("res://scripts/truck.gd")
+const StandUpArt := preload("res://art/kit/stand_up_truck.gd")
 const Operator := preload("res://art/kit/operator_art.gd")
 
 @onready var truck: RigidBody3D = $"../Truck"
@@ -17,6 +22,10 @@ const Operator := preload("res://art/kit/operator_art.gd")
 @onready var camera: Camera3D = $Camera3D
 
 var in_cab := false
+var operator_off_truck := false:
+	set(value):
+		operator_off_truck = value
+		camera.set_cull_mask_value(Operator.HEAD_LAYER, not in_cab or value)
 var yaw := 0.0
 var pitch := 0.0
 var _snap_origin := Vector2.INF
@@ -33,6 +42,10 @@ func _ready() -> void:
 
 
 func _process(delta: float) -> void:
+	if operator_off_truck:
+		var desk := Contracts.DOCK_DESK
+		camera.look_at_from_position(desk + Vector3(1.68, 2.35, -3.42), desk + Vector3(0, 0.94, -1.12))
+		return
 	if _snap_remaining > 0.0:
 		_snap_remaining = maxf(0.0, _snap_remaining - delta)
 		if _snap_remaining == 0.0:
@@ -40,13 +53,21 @@ func _process(delta: float) -> void:
 			pitch = _snap_origin.y
 			_cancel_snap_back()
 	var heading := truck.global_basis.z
+	var reach_truck: bool = truck.profile_index == Truck.REACH
 	var orientation := Basis(Vector3.UP, atan2(heading.x, heading.z))
 	var side := Basis(Vector3.UP, yaw + (PI if controls.looking_back else 0.0))
 	var orbit := orientation * side
-	var angle := Basis(Vector3.RIGHT, pitch)
-	if in_cab:
-		camera.global_position = truck.to_global(CAB_OFFSET)
-		camera.global_basis = truck.global_basis.orthonormalized() * side * angle
+	if in_cab and not operator_off_truck:
+		var cab_pitch := pitch
+		var eye := _reach_eye() if reach_truck else CAB_OFFSET
+		if not reach_truck:
+			eye += Truck.PROFILES[truck.profile_index].get("cab_offset", Vector3.ZERO)
+		if truck.profile_index == Truck.STAND_UP:
+			eye = StandUpArt.EYE
+		if reach_truck and not controls.looking_back:
+			cab_pitch = clampf(pitch + _reach_pitch_offset(eye), REACH_CAB_MIN_PITCH, REACH_CAB_MAX_PITCH)
+		camera.global_position = truck.to_global(eye)
+		camera.global_basis = truck.global_basis.orthonormalized() * side * Basis(Vector3.RIGHT, cab_pitch)
 		_project_fork_cues()
 		return
 
@@ -54,6 +75,15 @@ func _process(delta: float) -> void:
 	var chase := CHASE_OFFSET
 	if truck.profile_index == Truck.STARTER:
 		chase *= Vector3(1, 0.88, 0.83)
+	if truck.profile_index == Truck.STAND_UP:
+		chase *= Vector3(1, 0.76, 0.64)
+	if truck.profile_index == Truck.ROUGH_HEAVY:
+		chase *= Vector3(1, 1.09, 1.16)
+	if reach_truck and not controls.looking_back:
+		var raised := maxf(0.0, mast.height - 0.9) * 0.58 * _reach_facing_weight()
+		target.y += raised
+		chase.y += raised * 0.48
+	var angle := Basis(Vector3.RIGHT, pitch)
 	var offset := truck.global_position + orbit * angle * chase
 	var ray := PhysicsRayQueryParameters3D.create(target, offset, CHASE_OBSTACLES)
 	ray.hit_from_inside = true
@@ -64,6 +94,27 @@ func _process(delta: float) -> void:
 		if offset.distance_to(target) < 0.3:
 			offset = truck.global_position + Vector3.UP * 2.0 + orbit.z * 0.5
 	camera.look_at_from_position(offset, target)
+
+
+func _reach_eye() -> Vector3:
+	var eye := REACH_CAB_OFFSET
+	var operator := truck.get_node_or_null("TruckArt/Operator") as Operator
+	if operator != null and operator.body_index() == 1:
+		eye.y = 1.13
+	# Lean toward the mast to see past the front edge of the overhead guard.
+	if not controls.looking_back:
+		eye.z -= 0.27 * smoothstep(1.5, 3.5, mast.height) * _reach_facing_weight()
+	return eye
+
+
+func _reach_pitch_offset(eye: Vector3) -> float:
+	var tips: PackedVector3Array = mast.tine_tips()
+	var centre := truck.to_local((tips[0] + tips[1]) * 0.5) - eye
+	return (atan2(centre.y, Vector2(centre.x, centre.z).length()) - CAB_PITCH) * _reach_facing_weight()
+
+
+func _reach_facing_weight() -> float:
+	return smoothstep(0.05, 0.80, cos(yaw))
 
 
 func _project_fork_cues() -> void:
@@ -85,7 +136,7 @@ func set_cab_view(cab: bool) -> void:
 	if cab == in_cab:
 		return
 	in_cab = cab
-	camera.set_cull_mask_value(Operator.HEAD_LAYER, not cab)
+	camera.set_cull_mask_value(Operator.HEAD_LAYER, not cab or operator_off_truck)
 	controls.cab_view = in_cab
 	controls.queue_redraw()
 	_look_straight()
@@ -104,7 +155,11 @@ func _drag_camera(motion: Vector2) -> void:
 	if controls.snap_back and _snap_origin == Vector2.INF:
 		_snap_origin = Vector2(yaw, pitch)
 	yaw = wrapf(yaw - motion.x * 0.012, -PI, PI)
-	pitch = clampf(pitch - motion.y * 0.009, -0.5, 0.4)
+	if in_cab and truck.profile_index == Truck.REACH and not controls.looking_back:
+		var offset := _reach_pitch_offset(_reach_eye())
+		pitch = clampf(pitch - motion.y * 0.009, REACH_CAB_MIN_PITCH - offset, REACH_CAB_MAX_PITCH - offset)
+	else:
+		pitch = clampf(pitch - motion.y * 0.009, -0.5, 0.4)
 
 
 func _hold_snap_back() -> void:

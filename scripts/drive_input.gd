@@ -25,6 +25,7 @@ const DRIVE_LOCK_MARGIN := 8.0
 const PARK_SLIDE_MARGIN := 12.0
 const PARK_SLIDE_TRAVEL := 30.0
 const ATTACHMENT_TRAVEL := 0.24
+const MAST_TRAVEL := 0.37
 const STICK_DEADZONE := 0.06
 const STOP_SPEED := 0.06
 const TruckFeedback := preload("res://scripts/truck_feedback.gd")
@@ -52,6 +53,7 @@ var lift := 0.0
 var tilt := 0.0
 var fork_shift := 0.0
 var fork_spread := 0.0
+var reach := 0.0
 var fork_controls := false
 var fork_status := ""
 var cab_view := false
@@ -113,14 +115,15 @@ func update_layout() -> void:
 	var drive_width := 136.0 * unit
 	var drive_left := right - drive_width
 	var rocker_width := (drive_width - gap) * 0.5
-	var mast_top := drive_top - gap - 92.0 * unit
+	var rocker_height := 120.0 * unit
+	var mast_top := drive_top - gap - rocker_height
 	var attachment_top := mast_top - gap - 76.0 * unit
 	_regions = {
 		"steer": Rect2(left, steer_top, steer_width, 72.0 * unit),
 		"brake": Rect2(left, brake_top, steer_width, row_height),
 		"drive": Rect2(drive_left, drive_top, drive_width, bottom - drive_top),
-		"lift": Rect2(drive_left, mast_top, rocker_width, 92.0 * unit),
-		"tilt": Rect2(drive_left + rocker_width + gap, mast_top, rocker_width, 92.0 * unit),
+		"lift": Rect2(drive_left, mast_top, rocker_width, rocker_height),
+		"tilt": Rect2(drive_left + rocker_width + gap, mast_top, rocker_width, rocker_height),
 		"attachment": Rect2(drive_left, attachment_top, drive_width, 76.0 * unit),
 	}
 	var view_width := steer_width / VIEW_BUTTONS.size()
@@ -140,7 +143,7 @@ func set_race_hud_visible(shown: bool) -> void:
 func _process(delta: float) -> void:
 	if not _race_hud_visible or not fork_controls:
 		return
-	if lift != 0.0 or tilt != 0.0:
+	if lift != 0.0 or tilt != 0.0 or reach != 0.0:
 		if _readout_remaining <= 0.0:
 			queue_redraw()
 		_readout_remaining = FORK_READOUT_TIME
@@ -336,7 +339,7 @@ func _region_at(point: Vector2) -> String:
 
 func _region_enabled(region: String) -> bool:
 	if region == "attachment":
-		return fork_controls and (_has_side_shift() or _has_fork_spacing())
+		return fork_controls and (_has_side_shift() or _has_fork_spacing() or _has_reach())
 	return fork_controls or region not in MAST_SWITCHES
 
 
@@ -346,6 +349,10 @@ func _has_side_shift() -> bool:
 
 func _has_fork_spacing() -> bool:
 	return is_instance_valid(_mast) and _mast.spacing_limits.x < _mast.spacing_limits.y
+
+
+func _has_reach() -> bool:
+	return is_instance_valid(_mast) and _mast.reach_limit > 0.0
 
 
 func _region_is_free(region: String, index: int) -> bool:
@@ -381,6 +388,8 @@ func _update_actions() -> void:
 	tilt = float(_held(KEY_F)) - float(_held(KEY_R))
 	fork_shift = float(_held(KEY_L)) - float(_held(KEY_J))
 	fork_spread = float(_held(KEY_I)) - float(_held(KEY_K))
+	reach = float(_held(KEY_U)) - float(_held(KEY_O))
+	var has_reach := _has_reach()
 	for touch: Dictionary in _touches.values():
 		var region: String = touch.region
 		if region == "look" or region in VIEW_BUTTONS or touch.has("blocked_region"):
@@ -402,7 +411,10 @@ func _update_actions() -> void:
 			"attachment":
 				var adjustment := _attachment_axes(touch, point)
 				fork_shift = adjustment.x
-				fork_spread = -adjustment.y
+				if has_reach:
+					reach = -adjustment.y
+				else:
+					fork_spread = -adjustment.y
 	if not driving_enabled:
 		_drive_request = 0.0
 		steer = 0.0
@@ -414,6 +426,8 @@ func _update_actions() -> void:
 		fork_shift = 0.0
 	if not driving_enabled or not fork_controls or not _has_fork_spacing():
 		fork_spread = 0.0
+	if not driving_enabled or not fork_controls or not has_reach:
+		reach = 0.0
 	if is_zero_approx(_drive_request):
 		_park_waits_for_neutral = false
 	_drive_puck = -_drive_request
@@ -423,7 +437,7 @@ func _update_actions() -> void:
 
 func _attachment_axes(touch: Dictionary, point: Vector2) -> Vector2:
 	var input := Vector2(_stick_axis(point.x, ATTACHMENT_TRAVEL) if _has_side_shift() else 0.0,
-		_stick_axis(point.y, ATTACHMENT_TRAVEL) if _has_fork_spacing() else 0.0)
+		_stick_axis(point.y, ATTACHMENT_TRAVEL) if _has_fork_spacing() or _has_reach() else 0.0)
 	var axis: Vector2 = touch.get("axis", Vector2.ZERO)
 	if axis == Vector2.ZERO and maxf(absf(input.x), absf(input.y)) > 0.12:
 		axis = Vector2.RIGHT if absf(input.x) >= absf(input.y) else Vector2.DOWN
@@ -455,12 +469,9 @@ func _stick_axis(position: float, travel: float) -> float:
 	return signf(offset) * clampf(inverse_lerp(STICK_DEADZONE, 1.0, absf(offset)), 0.0, 1.0)
 
 
-func _rocker_axis(travel: float) -> float:
-	if travel < 0.42:
-		return 1.0
-	if travel > 0.58:
-		return -1.0
-	return 0.0
+func _rocker_axis(position: float) -> float:
+	var axis := -_stick_axis(position, MAST_TRAVEL)
+	return axis * lerpf(0.32, 1.0, absf(axis))
 
 
 func _draw() -> void:
@@ -487,11 +498,11 @@ func _draw() -> void:
 		var fork_top: float = _regions.attachment.position.y if has_attachment else _regions.lift.position.y
 		if has_attachment:
 			var shift := _has_side_shift()
-			var spacing := _has_fork_spacing()
+			var has_reach := _has_reach()
 			var pad: Rect2 = _regions.attachment
-			_draw_stick(pad, Vector2(fork_shift, -fork_spread),
-				Vector2(float(shift), float(spacing)), ATTACHMENT_TRAVEL, ENAMEL,
-				"WIDER", "NARROWER", font)
+			_draw_stick(pad, Vector2(fork_shift, -reach if has_reach else -fork_spread),
+				Vector2(float(shift), float(has_reach or _has_fork_spacing())), ATTACHMENT_TRAVEL, ENAMEL,
+				"EXTEND" if has_reach else "WIDER", "RETRACT" if has_reach else "NARROWER", font)
 			if shift:
 				_draw_caption(Rect2(pad.position + pad.size * Vector2(0.04, 0.58),
 					pad.size * Vector2(0.29, 0.18)), "SHIFT", font, 10)
@@ -604,22 +615,22 @@ func _draw_puck(at: Vector2, radius: float, colour: Color) -> void:
 
 func _draw_switch(rect: Rect2, title: String, axis: float, font: Font) -> void:
 	draw_style_box(_plates[BUTTON_COLOUR], rect)
-	var slot := Rect2(rect.position + rect.size * Vector2(0.33, 0.30), rect.size * Vector2(0.34, 0.40))
+	var slot := Rect2(rect.position + rect.size * Vector2(0.33, 0.26), rect.size * Vector2(0.34, 0.48))
 	draw_style_box(_plates[SWITCH_SLOT], slot)
 	var centre := slot.get_center()
 	var tick := Vector2.RIGHT * rect.size.x * 0.21
 	draw_line(centre - tick, centre + tick, STICK_RAIL, 1.5, true)
 	var grip_size := rect.size * Vector2(0.58, 0.11)
-	var grip_centre := centre - Vector2.DOWN * rect.size.y * 0.14 * axis
+	var grip_centre := centre - Vector2.DOWN * rect.size.y * 0.20 * axis
 	var grip := Rect2(grip_centre - grip_size * 0.5, grip_size)
 	draw_style_box(_plates[TEXT_COLOUR if axis == 0.0 else ENAMEL], grip)
 	var ridge := Vector2.RIGHT * grip_size.x * 0.24
 	draw_line(grip_centre - ridge, grip_centre + ridge, PUCK_INK, 1.7, true)
-	var caption := Vector2(rect.size.x, rect.size.y * 0.2)
-	_draw_caption(Rect2(rect.position + Vector2.DOWN * rect.size.y * 0.02, caption), title, font, 14)
-	_draw_caption(Rect2(rect.position + Vector2.DOWN * rect.size.y * 0.13, caption), "↑", font, 16,
+	var caption := Vector2(rect.size.x, rect.size.y * 0.14)
+	_draw_caption(Rect2(rect.position, caption), title, font, 14)
+	_draw_caption(Rect2(rect.position + Vector2.DOWN * rect.size.y * 0.11, caption), "↑", font, 16,
 		ENAMEL if axis > 0.0 else TEXT_COLOUR)
-	_draw_caption(Rect2(rect.position + Vector2.DOWN * rect.size.y * 0.72, caption), "↓", font, 16,
+	_draw_caption(Rect2(rect.position + Vector2.DOWN * rect.size.y * 0.75, caption), "↓", font, 16,
 		ENAMEL if axis < 0.0 else TEXT_COLOUR)
 
 

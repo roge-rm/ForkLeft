@@ -5,6 +5,7 @@ const Dispatch := preload("res://scripts/dispatch.gd")
 const Shell := preload("res://art/kit/receiving_shell.gd")
 const Truck := preload("res://scripts/truck.gd")
 const Delivery := preload("res://scripts/delivery.gd")
+const ContractMap := preload("res://scripts/contract_map.gd")
 const AudioBank := preload("res://audio/worksite.res")
 const Sound := preload("res://scripts/work_audio_clips.gd").Sound
 
@@ -42,14 +43,29 @@ func _run() -> void:
 		Vector3(Shell.DOCK.x, Shell.DOCK_HEIGHT + 0.15, 12.0), 1))
 	var slab := frame.intersect_ray(PhysicsRayQueryParameters3D.create(
 		Vector3(Shell.DOCK.x, 1.0, 12.0), Vector3(Shell.DOCK.x, -0.3, 12.0), 1))
+	var court := frame.intersect_ray(PhysicsRayQueryParameters3D.create(
+		Vector3(Shell.RAMP_X, 1.0, 17.0), Vector3(Shell.RAMP_X, -0.7, 17.0), 1))
+	var grade := frame.intersect_ray(PhysicsRayQueryParameters3D.create(
+		Vector3(Shell.RAMP_X, 1.0, 12.55), Vector3(Shell.RAMP_X, -0.7, 12.55), 1))
 	_expect(open.is_empty() and not header.is_empty() and header.collider.name == &"DockHeader"
-		and not slab.is_empty(), "Open dock has a clear doorway, header collision and apron floor")
-	var markers: Node3D = _game.get_node("World/JobMarkers")
-	_expect(markers.has_node("PackingBench") and markers.has_node("LoadingCourt"),
+		and not slab.is_empty() and slab.collider.name == &"TrailerDeck",
+		"Open dock has a clear doorway, header collision and a trailer deck flush with the floor")
+	_expect(not court.is_empty() and court.collider.name == &"CourtSlab"
+		and not grade.is_empty() and grade.collider.name == &"VehicleRamp"
+		and is_equal_approx(court.position.y, Shell.ROAD_Y)
+		and absf(grade.position.y - Shell.ROAD_Y * 0.5) < 0.01,
+		"The vehicle ramp connects the warehouse to the lower court")
+	_expect(_game.warehouse.has_node("PackingBench") and _game.warehouse.has_node("LoadingCourt"),
 		"Paid warehouse shows packing and loading areas")
 	var inbound: Array = _game.shift.contract.pickups
 	_expect(inbound[0].z == inbound[1].z and inbound[1].z == inbound[2].z,
 		"First three receiving pallets start together in the inbound lane")
+	var map := ContractMap.new()
+	map.show_site(_game.shift.contract)
+	var map_area := Rect2(4, 3, 150, 125)
+	_expect(map_area.has_point(map._point(inbound[0], map_area)),
+		"The Job board map includes north receiving")
+	map.free()
 	var jack := _game.get_node("World/DockEquipment/PalletJack") as RigidBody3D
 	_expect(not jack.freeze and is_equal_approx(jack.mass, 72.0), "Pallet jack is movable dock equipment")
 	var jack_at := jack.position
@@ -59,6 +75,10 @@ func _run() -> void:
 	await _steps(12)
 	_expect(jack.position.distance_to(jack_at) > 0.035 and not drop.cargo_damaged
 		and _game.shift._written_off.is_empty(), "Loose equipment moves and apron freight stays recoverable")
+	Delivery.reset_body(drop, Vector3(Shell.RAMP_X, Shell.ROAD_Y + 0.002, 17.0), false)
+	await _steps(18)
+	_expect(absf(drop.position.y - Shell.ROAD_Y) < 0.03 and _game.shift._written_off.is_empty(),
+		"An intact pallet at the lower court grade is still recoverable")
 
 	var front := _game.truck.get_node("Wheels/FrontLeft/Tire") as Node3D
 	var rear := _game.truck.get_node("Wheels/RearLeft/Tire") as Node3D
@@ -118,7 +138,7 @@ func _run() -> void:
 	await _steps(62)
 	_expect(drop.cargo_damaged and feedback._variant.has(Sound.WOOD) and feedback._variant.has(Sound.CARTON),
 		"A dropped contract load produces wood impact and carton damage cues")
-	Delivery.reset_body(_game.truck, Vector3(-5.41, 0.407, 8.5), false)
+	Delivery.reset_body(_game.truck, Vector3(Shell.DOCK.x - 1.72 - _game.mast.half_spacing, 0.407, 7.9), false)
 	_game.truck.rotation.y = PI
 	_game.mast.reset()
 	_game.controls.brake = true

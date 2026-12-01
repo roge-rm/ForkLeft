@@ -1,11 +1,13 @@
 extends Node3D
 
+const Truck := preload("res://scripts/truck.gd")
 const Delivery := preload("res://scripts/delivery.gd")
 const Kit := preload("res://art/kit/service_kit.gd")
 const ReceivingShell := preload("res://art/kit/receiving_shell.gd")
 const Pallet := preload("res://scripts/pallet.gd")
 const PALLET_SCENE := preload("res://scenes/pallet.tscn")
 const Contracts := preload("res://scripts/contracts.gd")
+const TransferApron := preload("res://art/kit/transfer_apron.gd")
 const Yard := preload("res://scripts/workyard.gd")
 const DEADLINE := Contracts.RECEIVING.deadline
 const DROPS := Contracts.RECEIVING.drops
@@ -18,6 +20,7 @@ var delivered := 0
 var invoice: Dictionary = {}
 var _status: Array[LoadStatus] = []
 var _settled: Array[float] = []
+var _stamped: Array[bool] = []
 var _written_off: Array[String] = []
 var _notice := ""
 var _notice_until := 0.0
@@ -32,7 +35,10 @@ func prepare(active: bool) -> void:
 		var load := PALLET_SCENE.instantiate() as Pallet
 		load.name = "Load%d" % (index + 1)
 		load.contract_stock = true
-		load.steel_stillage = contract.get("shop", false)
+		load.steel_stillage = contract.get("steel", contract.get("shop", false))
+		load.timber_bundle = contract.get("timber", false)
+		load.narrow_slots = contract.has("fork_fit")
+		load.damage_speed = contract.get("damage_speed", load.damage_speed)
 		load.freeze = true
 		load.mass = contract.mass
 		load.cargo_colour = contract.get("cargo_colour", Kit.INK_LIGHT if load.steel_stillage else Kit.CARTON)
@@ -42,6 +48,7 @@ func prepare(active: bool) -> void:
 		loads.append(load)
 		_status.append(LoadStatus.WAITING)
 		_settled.append(0.0)
+		_stamped.append(false)
 
 
 func _label_load(load: Pallet, index: int) -> void:
@@ -70,39 +77,69 @@ func advance(mast: Node3D, delta: float, elapsed: float) -> String:
 
 
 func _update_deliveries(mast: Node3D, delta: float) -> void:
+	var needs_stamp: bool = contract.get("dock_check_in", false)
+	var half := Contracts.TRAILER_BAY_HALF if needs_stamp else Delivery.BAY_HALF
 	for index: int in load_count():
 		if _status[index] == LoadStatus.LOST:
 			continue
-		if not Delivery.is_ready(loads[index], mast, contract.drops[index]):
+		if not Delivery.is_ready(loads[index], mast, contract.drops[index], half):
+			_stamped[index] = false
 			_settled[index] = 0.0
 			if _status[index] == LoadStatus.ACCEPTED:
 				_status[index] = LoadStatus.WAITING
 				delivered -= 1
 		elif _status[index] == LoadStatus.WAITING:
 			_settled[index] += delta
-			if _settled[index] >= Delivery.SETTLE_TIME:
+			if _settled[index] >= Delivery.SETTLE_TIME and (not needs_stamp or _stamped[index]):
 				_status[index] = LoadStatus.ACCEPTED
 				delivered += 1
+
+
+func next_stamp() -> int:
+	if contract.get("dock_check_in", false):
+		for index: int in load_count():
+			if stamp_ready(index):
+				return index
+	return -1
+
+
+func stamp_ready(index: int) -> bool:
+	return index >= 0 and index < load_count() and _status[index] == LoadStatus.WAITING \
+		and _settled[index] >= Delivery.SETTLE_TIME
+
+
+func stamp(index: int) -> void:
+	if contract.get("dock_check_in", false) and stamp_ready(index):
+		_stamped[index] = true
 
 
 func _record_losses(elapsed: float) -> void:
 	var in_yard: bool = contract.get("yard", false)
 	var in_shop: bool = contract.get("shop", false)
+	var in_timber: bool = contract.get("timber_yard", false)
 	var centre_x := Contracts.SHOP_X if in_shop else (Yard.CENTRE if in_yard else 0.0)
+	if in_timber:
+		centre_x = Contracts.TIMBER_X
 	for index: int in load_count():
 		if _status[index] == LoadStatus.LOST:
 			continue
 		var load := loads[index]
-		var beyond_end := absf(load.position.z) > 11.50
-		if not in_yard and not in_shop and ReceivingShell.in_dock_apron(load.position):
-			beyond_end = false
-		var outside := load.position.y < -0.50 or absf(load.position.x - centre_x) > 10.50 or beyond_end
+		var at := load.position
+		var outside := at.y < -0.50 or absf(at.x - centre_x) > 10.50 or absf(at.z) > 11.50
+		if not (in_yard or in_shop or in_timber):
+			outside = not ReceivingShell.contains_freight(at)
 		if not load.cargo_damaged and not outside:
 			continue
 		if _status[index] == LoadStatus.ACCEPTED:
 			delivered -= 1
 		_status[index] = LoadStatus.LOST
-		var cause := "stock lost" if outside else ("stillage damaged" if in_shop else "stock crushed")
+		var cause := "stock lost"
+		if not outside:
+			cause = "stillage damaged" if load.steel_stillage else "stock crushed"
+			if load.timber_bundle:
+				cause = "bundle damaged"
+			elif contract.id == Contracts.GLASS_STOCK.id:
+				cause = "glass damaged"
 		_written_off.append("Load %d · %s" % [index + 1, cause])
 		_notice = "Load %d written off" % (index + 1)
 		_notice_until = elapsed + 3.0
@@ -111,16 +148,32 @@ func _record_losses(elapsed: float) -> void:
 func objective(truck: RigidBody3D, elapsed: float) -> String:
 	if elapsed < _notice_until:
 		return _notice
+	if next_stamp() >= 0:
+		return "Park at D2 Check-in"
 	var nearest := -1
 	var nearest_distance := INF
+	var timber: bool = contract.get("timber_yard", false)
+	var cedar: bool = not (contract.get("yard", false) or contract.get("shop", false) or timber)
+	var on_apron: bool = contract.get("rough_yard", false)
 	for index: int in load_count():
 		if _status[index] != LoadStatus.WAITING:
 			continue
 		var load := loads[index]
-		if load.tine_truck == truck and load.position.y > 0.07:
+		var floor_y := ReceivingShell.freight_floor(load.position) if cedar else 0.0
+		if on_apron and load.position.x >= TransferApron.WEST and load.position.x <= TransferApron.EAST \
+				and load.position.z <= TransferApron.DECK_END:
+			floor_y = TransferApron.DECK_HEIGHT * clampf(
+				inverse_lerp(TransferApron.RAMP_START, TransferApron.DECK_START, load.position.z), 0.0, 1.0)
+		if timber and load.tine_truck == truck:
+			var at := load.global_position
+			var probe := PhysicsRayQueryParameters3D.create(at + Vector3.UP * 0.4, at + Vector3.DOWN * 1.0, 1)
+			var hit := get_world_3d().direct_space_state.intersect_ray(probe)
+			if not hit.is_empty():
+				floor_y = hit.position.y
+		if load.tine_truck == truck and load.position.y > floor_y + 0.07:
 			var objective_text := "Deliver to Bay " + str(contract.numbers[index])
 			var bay: Vector3 = contract.drops[index]
-			return objective_text + (" · %.2f m shelf" % bay.y if bay.y > 0.0 else "")
+			return objective_text + (" · %.2f m shelf" % bay.y if bay.y > 0.0 and not on_apron else "")
 		var distance := load.position.distance_squared_to(truck.position)
 		if distance < nearest_distance:
 			nearest_distance = distance
@@ -129,7 +182,7 @@ func objective(truck: RigidBody3D, elapsed: float) -> String:
 		return ""
 	var pickup: Vector3 = contract.pickups[nearest]
 	if pickup.y > 0.0 and loads[nearest].position.distance_to(pickup) < 0.20:
-		if contract.get("shop", false):
+		if loads[nearest].steel_stillage:
 			return "Pick up Stillage %d · %.2f m stand" % [nearest + 1, pickup.y]
 		return "Pick up Load %d · %.2f m shelf" % [nearest + 1, pickup.y]
 	return "Pick up Load %d" % (nearest + 1)
@@ -140,14 +193,19 @@ func settle(reason: String, elapsed: float, mast: Node3D) -> void:
 	_update_deliveries(mast, 0.0)
 	var labour := delivered * int(contract.rate)
 	var bonus := 0
+	var turn_credit := 0
 	if delivered == load_count() and _written_off.is_empty():
 		var minutes_saved := floori(maxf(0.0, contract.deadline - elapsed + 0.00001) / 60.0)
 		bonus = mini(minutes_saved * int(contract.bonus_rate), contract.bonus_cap)
+		if contract.get("dock_check_in", false) and mast.get_parent().profile_index == Truck.STAND_UP:
+			turn_credit = Contracts.DOCK_TURN_CREDIT
 	var charges := _written_off.size() * int(contract.loss)
 	invoice = {
 		"reason": reason, "delivered": delivered, "total": load_count(), "labour": labour,
-		"bonus": bonus, "charges": charges, "net": labour + bonus - charges,
+		"bonus": bonus, "charges": charges, "net": labour + bonus + turn_credit - charges,
 		"losses": _written_off.duplicate(),
 	}
+	if turn_credit > 0:
+		invoice["turn_credit"] = turn_credit
 	for load: Pallet in loads:
 		load.freeze = true

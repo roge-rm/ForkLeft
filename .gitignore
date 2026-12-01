@@ -23,3 +23,6 @@ export_credentials.cfg
 *.jks
 *.keystore
 *.log
+
+# Python
+__pycache__/

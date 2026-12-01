@@ -21,7 +21,13 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	for profile in 2:
+	var args := OS.get_cmdline_user_args()
+	var profiles := [Truck.COUNTERBALANCE, Truck.COMPACT, Truck.PNEUMATIC]
+	if "--stand-up" in args:
+		profiles = [Truck.STAND_UP]
+	elif "--rough" in args:
+		profiles = [Truck.ROUGH_HEAVY, Truck.ROUGH_NIMBLE]
+	for profile: int in profiles:
 		await _setup(profile)
 		var body := _truck_body()
 		await _check_locks(body, "flat")
@@ -59,7 +65,8 @@ func _run() -> void:
 		var slope: Node3D = _fixture.get_node("Floor")
 		for wheel: Node3D in _truck.wheels.get_children():
 			_check_tread(wheel, slope.to_global(Vector3.UP * 0.15), slope.global_basis.y)
-	await _check_starter()
+	if "--rough" not in args and "--stand-up" not in args:
+		await _check_starter()
 	_fixture.queue_free()
 	await process_frame
 	if _failures == 0:
@@ -68,7 +75,18 @@ func _run() -> void:
 
 
 func _truck_body() -> MeshInstance3D:
-	var art := "CompactElectric/Body" if _truck.profile_index == Truck.COMPACT else "Body"
+	var art := "Body"
+	match _truck.profile_index:
+		Truck.COMPACT:
+			art = "CompactElectric/Body"
+		Truck.PNEUMATIC:
+			art = "PneumaticDiesel/Body"
+		Truck.ROUGH_HEAVY:
+			art = "RoughHeavy/Body"
+		Truck.ROUGH_NIMBLE:
+			art = "RoughNimble/Body"
+		Truck.STAND_UP:
+			art = "StandUp/Body"
 	return _truck.get_node("TruckArt/%s/Body" % art)
 
 
@@ -114,8 +132,8 @@ func _check_locks(body: MeshInstance3D, label: String) -> void:
 		await process_frame
 		for wheel: Node3D in _truck.wheels.get_children():
 			var rear := wheel.position.z > 0.0
-			var radius := Truck.REAR_WHEEL_RADIUS if rear else Truck.FRONT_WHEEL_RADIUS
-			var width := Truck.REAR_WHEEL_WIDTH if rear else Truck.FRONT_WHEEL_WIDTH
+			var radius := _truck._wheel_radius(rear)
+			var width := _truck.wheel_width(rear, wheel)
 			var tire: Node3D = wheel.get_child(0)
 			_expect(not _cuts_tire(faces, tire.global_transform.affine_inverse() * body.global_transform, radius, width),
 				"Truck %d %s clears the body at steer %.1f on %s" % [_truck.profile_index, wheel.name, steer, label])
@@ -136,7 +154,7 @@ func _check_axle(tire: Node3D, rear: bool, radius: float, width: float) -> void:
 	_expect(_distance_to_link_end(mount, beam.global_position) < 0.02, "Axle beam stays attached to its chassis mount")
 	for piece: MeshInstance3D in [link, beam]:
 		_expect(not _cuts_tire(piece.mesh.get_faces(), tire.global_transform.affine_inverse() * piece.global_transform,
-			radius, width), "Axle hardware clears the tire tread")
+			radius, width), "%s %s clears the tire tread" % [wheel.name, piece.name])
 
 
 func _distance_to_link_end(link: MeshInstance3D, at: Vector3) -> float:
@@ -174,7 +192,18 @@ func _slice_edge(a: Vector3, b: Vector3, level: float, points: PackedVector3Arra
 
 func _check_tread(wheel: Node3D, at: Vector3, normal: Vector3) -> void:
 	var tire: Node3D = wheel.get_child(0)
-	var art: Node3D = tire.get_node("CompactTire") if _truck.profile_index == Truck.COMPACT else tire.get_child(0)
+	var art: Node3D = tire.get_child(0)
+	match _truck.profile_index:
+		Truck.COMPACT:
+			art = tire.get_node("CompactTire")
+		Truck.PNEUMATIC:
+			art = tire.get_node("PneumaticTire")
+		Truck.ROUGH_HEAVY:
+			art = tire.get_node("RoughHeavyTire")
+		Truck.ROUGH_NIMBLE:
+			art = tire.get_node("RoughNimbleTire")
+		Truck.STAND_UP:
+			art = tire.get_node("StandUpTire")
 	var tread: MeshInstance3D = art.get_child(0)
 	var faces := tread.mesh.get_faces()
 	var depth := INF
