@@ -2,6 +2,7 @@ extends Control
 
 const TimberYard := preload("res://scripts/timber_yard.gd")
 const Yard := preload("res://scripts/workyard.gd")
+const Venues := preload("res://scripts/venue_catalogue.gd")
 const Contracts := preload("res://scripts/contracts.gd")
 const Shop := preload("res://scripts/machine_shop.gd")
 const Crossing := preload("res://scripts/crossing.gd")
@@ -14,6 +15,7 @@ const DROP := Color("efe8d6")
 
 var _contract: Dictionary
 var _centre_x := 0.0
+var _width := 20.0
 var _depth := Vector2(-11.0, 11.0)
 
 
@@ -25,6 +27,13 @@ func show_site(contract: Dictionary) -> void:
 	elif contract.get("timber_yard", false):
 		_centre_x = Contracts.TIMBER_X
 	_depth = Vector2(Cedar.RECEIVING_END, Cedar.COURT_END) if is_zero_approx(_centre_x) else Vector2(-11.0, 11.0)
+	var venue: String = contract.get("venue", "")
+	_width = 20.0
+	if Venues.SITES.has(venue):
+		_centre_x = Venues.SITES[venue].x
+		var extent := Venues.extent(venue)
+		_width = extent.x
+		_depth = Vector2(-extent.y * 0.5, extent.y * 0.5)
 	queue_redraw()
 
 
@@ -34,7 +43,17 @@ func _draw() -> void:
 	var span := Rect2(Vector2(4, 3), Vector2(size.x - 8, size.y - 22))
 	draw_rect(span, PAPER)
 	draw_rect(span, WALL, false, 1.0)
-	if _contract.get("yard", false):
+	if _contract.has("venue"):
+		var venue: String = _contract.venue
+		for footprint: Rect2 in Venues.obstacles(venue):
+			var at := footprint.get_center()
+			_block(Venues.world(venue, Vector3(at.x, 0, at.y)), footprint.size, span)
+		if venue == Venues.PINE:
+			var crossing := Venues.PINE_CROSSING
+			var start := _point(Venues.world(venue, Vector3(crossing.position.x, 0, crossing.get_center().y)), span)
+			var end := _point(Venues.world(venue, Vector3(crossing.end.x, 0, crossing.get_center().y)), span)
+			draw_dashed_line(start, end, DROP, 2.0, 3.0)
+	elif _contract.get("yard", false):
 		for edge: float in [-Yard.FreightYard.ROAD_HALF, Yard.FreightYard.ROAD_HALF]:
 			draw_dashed_line(_point(Vector3(20, 0, Crossing.CROSS_Z + edge), span),
 				_point(Vector3(40, 0, Crossing.CROSS_Z + edge), span), WALL, 1.0, 4.0)
@@ -89,7 +108,7 @@ func _draw() -> void:
 	for at: Vector3 in _contract.drops:
 		draw_rect(Rect2(_point(at, span) - Vector2(3, 3), Vector2(6, 6)), DROP)
 	if _contract.get("dock_check_in", false):
-		var box := Contracts.DOCK_CHECK_IN
+		var box := Venues.check_in(_contract)
 		var start := _point(Vector3(box.position.x, 0, box.position.y), span)
 		var end := _point(Vector3(box.end.x, 0, box.end.y), span)
 		draw_rect(Rect2(start, end - start), PICKUP, false, 1.0)
@@ -102,8 +121,8 @@ func _draw() -> void:
 
 func _block(at: Vector3, extent: Vector2, span: Rect2) -> void:
 	var corner := _point(at - Vector3(extent.x, 0, extent.y) * 0.5, span)
-	draw_rect(Rect2(corner, extent * span.size / Vector2(20, _depth.y - _depth.x)), WALL)
+	draw_rect(Rect2(corner, extent * span.size / Vector2(_width, _depth.y - _depth.x)), WALL)
 
 
 func _point(at: Vector3, span: Rect2) -> Vector2:
-	return span.position + Vector2((at.x - _centre_x + 10) / 20.0, inverse_lerp(_depth.x, _depth.y, at.z)) * span.size
+	return span.position + Vector2((at.x - _centre_x) / _width + 0.5, inverse_lerp(_depth.x, _depth.y, at.z)) * span.size

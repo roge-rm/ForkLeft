@@ -4,6 +4,7 @@ const Main := preload("res://scenes/main.tscn")
 const Contracts := preload("res://scripts/contracts.gd")
 const Dispatch := preload("res://scripts/dispatch.gd")
 const Delivery := preload("res://scripts/delivery.gd")
+const Fixture := preload("res://tests/authored_shift_fixture.gd")
 const Truck := preload("res://scripts/truck.gd")
 const Clips := preload("res://scripts/work_audio_clips.gd")
 const Bank := preload("res://audio/worksite.res")
@@ -19,6 +20,13 @@ func _initialize() -> void:
 func _run() -> void:
 	_game = Main.instantiate()
 	_game.options_path = "user://pneumatic-work-%d.cfg" % Time.get_ticks_usec()
+	_game.career_path = _game.options_path + ".career"
+	if Fixture.write(_game.career_path, {"day": Contracts.PNEUMATIC_DAY, "cash": 0, "accepted": "",
+			"receipts": [], "invoice_pending": false}, [Contracts.ROUGH_TRANSFER.id, Contracts.YARD.id]) != OK:
+		push_error("Could not create the authored worksite fixture.")
+		_game.free()
+		quit(1)
+		return
 	root.add_child(_game)
 	_game._pick_contract(Contracts.ROUGH_TRANSFER.id)
 	_game._reset_job(_game.job_index, true)
@@ -49,7 +57,10 @@ func _run() -> void:
 	controls.brake = true
 	await _steps(18)
 	controls.lift = 0.35
-	await _steps(103)
+	for frame: int in 145:
+		if load.position.y > 0.12:
+			break
+		await physics_frame
 	controls.lift = 0.0
 	controls.tilt = 0.35
 	await _steps(32)
@@ -101,11 +112,15 @@ func _run() -> void:
 	controls.tilt = -0.35
 	await _steps(32)
 	controls.tilt = 0.0
-	await _steps(62)
+	for frame: int in 120:
+		if _game.mast.height <= _game.mast.MIN_HEIGHT + 0.002:
+			break
+		await physics_frame
 	controls.lift = 0.0
+	await _steps(20)
 	controls.brake = false
-	controls.drive = -0.25
-	for frame: int in 150:
+	controls.drive = -0.40
+	for frame: int in 240:
 		if _game.mast.pallet_is_clear(load):
 			break
 		await physics_frame
@@ -113,7 +128,9 @@ func _run() -> void:
 	controls.brake = true
 	await _steps(75)
 	_expect(_game.shift.delivered == 1,
-		"The first stillage settles on the raised deck and counts as delivered (%s, %s)" % [load.position, truck.position])
+		"The first stillage settles on the deck (%s), clear %s, tip %s, height %.3f, tilt %.3f, upright %.3f, tipped %s" % [
+			load.position, _game.mast.pallet_is_clear(load), _game.mast.tine_tips()[0], _game.mast.height,
+			_game.mast.tilt, load.basis.y.y, truck.is_tipped()])
 
 	_game._pick_contract(Contracts.YARD.id)
 	_game._reset_job(_game.job_index, false)
@@ -125,6 +142,7 @@ func _run() -> void:
 	_expect(not front.get_node("PneumaticTire").visible and front.get_child(0).visible,
 		"Switching back restores the standard Counterbalance tires")
 	DirAccess.remove_absolute(_game.options_path)
+	DirAccess.remove_absolute(_game.career_path)
 	if _failures == 0:
 		print("Pneumatic work passed: pickup, brake and restart on the wet ramp, deck delivery and site reset.")
 	quit(mini(_failures, 1))

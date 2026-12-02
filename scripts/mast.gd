@@ -7,6 +7,11 @@ const TILT_SPEED := 0.45
 const TILT_FORWARD := -0.17
 const TILT_BACK := 0.21
 const TINE_SIZE := Vector3(0.11, 0.045, 1.04)
+# The carriage can drop below the mount while the front axle rebounds.
+const HEAVY_MIN_HEIGHT := -0.24
+const HEAVY_TINE := Vector3(0.17, 0.075, 1.65)
+const HEAVY_SPACING := Vector2(0.50, 0.50)
+const Spreader := preload("res://scripts/container_spreader.gd")
 const TINE_SPACING := 0.31
 const FIXED_SPACING := Vector2(TINE_SPACING, TINE_SPACING)
 const SHIFT_SPEED := 0.24
@@ -59,6 +64,11 @@ var _compact_rails: Array[Node3D] = []
 var _mini_parts: Array[Node3D] = []
 var _stand_up_parts: Array[Node3D] = []
 var _model_art := {}
+var spreader: Spreader
+var _heavy := false
+var _heavy_art: Array[Node3D] = []
+var _heavy_columns: Array[CollisionShape3D] = []
+var _tine_size := TINE_SIZE
 
 
 func _ready() -> void:
@@ -152,6 +162,55 @@ func configure_reach(limit: float) -> void:
 	reset()
 
 
+func configure_heavy(active: bool, container_handler: bool) -> void:
+	if spreader != null and not container_handler:
+		spreader.reset()
+		_carriage.remove_child(spreader)
+		spreader.queue_free()
+		spreader = null
+	if container_handler and spreader == null:
+		spreader = Spreader.new()
+		spreader.name = "Spreader"
+		spreader.position = Spreader.OFFSET
+		spreader.connect_truck(truck)
+		_carriage.add_child(spreader)
+	_heavy = active
+	_tine_size = HEAVY_TINE if active else TINE_SIZE
+	if active and _heavy_art.is_empty():
+		for tine: CollisionShape3D in _tines:
+			var fork := Kit.Builder.new()
+			fork.box(Vector3.ZERO, HEAVY_TINE, Kit.STEEL)
+			fork.box(Vector3(0, 0.001, -0.75), Vector3(0.174, 0.076, 0.14), Kit.TIP)
+			fork.box(Vector3(0, 0.24, 0.79), Vector3(0.17, 0.48, 0.08), Kit.STEEL)
+			_heavy_art.append(fork.build(tine, "HeavyFork"))
+		for stage: Node3D in [_rails, _inner_rails]:
+			var rails := Kit.Builder.new()
+			var span := 0.61 if stage == _rails else 0.46
+			var top := 3.43 if stage == _rails else 3.28
+			for x: float in [-span, span]:
+				rails.box(Vector3(x, top * 0.51, 0.13), Vector3(0.14, top - 0.07, 0.17), Kit.MAST)
+			rails.box(Vector3(0, top, 0.13), Vector3(span * 2.0 + 0.14, 0.13, 0.18), Kit.STEEL)
+			_heavy_art.append(rails.build(stage, "HeavyRails"))
+		var carriage := Kit.Builder.new()
+		carriage.box(Vector3(0, 0.22, 0.01), Vector3(1.40, 0.40, 0.13), Kit.MAST)
+		for y: float in [0.08, 0.34]:
+			carriage.box(Vector3(0, y, -0.064), Vector3(1.38, 0.042, 0.032), Kit.STEEL)
+		_heavy_art.append(carriage.build(_carriage, "HeavyCarriage"))
+		for index: int in 2:
+			_heavy_columns.append(_truck_box(Vector3(0.14, 3.36, 0.17)))
+	for i: int in _tines.size():
+		_tines[i].shape.size = _tine_size
+		_tines[i].disabled = container_handler
+	for column: CollisionShape3D in _heavy_columns:
+		column.disabled = not active
+	for i: int in _heavy_art.size():
+		_heavy_art[i].visible = active and (i >= _tines.size() or not container_handler)
+	_backrest.shape.size = Vector3(1.40, 0.38, 0.13) if active else Vector3(0.88, 0.27, 0.07)
+	_model_art["heavy"] = active
+	_show_standard_art()
+	_update_shapes()
+
+
 func _show_standard_art() -> void:
 	var standard: bool = not _model_art.values().has(true)
 	for stage: Node3D in [_rails, _inner_rails, _carriage]:
@@ -173,20 +232,24 @@ func _show_standard_art() -> void:
 		chain.position.x = signf(chain.position.x) * chain_at.x
 		chain.position.y = chain_top
 		chain.position.z = chain_at.y
+		chain.visible = not _heavy
 
 
 func _physics_process(delta: float) -> void:
 	var has_reach := reach_limit > 0.0
 	var next_tilt := clampf(tilt + controls.tilt * TILT_SPEED * delta,
 		-REACH_TILT if has_reach else TILT_FORWARD, REACH_TILT if has_reach else tilt_back_limit)
-	var lift_speed := REACH_LIFT_SPEED if has_reach else LIFT_SPEED
-	var next_height := clampf(height + controls.lift * lift_speed * delta, MIN_HEIGHT, max_height)
+	if spreader != null:
+		next_tilt = 0.0
+	var lift_speed := 0.96 if spreader != null else (REACH_LIFT_SPEED if has_reach else LIFT_SPEED)
+	var floor_height := HEAVY_MIN_HEIGHT if _heavy and spreader == null else MIN_HEIGHT
+	var next_height := clampf(height + controls.lift * lift_speed * delta, floor_height, max_height)
 	var next_reach := reach_extension
 	var sway_changed := false
 	if has_reach:
 		next_reach = clampf(reach_extension + controls.reach * REACH_SPEED * delta, 0.0, reach_limit)
 		sway_changed = _update_sway(delta)
-	var previous_support := position + _carriage.position - _carriage.basis.z * TINE_SIZE.z * 0.5
+	var previous_support := position + _carriage.position - _carriage.basis.z * _tine_size.z * 0.5
 	var next_shift := side_shift
 	var next_spacing := half_spacing
 	if controls is Control:
@@ -195,9 +258,10 @@ func _physics_process(delta: float) -> void:
 		if spacing_limits.x < spacing_limits.y:
 			next_spacing = clampf(half_spacing + controls.fork_spread * SPACING_SPEED * delta,
 				spacing_limits.x, spacing_limits.y)
-	# Keep the tip above level ground while tilting at fork-entry height.
-	var ground_clearance := MIN_HEIGHT - minf(0.0, sin(next_tilt) * TINE_SIZE.z)
-	next_height = maxf(next_height, ground_clearance)
+	# A wide suspension range on the industrial truck needs the full tilt travel at floor height.
+	if not _heavy:
+		var ground_clearance := MIN_HEIGHT - minf(0.0, sin(next_tilt) * _tine_size.z)
+		next_height = maxf(next_height, ground_clearance)
 	if (not is_equal_approx(height, next_height) or not is_equal_approx(tilt, next_tilt)
 			or not is_equal_approx(side_shift, next_shift) or not is_equal_approx(half_spacing, next_spacing)
 			or not is_equal_approx(reach_extension, next_reach) or sway_changed):
@@ -207,14 +271,21 @@ func _physics_process(delta: float) -> void:
 		half_spacing = next_spacing
 		reach_extension = next_reach
 		_update_shapes()
-	var support_at := position + _carriage.position - _carriage.basis.z * TINE_SIZE.z * 0.5
+	var support_at := position + _carriage.position - _carriage.basis.z * _tine_size.z * 0.5
 	var slide := (support_at - previous_support) / delta
 	reach_surface_velocity = Vector3(0, minf(0.0, slide.y), slide.z) if has_reach else Vector3.ZERO
+	if spreader != null and not truck.freeze:
+		var status_before := spreader.status()
+		spreader.update(delta, controls is Control and controls.consume_spreader_request())
+		if controls is Control and status_before != spreader.status():
+			controls.queue_redraw()
 	if controls is Control:
-		var fork_height := global_transform * (_carriage.transform * Vector3(0, TINE_SIZE.y * 0.5, 0))
+		var fork_height := global_transform * (_carriage.transform * Vector3(0, _tine_size.y * 0.5, 0))
 		var status := "%.2f m  ·  %+.0f°" % [maxf(0.0, fork_height.y), rad_to_deg(tilt)]
 		if has_reach:
 			status = "%.2f m  ·  %.2f m out" % [maxf(0.0, fork_height.y), reach_extension]
+		if spreader != null:
+			status = "%.2f m" % spreader.global_position.y
 		if controls.fork_status != status:
 			controls.fork_status = status
 			controls.queue_redraw()
@@ -237,6 +308,8 @@ func _update_sway(delta: float) -> bool:
 
 
 func reset() -> void:
+	if spreader != null:
+		spreader.reset()
 	reach_extension = 0.0
 	reach_surface_velocity = Vector3.ZERO
 	_last_velocity = Vector3.ZERO
@@ -258,8 +331,12 @@ func configure_attachment(shift: float, spacing: Vector2) -> void:
 
 
 func pallet_is_clear(pallet: RigidBody3D) -> bool:
+	if pallet is Pallet and pallet.cargo_kind == "container":
+		return not pallet.container_locked
 	var space := get_world_3d().direct_space_state
 	for part: CollisionShape3D in _tines + [_backrest]:
+		if part.disabled:
+			continue
 		var query := PhysicsShapeQueryParameters3D.new()
 		query.shape = part.shape
 		query.transform = part.global_transform
@@ -271,11 +348,14 @@ func pallet_is_clear(pallet: RigidBody3D) -> bool:
 	# The tines can be inside an empty slot without touching its walls.
 	var to_pallet := pallet.global_transform.affine_inverse()
 	for tine in _tines:
-		var heel := to_pallet * (tine.global_transform * Vector3(0, 0, TINE_SIZE.z * 0.5))
-		var tip := to_pallet * (tine.global_transform * Vector3(0, 0, -TINE_SIZE.z * 0.5))
-		var slot_bounds := AABB(
-			Vector3(-Pallet.SIZE.x * 0.5, 0.0, -Pallet.SIZE.z * 0.5),
-			Vector3(Pallet.SIZE.x, Pallet.SLOT_TOP, Pallet.SIZE.z)).grow(0.04)
+		if tine.disabled:
+			continue
+		var heel := to_pallet * (tine.global_transform * Vector3(0, 0, _tine_size.z * 0.5))
+		var tip := to_pallet * (tine.global_transform * Vector3(0, 0, -_tine_size.z * 0.5))
+		var deck: Vector2 = pallet.deck_footprint() if pallet is Pallet else Vector2(Pallet.SIZE.x, Pallet.SIZE.z)
+		var pocket: float = pallet.pocket_height() if pallet is Pallet else Pallet.SLOT_TOP
+		var slot_bounds := AABB(Vector3(-deck.x * 0.5, 0.0, -deck.y * 0.5),
+			Vector3(deck.x, pocket, deck.y)).grow(0.04)
 		if slot_bounds.intersects_segment(heel, tip) != null:
 			return false
 	return true
@@ -288,13 +368,19 @@ func fork_contacts(pallet: Pallet) -> bool:
 func tine_tips() -> PackedVector3Array:
 	var tips := PackedVector3Array()
 	for tine in _tines:
-		tips.append(tine.to_global(Vector3(0, TINE_SIZE.y * 0.5, -TINE_SIZE.z * 0.5)))
+		if tine.disabled:
+			continue
+		tips.append(tine.to_global(Vector3(0, _tine_size.y * 0.5, -_tine_size.z * 0.5)))
 	return tips
 
 
 func _update_shapes() -> void:
 	var mast_basis := Basis(Vector3.BACK, _sway) * Basis(Vector3.RIGHT, tilt)
 	_rails.basis = mast_basis
+	if _heavy:
+		for index: int in _heavy_columns.size():
+			var x := 0.61 * (2 * index - 1)
+			_heavy_columns[index].transform = (transform * _rails.transform).translated_local(Vector3(x, 1.76, 0.13))
 	var chain_top := CHAIN_TOP
 	if reach_limit > 0.0:
 		position.z = ReachArt.MAST.z - reach_extension
@@ -312,7 +398,7 @@ func _update_shapes() -> void:
 					Vector3(stage_x * (side * 2.0 - 1.0), stage_y, stage_z))
 	else:
 		_middle_rails.position.y = 0.0
-		_inner_rails.position.y = clampf(height - 0.75, 0.0, 1.6)
+		_inner_rails.position.y = clampf(height - (2.6 if _heavy else 0.75), 0.0, 3.30 if _heavy else 1.6)
 	var chain_length := maxf(
 		_middle_rails.position.y + _inner_rails.position.y + chain_top - height - CHAIN_ANCHOR, 0.05)
 	for chain in _chains:
@@ -321,8 +407,8 @@ func _update_shapes() -> void:
 	var base := transform * _carriage.transform
 	for i: int in _tines.size():
 		var x := side_shift + (-half_spacing if i == 0 else half_spacing)
-		_tines[i].transform = base.translated_local(Vector3(x, 0.0, -TINE_SIZE.z * 0.5))
-	_backrest.transform = base.translated_local(Vector3(side_shift, 0.13, 0.005))
+		_tines[i].transform = base.translated_local(Vector3(x, 0.0, -_tine_size.z * 0.5))
+	_backrest.transform = base.translated_local(Vector3(side_shift, 0.22 if _heavy else 0.13, 0.005))
 
 
 func _truck_box(dimensions: Vector3) -> CollisionShape3D:

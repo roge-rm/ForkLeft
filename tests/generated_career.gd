@@ -1,0 +1,243 @@
+extends SceneTree
+
+const Main := preload("res://scenes/main.tscn")
+const Career := preload("res://scripts/career.gd")
+const JobBoard := preload("res://scripts/job_board.gd")
+const Contracts := preload("res://scripts/contracts.gd")
+const Delivery := preload("res://scripts/delivery.gd")
+const Truck := preload("res://scripts/truck.gd")
+const Dispatch := preload("res://scripts/dispatch.gd")
+
+var _failures := 0
+var _path := "user://generated-career-%d.cfg" % Time.get_ticks_usec()
+
+
+func _initialize() -> void:
+	_run.call_deferred()
+
+
+func _run() -> void:
+	_check_boards()
+	_check_legacy()
+	await _play()
+	await _ordered_dock()
+	for path: String in [_path, _path + ".legacy", _path + ".options", _path + ".record"]:
+		DirAccess.remove_absolute(path)
+	if _failures == 0:
+		print("Generated career passed: diverse saved boards, old bookings, Dispatch, shift restart and invoice.")
+	quit(mini(1, _failures))
+
+
+func _check_boards() -> void:
+	var seen := {}
+	var recent := []
+	var venues := {}
+	var all_families := {}
+	var fleet := [Truck.STARTER]
+	var few_offers := 0
+	for day: int in range(1, 181):
+		if day == 61:
+			fleet = [Truck.STARTER, Truck.COMPACT, Truck.COUNTERBALANCE, Truck.REACH, Truck.PNEUMATIC,
+				Truck.ROUGH_NIMBLE, Truck.ROUGH_HEAVY, Truck.STAND_UP, Truck.INDUSTRIAL, Truck.HANDLER]
+		var board := JobBoard.generate(day, 62123, fleet, day > 3, seen, recent)
+		var playable := 0
+		for offer: Dictionary in board.values():
+			playable += int(Contracts.equipment_requirement(offer, Truck.STARTER).is_empty())
+			venues[JobBoard.site_of(offer)] = true
+			all_families[offer.family] = true
+			_expect(offer.id == "shift_" + JobBoard.signature(offer), "Offer has a canonical stable ID")
+		few_offers += int(board.size() < 4)
+		_expect(playable >= 3, "Day %d has at least three Mini jobs" % day)
+	_expect(venues.size() == 12 and all_families.size() >= 34, "All twelve sites and equipment roles have work")
+	_expect(seen.size() >= 850 and few_offers == 0, "180 generated boards are supplied with unique work")
+	var starters_only := {}
+	var starter_recent := []
+	for day: int in range(1, 181):
+		var board := JobBoard.generate(day, 73645, [Truck.STARTER], false, starters_only, starter_recent)
+		var playable := 0
+		for offer: Dictionary in board.values():
+			playable += int(Contracts.equipment_requirement(offer, Truck.STARTER).is_empty())
+		_expect(playable >= 3, "A career that keeps its Mini can still book Day %d" % day)
+
+	var job := Contracts.YARD.duplicate(true)
+	var original := JobBoard.signature(job)
+	job.name = "Another label"
+	job.rate *= 2
+	job.mass += 2.0
+	job.numbers = ["A", "B", "C"]
+	for index: int in job.pickups.size():
+		job.pickups[index].x = 60.0 - job.pickups[index].x
+		job.drops[index].x = 60.0 - job.drops[index].x
+	job.pickups.reverse()
+	job.drops.reverse()
+	_expect(JobBoard.signature(job) == original, "Mirror, relabelling and unordered iteration give the same signature")
+	job.drops.reverse()
+	_expect(JobBoard.signature(job) != original, "Reassigning bays across the yard changes the route")
+	_expect(JobBoard.generate(1, 12, [Truck.STARTER], false, {}, []) 		== JobBoard.generate(1, 12, [Truck.STARTER], false, {}, []), "Seeded generation is reproducible")
+
+
+func _check_legacy() -> void:
+	var path := _path + ".legacy"
+	var save := ConfigFile.new()
+	save.set_value("career", "state", {"day": 3, "cash": 450, "offers": [Contracts.RECEIVING.id],
+		"accepted": Contracts.RECEIVING.id, "receipts": [], "invoice_pending": false})
+	_expect(save.save(path) == OK, "Write a pre-generation booking")
+	var career := Career.new(path)
+	_expect(career.error == OK and career.accepted() == Contracts.RECEIVING.id and career.cash() == 450
+		and career.contract_for(career.accepted()) == Contracts.RECEIVING, "Legacy booking keeps its original work and terms")
+	var invoice := {"reason": "Clocked out", "delivered": 1, "total": 5, "labour": 80, "bonus": 0,
+		"charges": 0, "net": 80, "losses": []}
+	_expect(career.settle(Contracts.RECEIVING.id, 3, invoice) == OK, "Settle the old booking")
+	career = Career.new(path)
+	_expect(career.error == OK and career.cash() == 530 and career.pending_invoice().net == 80
+		and career.offers().front().begins_with("shift_"), "Original invoice reopens alongside the next generated board")
+	save.set_value("career", "state", {"day": 4, "cash": 530, "offers": [Contracts.RETURNS.id],
+		"accepted": "", "receipts": [career.pending_invoice()], "invoice_pending": true})
+	_expect(save.save(path) == OK, "Write a pre-generation pending invoice")
+	career = Career.new(path)
+	_expect(career.error == OK and career.pending_invoice().contract == Contracts.RECEIVING.id
+		and career.contract_for(Contracts.RECEIVING.id) == Contracts.RECEIVING, "Legacy pending invoice keeps the original contract")
+	var valid_save := ConfigFile.new()
+	valid_save.load(path)
+	var state: Dictionary = valid_save.get_value("career", "state")
+	state.board = 0
+	valid_save.set_value("career", "state", state)
+	valid_save.save(path)
+	_expect(Career.new(path).error == ERR_INVALID_DATA, "Invalid board data is rejected")
+
+	state.board = {}
+	state.offers = []
+	state.invoice_pending = false
+	valid_save.set_value("career", "state", state)
+	valid_save.save(path)
+	career = Career.new(path)
+	_expect(career.can_pass_day() and career.pass_day() == OK and career.day() == 5
+		and career.cash() == 2120 and not career.offers().is_empty(),
+		"An empty board can advance without an invoice or cash change")
+
+
+func _play() -> void:
+	root.size = Vector2i(800, 450)
+	var game := await _open()
+	var career: Career = game.career
+	var offers := career.offers().duplicate()
+	var first_id: String = offers[0]
+	var first := career.contract_for(first_id).duplicate(true)
+	_expect(offers.size() == JobBoard.SIZE and game.shift.contract == first, "Dispatch loads the first generated shift")
+	game.hud._job_board.pressed.emit()
+	game.hud._contract_buttons[1].pressed.emit()
+	await _steps(6)
+	_expect(game.yard != null and game.yard.visible and not game.warehouse.visible, "Selecting the yard opens the yard scene and preview")
+	game.hud._contract_buttons[0].pressed.emit()
+	await _steps(6)
+	_expect(game.warehouse.visible and first.name == game.hud._job_title.text
+		and game.hud._action.text == "Start shift", "Selecting Cedar restores its preview and booking action")
+	game.hud._action.pressed.emit()
+	await _steps(12)
+	_expect(game.phase == Dispatch.Phase.RUNNING and game.shift.contract == first, "Start shift uses the saved Cedar layout")
+	await _lift_first_pallet(game, first.pickups[0])
+	game.shift.loads[0].freeze = true
+	game.shift.loads[0].position.z += 2.0
+	await _close(game)
+	game = await _open()
+	_expect(game.career.accepted() == first_id and game.career.offers() == offers and game.shift.contract == first
+		and game.shift.loads[0].position.distance_to(first.pickups[0]) < 0.01,
+		"Reopen restarts the booked shift at its original positions")
+	for attempt: int in 2:
+		game.start_or_restart()
+		await _steps(15)
+		var job: Dictionary = game.shift.contract
+		for index: int in game.shift.loads.size():
+			Delivery.reset_body(game.shift.loads[index], job.drops[index] + Vector3.UP * 0.002, false)
+		await _steps(50)
+		_expect(game.phase == Dispatch.Phase.FINISHED and game.career.pending_invoice().labour == job.pickups.size() * job.rate,
+			"Generated Cedar shift settles through the ordinary invoice")
+		await _close(game)
+		game = await _open()
+		_expect(game.phase == Dispatch.Phase.FINISHED and game.shift.contract == job
+			and game.shift.invoice.contract == job.id, "Pending invoice reopens with the completed job")
+		_expect(game.career.settle(job.id, game.career.day() - 1, game.shift.invoice) != OK, "Settlement cannot pay twice")
+		game.hud._dispatch_exit.pressed.emit()
+		await _steps(6)
+		_expect(game.phase == Dispatch.Phase.READY and job.id not in game.career.offers(), "Next day shows new offers")
+		game.select_contract(game.career.offers()[0])
+		await _steps(6)
+		_expect(JobBoard.site_of(game.shift.contract) == JobBoard.CEDAR and game.shift.contract.signature != first.signature,
+			"The same site has a different handling job")
+	await _close(game)
+
+
+func _ordered_dock() -> void:
+	var save := ConfigFile.new()
+	save.set_value("career", "state", {"day": Contracts.STAND_UP_DAY, "cash": 5000,
+		"offers": [Contracts.RETURNS.id], "accepted": "", "receipts": [], "invoice_pending": false})
+	_expect(save.save(_path) == OK, "Prepare an older career at the dock unlock")
+	var game := await _open()
+	var dock := {}
+	for id: String in game.career.offers():
+		var offer: Dictionary = game.career.contract_for(id)
+		if offer.get("family") == Contracts.TRAILER_LOADING.id:
+			dock = offer
+			break
+	_expect(not dock.is_empty() and dock.get("ordered", false), "Day 14 has a generated nose-first loading job")
+	if not dock.is_empty():
+		game.select_contract(dock.id)
+		await _steps(5)
+		game.start_or_restart()
+		await _steps(12)
+		_expect("Load 1" in game.shift.objective(game.truck, game.elapsed), "The dock objective starts with Load 1")
+		Delivery.reset_body(game.shift.loads[1], dock.drops[1] + Vector3.UP * 0.002, false)
+		await _steps(30)
+		_expect(game.shift.next_stamp() == -1, "A later trailer bay cannot be stamped first")
+		Delivery.reset_body(game.shift.loads[0], dock.drops[0] + Vector3.UP * 0.002, false)
+		await _steps(30)
+		_expect(game.shift.next_stamp() == 0, "The nose bay is ready to stamp")
+		game.shift.stamp(0)
+		await _steps(30)
+		_expect(game.shift.next_stamp() == 1, "The next bay opens after the nose is stamped")
+	await _close(game)
+
+
+func _lift_first_pallet(game: Dispatch, pickup: Vector3) -> void:
+	var load := game.shift.loads[0]
+	Delivery.reset_body(game.truck, pickup + Vector3(0, Truck.PROFILES[Truck.STARTER].get("ride_height", 0.407), 2.25), false)
+	for index: int in 280:
+		if game.truck.position.z - pickup.z < 1.31:
+			break
+		game.controls.drive = 0.28
+		await physics_frame
+	game.controls.drive = 0.0
+	game.controls.brake = true
+	await _steps(35)
+	game.controls.lift = 1.0
+	await _steps(43)
+	game.controls.lift = 0.0
+	_expect(load.tine_truck == game.truck and load.position.y > 0.10 and not load.cargo_damaged,
+		"The starter physically lifts a generated inbound pallet from its approach")
+
+
+func _open() -> Dispatch:
+	var game := Main.instantiate() as Dispatch
+	game.career_path = _path
+	game.options_path = _path + ".options"
+	game.best_path = _path + ".record"
+	root.add_child(game)
+	await _steps(6)
+	return game
+
+
+func _close(game: Dispatch) -> void:
+	root.remove_child(game)
+	game.queue_free()
+	await process_frame
+
+
+func _steps(count: int) -> void:
+	for index: int in count:
+		await physics_frame
+
+
+func _expect(condition: bool, message: String) -> void:
+	if not condition:
+		_failures += 1
+		printerr(message)

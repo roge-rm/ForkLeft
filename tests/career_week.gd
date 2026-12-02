@@ -5,7 +5,16 @@ const Dispatch := preload("res://scripts/dispatch.gd")
 const Career := preload("res://scripts/career.gd")
 const Contracts := preload("res://scripts/contracts.gd")
 const Truck := preload("res://scripts/truck.gd")
+const Fixture := preload("res://tests/authored_shift_fixture.gd")
 const Delivery := preload("res://scripts/delivery.gd")
+
+const AUTHORED_WEEK := [
+	["morning_receiving", "dock_staging", "floor_returns"],
+	["floor_returns", "yard_outbound", "shelf_rotation"],
+	["dock_staging", "gate_collection", "shelf_top_up"],
+	["floor_returns", "shelf_rotation", "yard_outbound"],
+	["morning_receiving", "gate_collection", "shelf_top_up"],
+]
 
 var _game: Dispatch
 var _path := "user://career-week-%d.cfg" % Time.get_ticks_usec()
@@ -61,17 +70,18 @@ func _week(path: String, picks: Array, loss_week: bool) -> void:
 	for day: int in range(1, 6):
 		var id: String = picks[day - 1]
 		var data: Dictionary = Contracts.BOOK[id]
-		var offers := _game.career.offers()
-		var expected_offers := Contracts.offers_for(day)
+		var expected_offers: Array = AUTHORED_WEEK[day - 1].duplicate()
 		if cedar_shifts >= Career.CEDAR_CLEAN_SHIFTS:
 			expected_offers.append(regular)
+		await _fixture_offers(path, expected_offers)
+		var offers := _game.career.offers()
 		_expect(_game.career.day() == day and _game.career.cash() == cash
 			and offers == expected_offers, "Dispatch loads day %d" % day)
-		_expect(_game.hud._standing_offer.visible == (regular in expected_offers),
+		_expect((_game.career.cedar_progress() == Career.CEDAR_CLEAN_SHIFTS) == (regular in expected_offers),
 			"Cedar's offer appears when earned")
 		_expect(offers.any(func(offer: String) -> bool:
 			return offer in ["morning_receiving", "floor_returns", "dock_staging"]), "Every day has floor work")
-		var terms := "$%d max charge" % (data.loss * data.pickups.size())
+		var terms: String = _game.hud._money(data.loss * data.pickups.size()) + " max charge"
 		_game.hud._contract_buttons[offers.find(id)].pressed.emit()
 		await _steps(3)
 		_expect(_game.shift.contract.id == id and terms in _game.hud._career_note.text
@@ -114,8 +124,14 @@ func _week(path: String, picks: Array, loss_week: bool) -> void:
 				and _game.shift.delivered == 0 and _game.hud._action.text == "Start shift"
 				and _game.hud._job_warning.text == "Your booked shift starts from the beginning.",
 				"Reopen before settlement retains the offer and restarts the same contract")
-			_game.select_contract(offers[0])
-			_expect(_game.shift.contract.id == id, "An accepted contract cannot be swapped")
+			_game.hud._job_board.pressed.emit()
+			var alternate: String = offers[0] if offers[0] != id else offers[1]
+			_game.hud._contract_buttons[offers.find(alternate)].pressed.emit()
+			await _steps(3)
+			_expect(_game.shift.contract.id == alternate and _game.career.accepted() == id,
+				"Browsing another job keeps the saved booking")
+			_game.hud._contract_buttons[offers.find(id)].pressed.emit()
+			await _steps(3)
 			_game.hud._action.pressed.emit()
 			await _steps(8)
 		if not loss_week and day == 4:
@@ -159,22 +175,15 @@ func _week(path: String, picks: Array, loss_week: bool) -> void:
 		await _steps(4)
 		_expect(_game.phase == Dispatch.Phase.READY and _game.career.pending_invoice().is_empty(),
 			"Next day dismisses the invoice and opens Dispatch")
-	var next_offers := Contracts.offers_for(6)
-	next_offers.append(regular)
-	_expect(_game.career.offers() == next_offers, "The expanded rota keeps Cedar's standing offer")
+	var next_offers := _game.career.offers()
+	_expect(next_offers.any(func(id: String) -> bool: return _game.career.contract_for(id).get("standing", false)),
+		"The generated board includes an earned Cedar offer")
 
 
 func _standing_route(path: String) -> void:
-	var save := ConfigFile.new()
-	save.load(path)
-	var state: Dictionary = save.get_value("career", "state")
 	var route := Contracts.CEDAR_ROUTE
-	state.offers.erase(route.id)
-	save.set_value("career", "state", state)
-	save.save(path)
-	await _reopen(path)
-	_expect(_game.hud._standing_offer.visible and _game.career.cash() == state.cash and _game.career.day() == state.day,
-		"An older save earns the offer from its existing receipts")
+	var offers := [Contracts.RECEIVING.id, route.id, Contracts.DOCK.id, Contracts.SHELF.id, Contracts.MACHINE_SHOP.id]
+	await _fixture_offers(path, offers)
 	_game.hud._job_board.pressed.emit()
 	_game.hud._contract_buttons.back().pressed.emit()
 	await _steps(4)
@@ -182,7 +191,7 @@ func _standing_route(path: String) -> void:
 	_expect(_game.hud._job_warning.is_visible_in_tree() and _game.hud._action.disabled
 		and viewport.encloses(_game.hud._action.get_global_rect()),
 		"A locked job on a full board keeps its equipment warning and the action in view")
-	_game.hud._standing_offer.pressed.emit()
+	_game.hud._contract_buttons[1].pressed.emit()
 	await _steps(4)
 	var dispatch: Rect2 = _game.hud._dispatch_panel.get_global_rect()
 	_expect(Rect2(Vector2.ZERO, root.get_visible_rect().size).encloses(dispatch)
@@ -209,7 +218,9 @@ func _standing_route(path: String) -> void:
 		and not _game.shift.invoice.has("standing_earned"), "The standing route pays through the ordinary invoice")
 	_game.hud._dispatch_exit.pressed.emit()
 	await _steps(4)
-	_expect(_game.hud._standing_offer.visible, "The route can be booked again on the following day")
+	_expect(_game.career.offers().any(func(id: String) -> bool:
+		return _game.career.contract_for(id).get("standing", false)),
+		"A different regular Cedar shift can be booked on the following day")
 
 
 func _yard_delivery() -> void:
@@ -242,7 +253,7 @@ func _yard_delivery() -> void:
 func _expanded_book(path: String) -> void:
 	var save := ConfigFile.new()
 	var old_offers := ["morning_receiving", "dock_staging", "floor_returns", Contracts.MACHINE_SHOP.id]
-	var state := {"day": 6, "cash": 4500, "offers": old_offers, "accepted": "dock_staging",
+	var state := {"day": 6, "cash": 6500, "offers": old_offers, "accepted": "dock_staging",
 		"receipts": [], "invoice_pending": false}
 	save.set_value("career", "state", state)
 	save.save(path)
@@ -256,13 +267,17 @@ func _expanded_book(path: String) -> void:
 	await _open(path)
 	var job := Contracts.HEAVY_OUTBOUND
 	var career := _game.career
-	_expect(job.id in career.offers() and career.cash() == 4500
-		and career.accept(job.id) == ERR_UNAVAILABLE, "An older open board gains heavy work gated by capacity")
+	var generated := _find_family(career, job.id)
+	_expect(not generated.is_empty() and career.cash() == 26000
+		and career.accept(generated.get("id", "")) == ERR_UNAVAILABLE,
+		"An older open board gains heavy work gated by capacity")
+	await _fixture_offers(path, [Contracts.RECEIVING.id, job.id])
+	career = _game.career
 	_game.hud._dealer.pressed.emit()
 	_game.hud._buy_counterbalance.pressed.emit()
 	await _steps(4)
 	_expect(career.truck() == Truck.COUNTERBALANCE and career.owns(Truck.STARTER)
-		and career.cash() == 4500 - Career.COUNTERBALANCE_PRICE
+		and career.cash() == 26000 - Career.COUNTERBALANCE_PRICE
 		and career.buy_counterbalance() == ERR_INVALID_PARAMETER, "Dealer sells and equips the LPG truck once")
 	_expect(career.buy_compact(false) == OK and career.owns(Truck.COUNTERBALANCE)
 		and career.select_truck(Truck.COUNTERBALANCE) == OK, "Buying the Compact keeps the LPG truck")
@@ -299,7 +314,10 @@ func _expanded_book(path: String) -> void:
 	await _steps(4)
 
 	var glass := Contracts.GLASS_STOCK
-	_game.hud._contract_buttons[career.offers().find(glass.id)].pressed.emit()
+	await _fixture_offers(path, [glass.id])
+	career = _game.career
+	_game.hud._job_board.pressed.emit()
+	_game.hud._contract_buttons[0].pressed.emit()
 	await _steps(4)
 	_game.hud._action.pressed.emit()
 	await _steps(12)
@@ -316,7 +334,9 @@ func _expanded_book(path: String) -> void:
 	await _steps(4)
 
 	var raised := Contracts.TRANSFER_STANDS
-	_game.hud._contract_buttons[career.offers().find(raised.id)].pressed.emit()
+	await _fixture_offers(path, [raised.id])
+	_game.hud._job_board.pressed.emit()
+	_game.hud._contract_buttons[0].pressed.emit()
 	await _steps(4)
 	_game.hud._action.pressed.emit()
 	await _steps(20)
@@ -349,7 +369,7 @@ func _reach_book() -> void:
 	var job := Contracts.HIGH_BAY
 	var save := ConfigFile.new()
 	var old_day := Contracts.REACH_DAY - 1
-	var state := {"day": old_day, "cash": 7350, "offers": Contracts.offers_for(old_day),
+	var state := {"day": old_day, "cash": 10500, "offers": [Contracts.RECEIVING.id, Contracts.RETURNS.id],
 		"accepted": "", "receipts": [], "invoice_pending": false}
 	save.set_value("career", "state", state)
 	_expect(save.save(_path) == OK and Career.new(_path).buy_reach() == ERR_INVALID_PARAMETER,
@@ -359,15 +379,17 @@ func _reach_book() -> void:
 	_expect(save.save(_path) == OK, "Save a Day 9 board written before high-bay offers")
 	await _open(_path)
 	var career := _game.career
-	var offer := career.offers().find(job.id)
-	_expect(offer >= 0 and career.offers().size() == 4 and career.accept(job.id) == ERR_UNAVAILABLE,
-		"An older Day 9 save gains a locked high-bay offer")
+	job = _find_family(career, job.id)
+	var offer := career.offers().find(job.get("id", ""))
 	if offer < 0:
+		_expect(false, "An older Day 9 save gains a generated high-bay offer")
 		await _close()
 		return
+	_expect(offer >= 0 and career.offers().size() == 5 and career.accept(job.id) == ERR_UNAVAILABLE,
+		"An older Day 9 save gains high-bay work that can be rented")
 	_game.select_contract(job.id)
 	await _steps(4)
-	_expect(_game.hud._action.disabled and "reach truck" in _game.hud._job_warning.text
+	_expect(not _game.hud._action.disabled and "Rent & start" in _game.hud._action.text
 		and _game.warehouse.has_node("HighBay"), "Dispatch previews the high bay and explains the requirement")
 	_game.select_contract(career.offers()[0])
 	await _steps(4)
@@ -378,7 +400,7 @@ func _reach_book() -> void:
 	_game.hud._buy_reach.pressed.emit()
 	await _steps(4)
 	_expect(career.truck() == Truck.REACH and _game.truck.profile_index == Truck.REACH
-		and career.cash() == 7350 - Career.REACH_PRICE and career.buy_reach() == ERR_INVALID_PARAMETER,
+		and career.cash() == 42000 - Career.REACH_PRICE and career.buy_reach() == ERR_INVALID_PARAMETER,
 		"Buying Reach equips it and charges the purchase once")
 	_expect(career.buy_compact(false) == OK and career.buy_counterbalance() == OK
 		and career.select_truck(Truck.REACH) == OK, "A career may keep all four truck models")
@@ -409,15 +431,12 @@ func _pneumatic_book() -> void:
 	var cash := 6200
 	var save := ConfigFile.new()
 	var state := {"day": Contracts.PNEUMATIC_DAY - 1, "cash": cash,
-		"offers": Contracts.offers_for(Contracts.PNEUMATIC_DAY - 1), "accepted": "",
+		"offers": [Contracts.RECEIVING.id, Contracts.HEAVY_INDOOR.id], "accepted": "",
 		"receipts": [], "invoice_pending": false, "fleet": [Truck.STARTER, Truck.COUNTERBALANCE],
 		"truck": Truck.COUNTERBALANCE}
 	save.set_value("career", "state", state)
 	_expect(save.save(_path) == OK and Career.new(_path).buy_pneumatic() == ERR_INVALID_PARAMETER,
 		"The diesel is unavailable before Day 10")
-	_expect(indoor.id in Contracts.offers_for(6) and indoor.id in Contracts.offers_for(11)
-		and yard_job.id in Contracts.offers_for(10) and yard_job.id in Contracts.offers_for(15),
-		"Heavy Restock and Wet Apron Transfer return on their own days")
 	_expect(Contracts.equipment_requirement(indoor, Truck.COUNTERBALANCE).is_empty()
 		and not Contracts.equipment_requirement(indoor, Truck.PNEUMATIC).is_empty()
 		and not Contracts.equipment_requirement(yard_job, Truck.COUNTERBALANCE).is_empty(),
@@ -434,14 +453,19 @@ func _pneumatic_book() -> void:
 	_expect(save.save(_path) == OK, "Save the older open Day 10 board")
 	await _open(_path)
 	var career := _game.career
-	_expect(yard_job.id in career.offers() and career.accept(yard_job.id) == ERR_UNAVAILABLE,
-		"The Day 10 board gets the diesel job and keeps it locked for the LPG truck")
+	yard_job = _find_family(career, yard_job.id)
+	if yard_job.is_empty():
+		_expect(false, "The Day 10 board gets a generated diesel shift")
+		await _close()
+		return
+	_expect(career.accept(yard_job.id) == ERR_UNAVAILABLE,
+		"The Day 10 diesel job is locked for the LPG truck")
 	_game.select_contract(yard_job.id)
 	await _steps(3)
-	_expect(_game.hud._action.disabled and "pneumatic diesel" in _game.hud._job_warning.text
+	_expect(not _game.hud._action.disabled and "Rent & start" in _game.hud._action.text
 		and _game.yard != null and _game.yard.has_node("RaisedTransferApron"),
 		"Dispatch previews the raised apron and its equipment requirement")
-	_game.select_contract(Contracts.RECEIVING.id)
+	_game.select_contract(career.offers()[0])
 	await _steps(3)
 	var apron := _game.yard.get_node("RaisedTransferApron") as Node3D
 	var deck := apron.get_node("TransferDeck") as StaticBody3D
@@ -454,7 +478,7 @@ func _pneumatic_book() -> void:
 	_game.hud._buy_pneumatic.pressed.emit()
 	await _steps(3)
 	_expect(career.truck() == Truck.PNEUMATIC and _game.truck.profile_index == Truck.PNEUMATIC
-		and career.owns(Truck.COUNTERBALANCE) and career.cash() == cash - Career.PNEUMATIC_PRICE
+		and career.owns(Truck.COUNTERBALANCE) and career.cash() == cash * 4 - Career.PNEUMATIC_PRICE
 		and career.buy_pneumatic() == ERR_INVALID_PARAMETER, "Buying the diesel equips it and debits the price once")
 	_game.select_contract(yard_job.id)
 	await _steps(3)
@@ -473,10 +497,11 @@ func _pneumatic_book() -> void:
 	await _steps(45)
 	var invoice := _game.career.pending_invoice()
 	_expect(invoice.get("delivered") == yard_job.drops.size() and invoice.get("charges") == 0
-		and invoice.get("net") == yard_job.drops.size() * yard_job.rate + yard_job.bonus_cap,
+		and invoice.get("net") == _game.shift.quote.net + yard_job.bonus_cap,
 		"All three stillages settle at apron height and earn the full invoice")
 	_game.hud._dispatch_exit.pressed.emit()
 	await _steps(4)
+	await _fixture_offers(_path, [Contracts.RECEIVING.id, indoor.id])
 
 	_game.hud._dealer.pressed.emit()
 	_game.hud._fleet_buttons[Truck.COUNTERBALANCE].pressed.emit()
@@ -554,6 +579,21 @@ func _lift(value: float, frames: int) -> void:
 	_game.controls.lift = value
 	await _steps(frames)
 	_game.controls.lift = 0.0
+
+
+func _find_family(career: Career, family: String) -> Dictionary:
+	for id: String in career.offers():
+		var offer := career.contract_for(id)
+		if offer.get("family", offer.id) == family:
+			return offer
+	return {}
+
+
+func _fixture_offers(path: String, offers: Array) -> void:
+	var saved := ConfigFile.new()
+	saved.load(path)
+	_expect(Fixture.write(path, saved.get_value("career", "state"), offers) == OK, "Prepare the authored route fixture")
+	await _reopen(path)
 
 
 func _open(path: String) -> void:

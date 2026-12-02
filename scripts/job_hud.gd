@@ -18,7 +18,9 @@ signal safe_area_changed
 signal main_menu_pressed
 
 const Contracts := preload("res://scripts/contracts.gd")
+const JobBoard := preload("res://scripts/job_board.gd")
 const Career := preload("res://scripts/career.gd")
+const Economy := preload("res://scripts/career_economy.gd")
 const Truck := preload("res://scripts/truck.gd")
 const ContractMap := preload("res://scripts/contract_map.gd")
 const ScreenInsets := preload("res://scripts/screen_insets.gd")
@@ -79,7 +81,6 @@ var _career_page := CareerPage.LOBBY
 var _office: TextureRect
 var _lobby_summary: Label
 var _job_board: Button
-var _standing_offer: Button
 var _standing_progress: Label
 var _dealer_panel: VBoxContainer
 var _dealer_scroll: ScrollContainer
@@ -235,12 +236,10 @@ func _build_job_board(parent: Control) -> void:
 	offers.custom_minimum_size.x = 222
 	offers.add_theme_constant_override("separation", 5)
 	var group := ButtonGroup.new()
-	for slot: int in 4:
+	for slot: int in JobBoard.SIZE:
 		var offer := _board_offer(offers, group)
 		offer.pressed.connect(_choose_offer.bind(slot))
 		_contract_buttons.append(offer)
-	_standing_offer = _board_offer(offers, group)
-	_standing_offer.pressed.connect(func() -> void: contract_selected.emit(Contracts.CEDAR_ROUTE.id))
 	_standing_progress = _board_label(offers, 13, BOARD_MUTED)
 
 	var card := _panel(content, BOARD_CARD)
@@ -337,26 +336,28 @@ func _build_dealer(parent: Control) -> void:
 	_dealer_offers = _column(_dealer_scroll)
 	_dealer_offers.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var actions := _row(_dealer_offers)
-	_buy = _button(actions, "Buy · $%d" % Career.COMPACT_PRICE)
+	_buy = _button(actions, "Buy · " + _money(Career.COMPACT_PRICE))
 	_buy.pressed.connect(func() -> void: dealer_purchase.emit(Truck.COMPACT, false))
-	_trade = _button(actions, "Trade Mini · $%d" % (Career.COMPACT_PRICE - Career.MINI_TRADE))
+	_trade = _button(actions, "Trade Mini · " + _money(Career.COMPACT_PRICE - Career.MINI_TRADE))
 	_trade.pressed.connect(func() -> void: dealer_purchase.emit(Truck.COMPACT, true))
 	_counterbalance_offer = _row(_dealer_offers)
 	_dealer_spec(_counterbalance_offer, "LPG Counterbalance · %d kg" % Truck.PROFILES[Truck.COUNTERBALANCE].capacity)
-	_buy_counterbalance = _button(_counterbalance_offer, "Buy Counterbalance · $%d" % Career.COUNTERBALANCE_PRICE)
+	_buy_counterbalance = _button(_counterbalance_offer, "Buy Counterbalance · " + _money(Career.COUNTERBALANCE_PRICE))
 	_buy_counterbalance.pressed.connect(func() -> void: dealer_purchase.emit(Truck.COUNTERBALANCE, false))
 	_reach_offer = _row(_dealer_offers)
 	_dealer_spec(_reach_offer, "Reach · %d kg · %.1f m lift" % [
 		Truck.PROFILES[Truck.REACH].capacity, Truck.PROFILES[Truck.REACH].lift])
-	_buy_reach = _button(_reach_offer, "Buy Reach · $%d" % Career.REACH_PRICE)
+	_buy_reach = _button(_reach_offer, "Buy Reach · " + _money(Career.REACH_PRICE))
 	_buy_reach.pressed.connect(func() -> void: dealer_purchase.emit(Truck.REACH, false))
 	_pneumatic_offer = _row(_dealer_offers)
 	_dealer_spec(_pneumatic_offer, "Pneumatic diesel · %d kg · Wet yards" % Truck.PROFILES[Truck.PNEUMATIC].capacity)
-	_buy_pneumatic = _button(_pneumatic_offer, "Buy Diesel · $%d" % Career.PNEUMATIC_PRICE)
+	_buy_pneumatic = _button(_pneumatic_offer, "Buy Diesel · " + _money(Career.PNEUMATIC_PRICE))
 	_buy_pneumatic.pressed.connect(func() -> void: dealer_purchase.emit(Truck.PNEUMATIC, false))
 	_build_specialist_offer(Truck.ROUGH_NIMBLE, "Nimble · 1,650 kg · Mud lanes", Career.TIMBER_NIMBLE_PRICE)
 	_build_specialist_offer(Truck.ROUGH_HEAVY, "Heavy · 2,600 kg · Gravel haul", Career.TIMBER_HEAVY_PRICE)
 	_build_specialist_offer(Truck.STAND_UP, "Stand-up · 800 kg · Dock work", Career.STAND_UP_PRICE)
+	_build_specialist_offer(Truck.INDUSTRIAL, "Heavy Diesel · 7,500 kg at 0.60 m", Economy.price(Truck.INDUSTRIAL))
+	_build_specialist_offer(Truck.HANDLER, "Empty Container Handler · 6.05 m lift", Economy.price(Truck.HANDLER))
 	var fleet := GridContainer.new()
 	fleet.columns = 4
 	fleet.add_theme_constant_override("h_separation", 5)
@@ -366,6 +367,7 @@ func _build_dealer(parent: Control) -> void:
 		Truck.STARTER: "Mini Electric", Truck.COMPACT: "Compact", Truck.COUNTERBALANCE: "LPG",
 		Truck.REACH: "Reach", Truck.PNEUMATIC: "Diesel",
 		Truck.ROUGH_NIMBLE: "Nimble", Truck.ROUGH_HEAVY: "Heavy", Truck.STAND_UP: "Stand-up",
+		Truck.INDUSTRIAL: "Heavy Diesel", Truck.HANDLER: "Container",
 	}
 	for profile: int in names:
 		var button := _button(fleet, names[profile])
@@ -378,15 +380,15 @@ func _build_specialist_offer(profile: int, spec: String, price: int) -> void:
 	var row := _row(_dealer_offers)
 	_specialist_offers[profile] = row
 	_dealer_spec(row, spec)
-	var button := _button(row, "Buy · $%d" % price)
-	button.accessibility_name = "Buy %s for $%d" % [Truck.PROFILES[profile].name, price]
+	var button := _button(row, "Buy · " + _money(price))
+	button.accessibility_name = "Buy %s for %s" % [Truck.PROFILES[profile].name, _money(price)]
 	button.pressed.connect(func() -> void: dealer_purchase.emit(profile, false))
 	_specialist_buttons[profile] = button
 
 
-func _update_specialist_offer(career: Career, profile: int, day: int, price: int) -> void:
-	_specialist_offers[profile].visible = career.day() >= day and not career.owns(profile)
-	_specialist_buttons[profile].disabled = career.cash() < price
+func _update_specialist_offer(career: Career, profile: int) -> void:
+	_specialist_offers[profile].visible = career.day() >= Economy.dealer_day(profile) and not career.owns(profile)
+	_specialist_buttons[profile].disabled = career.cash() < Economy.price(profile)
 
 
 func _dealer_spec(row: HBoxContainer, text: String) -> void:
@@ -636,12 +638,17 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 				_objective.text = "Day %d invoice · %s" % [invoice.day, invoice.customer]
 			var lines := PackedStringArray([
 				"%s · %d / %d delivered" % [invoice.reason, delivered, total],
-				"Labour  $%d    Time bonus  $%d" % [invoice.labour, invoice.bonus],
+				"Labour  %s    Time bonus  %s" % [_money(invoice.labour), _money(invoice.bonus)],
 			])
+			if invoice.has("callout"):
+				lines.append("Call-out  " + _money(invoice.callout))
+				lines.append("Running  %s    Transport  %s" % [_money(-invoice.running), _money(-invoice.transport)])
+				if invoice.rental > 0:
+					lines.append("Rental paid at booking  " + _money(-invoice.rental))
 			if invoice.get("turn_credit", 0) > 0:
-				lines.append("Dock turn credit  $%d" % invoice.turn_credit)
+				lines.append("Dock turn credit  " + _money(invoice.turn_credit))
 			if invoice.charges > 0:
-				lines.append("Stock charges  −$%d" % invoice.charges)
+				lines.append("Stock charges  " + _money(-invoice.charges))
 				lines.append_array(PackedStringArray(invoice.losses))
 			lines.append("Net pay  " + _money(invoice.net))
 			_clock.text = "\n".join(lines)
@@ -675,52 +682,88 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 		_dealer_allowed = false
 		_show_dispatch_page()
 		return
-	var accepted := not career.accepted().is_empty()
+	var booking := career.accepted()
+	var booked: bool = booking == contract.id
 	var truck_name: String = Truck.PROFILES[career.truck()].name
 	var requirement := Contracts.equipment_requirement(contract, career.truck())
-	_action.disabled = not requirement.is_empty()
+	var quote := career.quote(contract.id, true)
+	_action.disabled = not career.can_book(contract.id)
+	_action.text = "Start shift"
+	if not booked and not _action.disabled and quote.get("rental", 0) > 0:
+		_action.text = "Rent & start · " + _money(quote.rental)
 	_dealer_allowed = career.can_change_truck()
 	_show_dispatch_page()
 	_lobby_summary.text = "Day %d   ·   Cash %s" % [career.day(), _money(career.cash())]
+	if career.wallet_adjustment() != 0:
+		_lobby_summary.text += "\nBalance adjusted by " + _money(career.wallet_adjustment())
 	_board_summary.text = _lobby_summary.text
 	_offer_ids = career.offers()
-	var standing := Contracts.CEDAR_ROUTE.id in _offer_ids
-	_standing_offer.visible = standing
-	_standing_offer.disabled = accepted
-	_set_board_offer(_standing_offer, Contracts.CEDAR_ROUTE.name,
-		"Standing contract   ·   $%d" % (Contracts.CEDAR_ROUTE.rate * Contracts.CEDAR_ROUTE.pickups.size()),
-		standing and contract.id == Contracts.CEDAR_ROUTE.id)
-	_standing_progress.visible = not standing
+	var can_pass := career.can_pass_day()
+	if can_pass:
+		_action.text = "Next day"
+		_action.disabled = false
+	_standing_progress.visible = not _offer_ids.is_empty()
 	_standing_progress.text = "Cedar route   ·   %d / %d clean shifts" % [
 		career.cedar_progress(), Career.CEDAR_CLEAN_SHIFTS]
 	for slot: int in _contract_buttons.size():
 		var offer := _contract_buttons[slot]
-		offer.visible = slot < _offer_ids.size() and _offer_ids[slot] != Contracts.CEDAR_ROUTE.id
+		offer.visible = slot < _offer_ids.size()
 		if not offer.visible:
 			continue
-		var available: Dictionary = Contracts.BOOK[_offer_ids[slot]]
-		var pay := "$%d   ·   %d min" % [available.rate * available.pickups.size(), int(available.deadline) / 60]
-		if not Contracts.equipment_requirement(available, career.truck()).is_empty():
+		var available := career.contract_for(_offer_ids[slot])
+		var offer_quote := career.quote(available.id, true)
+		var pay := "%s   ·   %d min" % [_money(offer_quote.get("net", available.rate * available.pickups.size()
+			+ int(available.get("callout", 0)))), int(available.deadline) / 60]
+		if not career.can_book(available.id):
 			pay += " · Locked"
-		offer.disabled = accepted
+		elif offer_quote.get("rental", 0) > 0:
+			pay += " · Rental"
+		if available.get("standing", available.id == Contracts.CEDAR_ROUTE.id):
+			pay += " · Regular"
+		if available.id == booking:
+			pay += " · Booked"
 		_set_board_offer(offer, available.name, pay, available.id == contract.id)
 	_site_plan.show_site(contract)
 	var total: int = contract.pickups.size()
 	_job_title.text = contract.name
 	_job_customer.text = str(contract.customer) if contract.customer == contract.site else "%s   ·   %s" % [contract.customer, contract.site]
-	_job_load.text = "%d pallets   ·   %s   ·   %d kg/load   ·   %d min" % [
-		total, contract.freight, roundi(contract.mass), int(contract.deadline) / 60]
-	_job_pay.text = "$%d base pay" % (total * contract.rate)
-	_career_note.text = "%s   ·   $%d/load\nClean bonus $%d/min, up to $%d\n$%d/write-off   ·   $%d max charge" % [
-		truck_name, contract.rate, contract.bonus_rate, contract.bonus_cap, contract.loss, total * contract.loss]
-	if contract.get("dock_check_in", false) and career.truck() == Truck.STAND_UP:
-		_career_note.text += "\n$%d clean dock credit" % Contracts.DOCK_TURN_CREDIT
+	var units := "containers" if contract.get("cargo_kind") == "container" else "loads"
+	_job_load.text = "%d %s   ·   %s   ·   %d kg/load   ·   %d min" % [
+		total, units, contract.freight, roundi(contract.mass), int(contract.deadline) / 60]
+	if contract.has("load_centre"):
+		_job_load.text += "   ·   %.2f m load centre" % contract.load_centre
+	if not quote.is_empty():
+		_job_pay.text = "%s net before bonus" % _money(quote.net)
+		_career_note.text = "%s\n%s call-out · %s/load\n%s running" % [
+			Truck.PROFILES[quote.truck].name, _money(contract.callout), _money(contract.rate), _money(quote.running)]
+		if quote.transport > 0:
+			_career_note.text += " · %s transport" % _money(quote.transport)
+		if quote.rental > 0:
+			_career_note.text += " · %s rental" % _money(quote.rental)
+	else:
+		var gross: int = total * contract.rate + int(contract.get("callout", 0))
+		_job_pay.text = "%s gross" % _money(gross)
+		_career_note.text = "%s · %s/load" % [truck_name, _money(contract.rate)]
+	_career_note.text += "\nClean bonus up to %s\n%s/write-off · %s max charge" % [
+		_money(contract.bonus_cap), _money(contract.loss), _money(contract.loss * total)]
+	if contract.get("dock_check_in", false) and quote.get("truck", career.truck()) == Truck.STAND_UP:
+		_career_note.text += "\n%s clean dock credit" % _money(90 if not quote.is_empty() else Contracts.DOCK_TURN_CREDIT)
 	_job_brief.text = career.customer_note(contract)
 	var warnings := PackedStringArray()
-	if not requirement.is_empty():
+	if can_pass:
+		warnings.append("No new shifts for your fleet.")
+	elif not career.can_book(contract.id) and not requirement.is_empty():
 		warnings.append("Requires " + requirement.left(1).to_lower() + requirement.substr(1) + ".")
-	if accepted:
+		var rental: int = quote.get("rental", 0)
+		if rental > 0:
+			warnings.append("%s cash needed to rent." % _money(rental))
+	if booked:
 		warnings.append("Your booked shift starts from the beginning.")
+	elif not booking.is_empty() and not _action.disabled:
+		warnings.append("Starting this job replaces your booking.")
+		var paid_rental: int = career.quote(booking).get("rental", 0)
+		if paid_rental > 0:
+			warnings.append("%s already paid for the original rental." % _money(paid_rental))
 	if not notice.is_empty():
 		warnings.append(notice)
 	_job_warning.text = "\n".join(warnings)
@@ -728,7 +771,7 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	var owns_compact := career.owns(Truck.COMPACT)
 	_dealer_note.text = "Dealer · %s in use\nCompact · 700 kg · Side shift and adjustable fork spacing" % truck_name
 	if not owns_compact:
-		_dealer_note.text += "\nMini Electric trade-in credit · $%d" % Career.MINI_TRADE
+		_dealer_note.text += "\nMini Electric trade-in credit · " + _money(Career.MINI_TRADE)
 	if not notice.is_empty():
 		_dealer_note.text += "\n" + notice
 	_buy.visible = not owns_compact
@@ -736,20 +779,19 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	_trade.visible = not owns_compact and career.owns(Truck.STARTER)
 	_trade.disabled = career.cash() < Career.COMPACT_PRICE - Career.MINI_TRADE
 	var owns_counterbalance := career.owns(Truck.COUNTERBALANCE)
-	_counterbalance_offer.visible = career.day() >= Contracts.EXPANSION_DAY and not owns_counterbalance
+	_counterbalance_offer.visible = career.day() >= Economy.dealer_day(Truck.COUNTERBALANCE) and not owns_counterbalance
 	_buy_counterbalance.disabled = career.cash() < Career.COUNTERBALANCE_PRICE
 	var owns_reach := career.owns(Truck.REACH)
-	_reach_offer.visible = career.day() >= Contracts.REACH_DAY and not owns_reach
+	_reach_offer.visible = career.day() >= Economy.dealer_day(Truck.REACH) and not owns_reach
 	_buy_reach.disabled = career.cash() < Career.REACH_PRICE
 	var owns_pneumatic := career.owns(Truck.PNEUMATIC)
-	_pneumatic_offer.visible = career.day() >= Contracts.PNEUMATIC_DAY and not owns_pneumatic
+	_pneumatic_offer.visible = career.day() >= Economy.dealer_day(Truck.PNEUMATIC) and not owns_pneumatic
 	_buy_pneumatic.disabled = career.cash() < Career.PNEUMATIC_PRICE
-	_update_specialist_offer(career, Truck.ROUGH_NIMBLE, Contracts.TIMBER_NIMBLE_DAY, Career.TIMBER_NIMBLE_PRICE)
-	_update_specialist_offer(career, Truck.ROUGH_HEAVY, Contracts.TIMBER_HEAVY_DAY, Career.TIMBER_HEAVY_PRICE)
-	_update_specialist_offer(career, Truck.STAND_UP, Contracts.STAND_UP_DAY, Career.STAND_UP_PRICE)
 	var offer_count := int(not owns_compact) + int(_counterbalance_offer.visible) + int(_reach_offer.visible) \
-		+ int(_pneumatic_offer.visible) + int(_specialist_offers[Truck.ROUGH_HEAVY].visible) \
-		+ int(_specialist_offers[Truck.ROUGH_NIMBLE].visible) + int(_specialist_offers[Truck.STAND_UP].visible)
+		+ int(_pneumatic_offer.visible)
+	for profile: int in _specialist_offers:
+		_update_specialist_offer(career, profile)
+		offer_count += int(_specialist_offers[profile].visible)
 	_dealer_scroll.visible = offer_count > 0
 	_dealer_scroll.custom_minimum_size.y = minf(210.0, offer_count * 45.0 \
 		+ maxi(0, offer_count - 1) * _dealer_offers.get_theme_constant("separation"))
@@ -769,7 +811,12 @@ func _choose_offer(slot: int) -> void:
 
 
 func _money(amount: int) -> String:
-	return "%s$%d" % ["−" if amount < 0 else "", absi(amount)]
+	var digits := str(absi(amount))
+	var formatted := ""
+	while digits.length() > 3:
+		formatted = "," + digits.right(3) + formatted
+		digits = digits.left(-3)
+	return "%sC$%s%s" % ["−" if amount < 0 else "", digits, formatted]
 
 
 func _select_tab(index: int) -> void:

@@ -1,6 +1,7 @@
 extends RefCounted
 
 const Truck := preload("res://scripts/truck.gd")
+const Pallet := preload("res://scripts/pallet.gd")
 const TransferApron := preload("res://art/kit/transfer_apron.gd")
 const SHOP_X := 58.0
 const SHOP_LANES := [-2.40, 2.40]
@@ -13,6 +14,11 @@ const TIMBER_NIMBLE_DAY := 12
 const TIMBER_HEAVY_DAY := 13
 const TIMBER_X := 86.0
 const STAND_UP_DAY := 14
+const MERIDIAN_DAY := 15
+const PORT_SKIDS_DAY := 16
+const GRANITE_DAY := 17
+const INDUSTRIAL_DAY := 20
+const HANDLER_DAY := 25
 const DOCK_CHECK_IN := Rect2(-8.10, 7.05, 2.1, 1.9)
 const DOCK_DESK := Vector3(-7.02, 0, 10.62)
 const DOCK_TURN_CREDIT := 30
@@ -214,45 +220,15 @@ const BOOK := {
 	"high_bay_clearance": HIGH_BAY, "heavy_restock": HEAVY_INDOOR, "wet_apron_transfer": ROUGH_TRANSFER,
 	"timber_sort": TIMBER_SORT, "timber_haul": TIMBER_HAUL, "trailer_loading": TRAILER_LOADING,
 }
-const WEEK := [
-	["morning_receiving", "dock_staging", "floor_returns"],
-	["floor_returns", "yard_outbound", "shelf_rotation"],
-	["dock_staging", "gate_collection", "shelf_top_up"],
-	["floor_returns", "shelf_rotation", "yard_outbound"],
-	["morning_receiving", "gate_collection", "shelf_top_up"],
-]
-const EXPANDED_ROTATION := [
-	HEAVY_OUTBOUND.id, GLASS_STOCK.id, TRANSFER_STANDS.id, "", HEAVY_OUTBOUND.id,
-	"", GLASS_STOCK.id, "", TRANSFER_STANDS.id, "",
-]
-
-
-static func offers_for(day: int) -> Array:
-	var offers: Array = WEEK[(day - 1) % WEEK.size()].duplicate()
-	var expanded := ""
-	if day >= EXPANSION_DAY:
-		expanded = EXPANDED_ROTATION[(day - EXPANSION_DAY) % EXPANDED_ROTATION.size()]
-		if not expanded.is_empty():
-			offers[1] = expanded
-	if day >= REACH_DAY and (day - REACH_DAY) % WEEK.size() == 0:
-		offers[1 if expanded.is_empty() else 2] = HIGH_BAY.id
-	if day >= EXPANSION_DAY and (day - EXPANSION_DAY) % WEEK.size() == 0:
-		offers[2] = HEAVY_INDOOR.id
-	if day >= PNEUMATIC_DAY and (day - PNEUMATIC_DAY) % WEEK.size() == 0:
-		offers[1] = ROUGH_TRANSFER.id
-	if day >= TIMBER_NIMBLE_DAY and (day - TIMBER_NIMBLE_DAY) % WEEK.size() == 0:
-		offers[2] = TIMBER_SORT.id
-	if day >= TIMBER_HEAVY_DAY and (day - TIMBER_HEAVY_DAY) % WEEK.size() == 0:
-		offers[2] = TIMBER_HAUL.id
-	if day >= STAND_UP_DAY and (day - STAND_UP_DAY) % WEEK.size() == 0:
-		offers[0] = TRAILER_LOADING.id
-	if day >= 3:
-		offers.append(MACHINE_SHOP.id)
-	return offers
 
 
 static func equipment_requirement(contract: Dictionary, profile: int) -> String:
 	var truck := Truck.PROFILES[profile]
+	var cargo: String = contract.get("cargo_kind", "")
+	if profile == Truck.HANDLER and cargo != "container":
+		return "A forklift with forks"
+	if profile == Truck.INDUSTRIAL and cargo not in Pallet.INDUSTRIAL:
+		return "A truck with narrower forks"
 	var required: int = contract.get("truck_required", profile)
 	if profile != required:
 		match required:
@@ -266,12 +242,16 @@ static func equipment_requirement(contract: Dictionary, profile: int) -> String:
 		return "A reach truck"
 	if contract.get("yard", false) and profile == Truck.REACH:
 		return "An outdoor truck"
-	if contract.get("dock_check_in", false) and profile not in [Truck.STARTER, Truck.COMPACT, Truck.STAND_UP]:
+	if (contract.get("dock_check_in", false) or contract.get("low_mast", false)) \
+			and profile not in [Truck.STARTER, Truck.COMPACT, Truck.STAND_UP]:
 		return "A low-mast electric truck"
-	if contract.mass > truck.capacity:
+	var load_centre: float = contract.get("load_centre", truck.get("load_centre", 0.60))
+	if contract.mass > Truck.rated_capacity(profile, load_centre):
+		if contract.has("load_centre"):
+			return "%d kg at %.2f m load centre" % [contract.mass, load_centre]
 		return "%d kg capacity" % contract.mass
 	for at: Vector3 in contract.pickups + contract.drops:
-		if at.y > truck.lift:
+		if at.y + (Pallet.CONTAINER_SIZE.y if profile == Truck.HANDLER else 0.0) > truck.lift:
 			return "%.2f m lift reach" % at.y
 	if contract.has("fork_fit"):
 		var fit: Vector2 = contract.fork_fit

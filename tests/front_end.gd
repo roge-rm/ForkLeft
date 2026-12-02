@@ -1,5 +1,6 @@
 extends SceneTree
 
+const Career := preload("res://scripts/career.gd")
 const FrontEnd := preload("res://scripts/front_end.gd")
 const Scene := preload("res://scenes/front_end.tscn")
 const HUD := preload("res://scripts/job_hud.gd")
@@ -24,7 +25,7 @@ func _run() -> void:
 	root.add_child(_front)
 	await process_frame
 	var version := str(ProjectSettings.get_setting("application/config/version"))
-	_expect(version == "0.9.0" and _has_version(_front._page, version), "Splash shows the build version")
+	_expect(version == "0.15.0" and _has_version(_front._page, version), "Splash shows the build version")
 	var key := InputEventKey.new()
 	key.physical_keycode = KEY_ENTER
 	key.pressed = true
@@ -72,6 +73,9 @@ func _run() -> void:
 	_expect(not radio.enabled, "Zero mutes Music immediately")
 	settings[0].value = 35
 	_press("Back")
+	await _check_career_slots()
+	_press("Career")
+	_press("Slot 2   West Yard  ·  Day 1")
 	_press("Operator")
 	var preview := _front._preview
 	var old_mesh := preview._model
@@ -105,11 +109,14 @@ func _run() -> void:
 	_expect(preview._body == 0 and _shown(preview, "Stubble") and inputs[Operator.CHOICES.keys().find("facial")].is_visible_in_tree(),
 		"The man shows the chosen facial hair")
 	_choose(inputs[Operator.CHOICES.keys().find("body")], 1)
-	_press("Back")
+	_press("Save operator")
 	var options := ConfigFile.new()
-	_expect(options.load(_front.options_path) == OK, "Settings and operator changes are saved")
+	_expect(options.load(_front.options_path) == OK, "Shared settings are saved")
 	_expect(AudioMix.volume(options, "music") == 35 and not options.get_value("play", "sound"), "Volume and mute choices are saved")
-	var saved := Operator.read_profile(options)
+	var active_path := Career.slot_path(_front.career_path, 1)
+	var saved := Career.new(active_path).operator_profile({})
+	_expect(Operator.read_profile(options).skin == 2 and Operator.read_profile(options).body == 0,
+		"Editing the slot leaves the shared legacy appearance alone")
 	for field: String in Operator.CHOICES:
 		_expect(saved[field] == 1, "Saved operator choice: " + field)
 	_expect(is_equal_approx(saved.build, 0.6) and is_equal_approx(saved.face, -0.4) and saved.lips == 0.0,
@@ -118,11 +125,11 @@ func _run() -> void:
 
 	var player := radio._players[radio._current]
 	var track_before := player.stream
-	_press("Contracts")
+	_press("Continue")
 	var game := _front._game
 	var hud: HUD = game.hud
 	_expect(hud._office.is_visible_in_tree() and hud._job_board.is_visible_in_tree()
-		and hud._lobby_summary.text == "Day 1   ·   Cash $0" and not hud._career_panel.is_visible_in_tree()
+		and hud._lobby_summary.text == "Day 1   ·   Cash C$0" and not hud._career_panel.is_visible_in_tree()
 		and not hud._clock.is_visible_in_tree() and not hud._action.is_visible_in_tree(),
 		"Dispatch opens on the office, with the job offers hidden")
 	hud._dealer.pressed.emit()
@@ -146,7 +153,7 @@ func _run() -> void:
 	_expect(operator._seat == game.truck.profile_index and _hands_on_controls(operator),
 		"The operator's hands are on the truck's wheel and controls")
 	_expect(game.job_index == HUD.PAID_SHIFT and game._radio == radio and not game.controls.sound_enabled,
-		"Contracts opens with the selected settings and shared radio")
+		"Career opens with the selected settings and shared radio")
 	_expect(game.camera_rig.in_cab and not game.camera_rig.camera.get_cull_mask_value(Operator.HEAD_LAYER),
 		"The driver head cannot block the cab view")
 	game.camera_rig.set_cab_view(false)
@@ -174,6 +181,12 @@ func _run() -> void:
 	_expect(hud._office.is_visible_in_tree() and not hud._career_panel.is_visible_in_tree(),
 		"Next day returns to the office with the job board closed")
 	await _return_from_dispatch()
+	_press("Career")
+	_press("Slot 2   West Yard  ·  Day 2")
+	_expect(_front._slot_career.operator_profile({}).body == 1 and _front._slot_career.day() == 2
+		and Career.slot_summary(_front.career_path).day == 7, "Settlement keeps the selected slot name and appearance")
+	_press("Back")
+	_press("Back")
 
 	for mode: String in ["Practice", "Time trials"]:
 		_press(mode)
@@ -186,16 +199,76 @@ func _run() -> void:
 		_expect(game.job_index == expected, "The selected mode owns its course picker")
 		await _return_from_dispatch()
 	_expect(_front._radio == radio and radio.enabled, "Music settings remain applied across modes")
+	radio.set_process(false)
 	for audio: AudioStreamPlayer in radio._players:
 		audio.stop()
+		audio.stream = null
 	track_before = null
+	# Fixed-fps frames can finish before the audio thread clears stopped streams.
+	await process_frame
+	OS.delay_msec(50)
 	DirAccess.remove_absolute(_front.options_path)
-	DirAccess.remove_absolute(_front.career_path)
+	for slot: int in Career.SLOT_COUNT:
+		var path := Career.slot_path(_front.career_path, slot)
+		if FileAccess.file_exists(path):
+			DirAccess.remove_absolute(path)
 	_front.queue_free()
 	await process_frame
 	if _failures == 0:
 		print("Front end passed: launch, all modes, settings, shared radio and saved seated operator.")
 	quit(mini(_failures, 1))
+
+
+func _check_career_slots() -> void:
+	var buttons := _items(_front._page, "Button")
+	_expect(buttons[0].text == "Career" and buttons.all(func(button: Button) -> bool: return button.text != "Operator"),
+		"Career is first on Main menu and operator editing is inside it")
+	var legacy := Career.new(_front.career_path)
+	var state := legacy._state.duplicate(true)
+	state.day = 7
+	state.cash = 2400
+	legacy._new_board(state)
+	_expect(legacy._commit(state) == OK, "Prepare a single-slot career from an older version")
+	_front._options.set_value("operator", "skin", 2)
+	_front._save_options()
+	_press("Career")
+	_expect(_items(_front._page, "Button").size() == 4, "Career menu offers three slots and Back")
+	_press("Slot 1   Career  ·  Day 7")
+	_press("Continue")
+	var game := _front._game
+	_expect(game.career.day() == 7 and game.career.cash() == 2400
+		and game.career.operator_profile({}).skin == 2,
+		"The original career and legacy operator move into the first slot")
+	await _return_from_dispatch()
+	_press("Career")
+	_press("Slot 2   Empty slot")
+	_set_career_name("Night Shift")
+	_press("Rename")
+	_set_career_name("  West Yard  ")
+	_press("Back")
+	_press("Slot 3   Empty slot")
+	_set_career_name("East Yard")
+	_press("Delete career")
+	_press("Cancel")
+	var path := Career.slot_path(_front.career_path, 2)
+	_expect(Career.slot_summary(path).name == "East Yard", "Cancelling delete leaves the slot intact")
+	_press("Delete career")
+	_press("Delete permanently")
+	_expect(not FileAccess.file_exists(path) and Career.slot_summary(_front.career_path).day == 7
+		and Career.slot_summary(Career.slot_path(_front.career_path, 1)).name == "West Yard",
+		"Deleting a career only clears that slot")
+	_press("Slot 3   Empty slot")
+	_set_career_name("North Yard")
+	_expect(_front._slot_career.day() == 1 and _front._slot_career.operator_profile({}).skin == 0,
+		"Reusing a slot starts with fresh progress and a default operator")
+	_press("Back")
+	_press("Back")
+
+
+func _set_career_name(value: String) -> void:
+	var field: LineEdit = _items(_front._page, "LineEdit")[0]
+	field.text = value
+	field.text_submitted.emit(value)
 
 
 ## A save from before the body choice and feature sliders keeps its looks.

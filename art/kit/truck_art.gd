@@ -14,6 +14,8 @@ const VARIANT_ART := {
 	Truck.ROUGH_HEAVY: [preload("res://art/models/rough_heavy.glb"), "RoughHeavy", "RoughHeavyTire"],
 	Truck.ROUGH_NIMBLE: [preload("res://art/models/rough_nimble.glb"), "RoughNimble", "RoughNimbleTire"],
 	Truck.STAND_UP: [StandUpArt.MODEL, "StandUp", "StandUpTire"],
+	Truck.INDUSTRIAL: [preload("res://art/models/industrial_heavy.glb"), "IndustrialHeavy", "IndustrialTire"],
+	Truck.HANDLER: [preload("res://art/models/container_handler.glb"), "ContainerHandler", "HandlerTire"],
 }
 const AXLE_HALF_SPAN := 0.21
 
@@ -135,7 +137,16 @@ func _build_variant_truck(index: int) -> void:
 	add_child(body)
 	_variant_bodies[index] = body
 	parts.part(body, "Body", "Body")
-	parts.part(body, "Guard", "Guard")
+	var guard := parts.part(body, "Guard", "Guard")
+	if index == Truck.HANDLER:
+		var glazing := guard.get_child(0) as MeshInstance3D
+		for surface: int in glazing.mesh.get_surface_count():
+			var paint := glazing.mesh.surface_get_material(surface) as BaseMaterial3D
+			if paint != null and paint.resource_name == "cab_glass":
+				var window := paint.duplicate() as BaseMaterial3D
+				window.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+				window.albedo_color.a = 0.34
+				glazing.set_surface_override_material(surface, window)
 	var tires: Array[Node3D] = []
 	for wheel: Node3D in get_node(wheels_path).get_children():
 		var front := wheel.position.z < 0.0

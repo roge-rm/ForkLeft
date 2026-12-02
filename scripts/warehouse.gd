@@ -12,6 +12,7 @@ const PAINT := Kit.IVORY
 var _switchback_racks: Node3D
 var _dock_equipment: Node3D
 var _high_bay: Node3D
+var _high_rack_points: Array = []
 
 
 func _ready() -> void:
@@ -56,19 +57,23 @@ func _ready() -> void:
 	add_child(aisle)
 
 
-func set_high_bay(active: bool) -> void:
-	if active and _high_bay == null:
-		_high_bay = Node3D.new()
-		_high_bay.name = "HighBay"
-		add_child(_high_bay)
-		for i: int in Contracts.HIGH_BAY.pickups.size():
-			_add_high_bay_rack(Contracts.HIGH_BAY.pickups[i], i + 1)
-		_add_high_bay_approach()
-	elif not active and _high_bay != null:
+func set_high_bay(active: bool, stock: Array = []) -> void:
+	var points: Array = Contracts.HIGH_BAY.pickups.duplicate()
+	for point: Vector3 in stock:
+		points[0 if point.x < 0.0 else 1] = point
+	if _high_bay != null and (not active or _high_rack_points != points):
 		Props.reset(_high_bay, false)
 		remove_child(_high_bay)
 		_high_bay.queue_free()
 		_high_bay = null
+	if active and _high_bay == null:
+		_high_bay = Node3D.new()
+		_high_bay.name = "HighBay"
+		add_child(_high_bay)
+		_high_rack_points = points
+		for i: int in points.size():
+			_add_high_bay_rack(points[i], i + 1)
+		_add_high_bay_approach()
 
 
 func _add_high_bay_rack(pickup: Vector3, number: int) -> void:
@@ -227,7 +232,7 @@ func _rack_shapes(rack: RackFrame, size: Vector3, levels: Array[float], foot_hei
 			art.build(foot, "Support")
 			rack.supports.append(foot)
 	for level: float in levels:
-		if level < levels.back():
+		if levels.size() == 1 or level < levels.back():
 			Props.box(rack, Vector3(size.x - post, 0.08, size.z - post), Vector3(0, level + 0.005, 0))
 		else:
 			for side: float in [-1.0, 1.0]:

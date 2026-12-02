@@ -4,6 +4,7 @@ const Main := preload("res://scenes/main.tscn")
 const Contracts := preload("res://scripts/contracts.gd")
 const Career := preload("res://scripts/career.gd")
 const Dispatch := preload("res://scripts/dispatch.gd")
+const Fixture := preload("res://tests/authored_shift_fixture.gd")
 const Truck := preload("res://scripts/truck.gd")
 
 var _game: Dispatch
@@ -15,11 +16,6 @@ func _initialize() -> void:
 
 
 func _run() -> void:
-	_expect(Contracts.GLASS_STOCK.id in Contracts.offers_for(12)
-		and Contracts.TRANSFER_STANDS.id in Contracts.offers_for(18)
-		and Contracts.HIGH_BAY.id in Contracts.offers_for(14)
-		and Contracts.ROUGH_TRANSFER.id in Contracts.offers_for(15),
-		"The later rota keeps the glass, stands, high-bay and wet apron jobs")
 	await _shift(Contracts.TIMBER_SORT, Truck.ROUGH_NIMBLE, Contracts.TIMBER_NIMBLE_DAY, Career.TIMBER_NIMBLE_PRICE)
 	await _shift(Contracts.TIMBER_HAUL, Truck.ROUGH_HEAVY, Contracts.TIMBER_HEAVY_DAY, Career.TIMBER_HEAVY_PRICE)
 	if _failures == 0:
@@ -32,21 +28,17 @@ func _shift(contract: Dictionary, profile: int, day: int, price: int) -> void:
 	var stamp := str(Time.get_ticks_usec())
 	_game.options_path = "user://timber-options-%s.cfg" % stamp
 	_game.career_path = "user://timber-career-%s.cfg" % stamp
-	var save := ConfigFile.new()
-	# This save uses the offer list from before the timber yard opened.
-	save.set_value("career", "state", {"day": day, "cash": 6000, "offers": ["morning_receiving", "line_changeover"],
-		"accepted": "", "receipts": [], "invoice_pending": false})
-	save.save(_game.career_path)
+	_expect(Fixture.write(_game.career_path, {"day": day, "cash": 50000, "accepted": "",
+		"receipts": [], "invoice_pending": false}, [Contracts.RECEIVING.id, contract.id]) == OK,
+		"Prepare the authored worksite route")
 	root.add_child(_game)
-	_expect(contract.id not in Contracts.offers_for(day - 1) and contract.id in _game.career.offers(),
-		"An older open save gains %s on day %d" % [contract.name, day])
 	_game.select_contract(contract.id)
 	await _steps(2)
 	_expect(_game.hud._action.disabled and not Contracts.equipment_requirement(contract, Truck.PNEUMATIC).is_empty(),
 		"The board requires the site truck for %s" % contract.name)
 	_game._buy_career_truck(profile, false)
 	await _steps(2)
-	_expect(_game.career.cash() == 6000 - price and _game.truck.profile_index == profile and _game.career.owns(Truck.STARTER),
+	_expect(_game.career.cash() == 50000 - price and _game.truck.profile_index == profile and _game.career.owns(Truck.STARTER),
 		"The dealer buys the truck and keeps the previous one")
 	_game.start_or_restart()
 	await _steps(3)

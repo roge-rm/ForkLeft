@@ -2,6 +2,7 @@ extends Control
 
 const GAME := preload("res://scenes/main.tscn")
 const Dispatch := preload("res://scripts/dispatch.gd")
+const Career := preload("res://scripts/career.gd")
 const HUD := preload("res://scripts/job_hud.gd")
 const Kit := preload("res://art/kit/service_kit.gd")
 const Operator := preload("res://art/kit/operator_art.gd")
@@ -16,7 +17,7 @@ const LINE := Color("536580")
 const IVORY := Color("EFE8D6")
 const ENAMEL := Color("E8B923")
 
-enum Page { SPLASH, HOME, OPERATOR, SETTINGS, GAME }
+enum Page { SPLASH, HOME, CAREERS, CAREER_SLOT, CAREER_NAME, CAREER_DELETE, OPERATOR, SETTINGS, GAME }
 
 var options_path := Dispatch.OPTIONS_PATH
 var career_path := Dispatch.Career.SAVE_PATH
@@ -30,6 +31,10 @@ var _game: Dispatch
 var _radio: WorkRadio
 var _preview: Operator
 var _facial_row: Control
+var _slot := 0
+var _slot_career: Career
+var _operator_draft := {}
+var _menu_notice: Label
 
 
 func _ready() -> void:
@@ -75,7 +80,7 @@ func _notification(what: int) -> void:
 		_back()
 	elif what == NOTIFICATION_APPLICATION_RESUMED and is_node_ready():
 		_update_margins()
-	elif what in [NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_WM_CLOSE_REQUEST] and _screen in [Page.SETTINGS, Page.OPERATOR]:
+	elif what in [NOTIFICATION_APPLICATION_PAUSED, NOTIFICATION_WM_CLOSE_REQUEST] and _screen == Page.SETTINGS:
 		_save_options()
 
 
@@ -83,12 +88,18 @@ func _back() -> void:
 	match _screen:
 		Page.SPLASH:
 			_finish_splash()
-		Page.SETTINGS, Page.OPERATOR:
+		Page.SETTINGS, Page.CAREERS:
+			_show_home()
+		Page.CAREER_SLOT:
+			_show_careers()
+		Page.CAREER_NAME:
+			_cancel_name()
+		Page.CAREER_DELETE, Page.OPERATOR:
 			for popup: PopupMenu in _page.find_children("*", "PopupMenu", true, false):
 				if popup.visible:
 					popup.hide()
 					return
-			_show_home()
+			_show_slot()
 		Page.HOME:
 			get_tree().quit()
 
@@ -104,7 +115,7 @@ func _finish_splash() -> void:
 
 
 func _show_home() -> void:
-	if _screen in [Page.SETTINGS, Page.OPERATOR]:
+	if _screen == Page.SETTINGS:
 		_save_options()
 	_new_page(Page.HOME)
 	var buttons := _column(_page, 9)
@@ -114,12 +125,145 @@ func _show_home() -> void:
 	var title := _label(buttons, "ForkLeft", 53)
 	title.add_theme_constant_override("outline_size", 5)
 	title.add_theme_color_override("font_outline_color", INK)
-	var contracts := _button(buttons, "Contracts", func() -> void: _start_mode(HUD.PAID_SHIFT), true)
+	var career_button := _button(buttons, "Career", _show_careers, true)
 	_button(buttons, "Practice", func() -> void: _start_mode(HUD.FIRST_LESSON))
 	_button(buttons, "Time trials", func() -> void: _start_mode(0))
-	_button(buttons, "Operator", _show_operator)
 	_button(buttons, "Settings", _show_settings)
-	contracts.grab_focus()
+	career_button.grab_focus()
+
+
+func _show_careers() -> void:
+	_slot_career = null
+	var column := _career_page(Page.CAREERS, "Career")
+	for slot: int in Career.SLOT_COUNT:
+		var path := Career.slot_path(career_path, slot)
+		var caption := "Empty slot"
+		if FileAccess.file_exists(path):
+			var summary := Career.slot_summary(path)
+			caption = "Unreadable save" if summary.is_empty() else "%s  ·  Day %d" % [summary.name, summary.day]
+		var button := _button(column, "Slot %d   %s" % [slot + 1, caption], _select_slot.bind(slot))
+		button.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	_button(column, "Back", _show_home)
+
+
+func _select_slot(slot: int) -> void:
+	_slot = slot
+	var path := Career.slot_path(career_path, _slot)
+	if FileAccess.file_exists(path):
+		_slot_career = Career.new(path)
+		_show_slot()
+	else:
+		_show_name()
+
+
+func _show_slot() -> void:
+	var valid := _slot_career.error == OK
+	var title := _slot_career.career_name() if valid else "Slot %d" % (_slot + 1)
+	var column := _career_page(Page.CAREER_SLOT, title)
+	if valid:
+		_label(column, "Slot %d  ·  Day %d" % [_slot + 1, _slot_career.day()], 17)
+		_button(column, "Continue", _continue_career, true)
+		_button(column, "Operator", _show_operator)
+		_button(column, "Rename", _show_name)
+	else:
+		_label(column, "This career could not be opened.", 17)
+	_button(column, "Delete career", _show_delete)
+	_button(column, "Back", _show_careers)
+	_add_menu_notice(column)
+
+
+func _continue_career() -> void:
+	if _slot_career.operator_profile({}).is_empty():
+		var legacy := Operator.read_profile(_options)
+		if _slot_career.save_identity(_slot_career.career_name(), legacy) != OK:
+			_show_menu_notice("Could not save the career.")
+			return
+	_start_mode(HUD.PAID_SHIFT)
+
+
+func _show_name() -> void:
+	var creating := _slot_career == null
+	var column := _career_page(Page.CAREER_NAME, "New career" if creating else "Rename career")
+	var field := LineEdit.new()
+	field.placeholder_text = "Career name"
+	field.accessibility_name = "Career name"
+	field.text = "" if creating else _slot_career.career_name()
+	field.max_length = Career.NAME_LIMIT
+	field.custom_minimum_size.y = 46
+	field.add_theme_font_size_override("font_size", 19)
+	column.add_child(field)
+	var save_name := _button(column, "Create career" if creating else "Save name", _save_name.bind(field), true)
+	save_name.disabled = field.text.strip_edges().is_empty()
+	field.text_changed.connect(func(value: String) -> void: save_name.disabled = value.strip_edges().is_empty())
+	field.text_submitted.connect(func(_value: String) -> void: _save_name(field))
+	_button(column, "Back", _cancel_name)
+	_add_menu_notice(column)
+	field.grab_focus()
+
+
+func _cancel_name() -> void:
+	if _slot_career == null:
+		_show_careers()
+	else:
+		_show_slot()
+
+
+func _save_name(field: LineEdit) -> void:
+	var name := field.text.strip_edges()
+	if name.is_empty():
+		return
+	if _slot_career == null:
+		var path := Career.slot_path(career_path, _slot)
+		if FileAccess.file_exists(path):
+			_show_menu_notice("This slot is already in use.")
+			return
+		var created := Career.new(path, name, Operator.normalise_profile({}))
+		if created.error != OK:
+			_show_menu_notice("Could not create the career.")
+			return
+		_slot_career = created
+	elif _slot_career.save_identity(name, _slot_career.operator_profile(Operator.read_profile(_options))) != OK:
+		_show_menu_notice("Could not save the name.")
+		return
+	field.release_focus()
+	_show_slot()
+
+
+func _show_delete() -> void:
+	var column := _career_page(Page.CAREER_DELETE, "Delete career?")
+	var name := _slot_career.career_name() if _slot_career.error == OK else "Slot %d" % (_slot + 1)
+	_label(column, "%s and its progress will be erased." % name, 17).autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	_button(column, "Delete permanently", _delete_career)
+	_button(column, "Cancel", _show_slot, true).grab_focus()
+	_add_menu_notice(column)
+
+
+func _delete_career() -> void:
+	var path := Career.slot_path(career_path, _slot)
+	var result := DirAccess.remove_absolute(path)
+	if result == OK or result == ERR_FILE_NOT_FOUND:
+		_show_careers()
+	else:
+		_show_menu_notice("Could not delete the career.")
+
+
+func _career_page(screen: Page, title: String) -> VBoxContainer:
+	var column := _column(_new_page(screen), 8)
+	column.custom_minimum_size.x = 390
+	var heading := _label(column, title, 30)
+	heading.text_overrun_behavior = TextServer.OVERRUN_TRIM_ELLIPSIS
+	return column
+
+
+func _add_menu_notice(parent: Control) -> void:
+	_menu_notice = _label(parent, "", 16)
+	_menu_notice.add_theme_color_override("font_color", ENAMEL)
+	_menu_notice.hide()
+
+
+func _show_menu_notice(message: String) -> void:
+	_menu_notice.text = message
+	_menu_notice.show()
 
 
 func _show_settings() -> void:
@@ -140,7 +284,8 @@ func _show_operator() -> void:
 	_build_preview(row)
 	var column := _column(row, 7)
 	_label(column, "Operator", 30)
-	var profile := Operator.read_profile(_options)
+	_operator_draft = Operator.normalise_profile(_slot_career.operator_profile(Operator.read_profile(_options)))
+	var profile := _operator_draft
 	_preview.dress(profile)
 	var scroll := ScrollContainer.new()
 	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
@@ -168,16 +313,23 @@ func _show_operator() -> void:
 			"nose": "Nose size", "eyes": "Eye size", "brow": "Brow height", "lips": "Lips"}[field]
 		_feature_slider(features, title, field, profile[field])
 	_facial_row.visible = profile.body == 0
-	_button(column, "Back", _show_home)
+	var actions := _row(column, 10)
+	_button(actions, "Save operator", _save_operator, true)
+	_button(actions, "Cancel", _show_slot)
+	_add_menu_notice(column)
+
+
+func _save_operator() -> void:
+	if _slot_career.save_identity(_slot_career.career_name(), _operator_draft) == OK:
+		_show_slot()
+	else:
+		_show_menu_notice("Could not save the operator.")
 
 
 func _dress_operator(index: int, field: String) -> void:
-	_options.set_value("operator", field, index)
-	_save_options()
-	var profile := Operator.read_profile(_options)
-	_preview.dress(profile)
-	# Facial hair is only on the man's model.
-	_facial_row.visible = profile.body == 0
+	_operator_draft[field] = index
+	_preview.dress(_operator_draft)
+	_facial_row.visible = _operator_draft.body == 0
 
 
 func _feature_slider(parent: Control, title: String, field: String, value: float) -> void:
@@ -193,9 +345,8 @@ func _feature_slider(parent: Control, title: String, field: String, value: float
 	slider.tick_count = 3
 	slider.value = value
 	slider.value_changed.connect(func(weight: float) -> void:
-		_options.set_value("operator", field, weight)
-		_preview.dress(Operator.read_profile(_options)))
-	slider.drag_ended.connect(func(_changed: bool) -> void: _save_options())
+		_operator_draft[field] = weight
+		_preview.dress(_operator_draft))
 	row.add_child(slider)
 
 
@@ -270,7 +421,9 @@ func _start_mode(job: int) -> void:
 	_background.hide()
 	_game = GAME.instantiate()
 	_game.options_path = options_path
-	_game.career_path = career_path
+	if job == HUD.PAID_SHIFT:
+		_game.career_path = Career.slot_path(career_path, _slot)
+	_slot_career = null
 	_game.entry_job = job
 	_game.from_main_menu = true
 	_game.shared_radio = _radio

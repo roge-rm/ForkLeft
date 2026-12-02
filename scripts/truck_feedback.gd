@@ -30,6 +30,7 @@ var _last_height := 0.0
 var _last_tilt := 0.0
 var _last_attachment := Vector3.ZERO
 var _loads: Array[Pallet] = []
+var _doorway := Shell.DOCK
 var _site_props: Array[RigidBody3D] = []
 var _last_load_velocity: Dictionary[Pallet, Vector3] = {}
 var _tine_contacts: Array[Pallet] = []
@@ -66,7 +67,8 @@ func set_loads(loads: Array) -> void:
 		load.cargo_crushed.connect(_on_carton_break)
 
 
-func set_site(inside: bool, scenery: Array[Node], shed := Vector3.INF, extractor := Vector3.INF, timber := false) -> void:
+func set_site(inside: bool, scenery: Array[Node], shed := Vector3.INF, extractor := Vector3.INF, timber := false,
+		doorway := Vector3.INF) -> void:
 	for prop: RigidBody3D in _site_props:
 		if not is_instance_valid(prop):
 			continue
@@ -86,7 +88,8 @@ func set_site(inside: bool, scenery: Array[Node], shed := Vector3.INF, extractor
 	_yard_ambience = shed != Vector3.INF
 	_timber_ambience = timber
 	_shop_ambience = extractor != Vector3.INF
-	_dock.position = shed + Vector3.UP * 1.7 if _yard_ambience else Shell.DOCK + Vector3(0, 1.7, 1.0)
+	_doorway = Shell.DOCK if doorway == Vector3.INF else doorway
+	_dock.position = shed + Vector3.UP * 1.7 if _yard_ambience else _doorway + Vector3(0, 1.7, 1.0)
 	if _shop_ambience:
 		_dock.position = extractor + Vector3.UP * 2.6
 	_dock_delay = _rng.randf_range(8.0, 16.0)
@@ -127,7 +130,7 @@ func _physics_process(delta: float) -> void:
 func _carried_mass(play_chain: bool) -> float:
 	var kg := 0.0
 	for load: Pallet in _loads:
-		if load.tine_truck == _truck and load.tine_contact:
+		if load.container_locked or (load.tine_truck == _truck and load.tine_contact):
 			kg += load.mass
 			if load not in _tine_contacts:
 				_tine_contacts.append(load)
@@ -152,7 +155,8 @@ func _update_truck_mix(delta: float, sound: bool, lifting: bool, lowering: bool,
 	_mix(Sound.POWER, rpm * (0.14 + effort * 0.25) * cab_gain if lpg else 0.0,
 		0.83 + 0.66 * rpm + drift, delta)
 	var diesel: bool = sound and Truck.PROFILES[_truck.profile_index].get("diesel", false)
-	var diesel_pitch := 0.87 if _truck.profile_index == Truck.ROUGH_HEAVY else 1.0
+	var diesel_pitch: float = {Truck.ROUGH_HEAVY: 0.87, Truck.INDUSTRIAL: 0.80,
+		Truck.HANDLER: 0.72}.get(_truck.profile_index, 1.0)
 	_mix(Sound.DIESEL_IDLE, (0.48 - rpm * 0.31) * cab_gain if diesel else 0.0,
 		(0.94 + 0.58 * rpm) * diesel_pitch + drift * 1.4, delta)
 	_mix(Sound.DIESEL_POWER, rpm * (0.16 + effort * 0.29) * cab_gain if diesel else 0.0,
@@ -187,8 +191,8 @@ func _update_site_mix(delta: float, sound: bool) -> void:
 				_dock.volume_db = -17.0
 				_dock.play()
 		return
-	var threshold := clampf((_truck.global_position.distance_to(Shell.DOCK) - 0.5) / 7.0, 0.0, 1.0)
-	if _truck.global_position.z >= Shell.DOCK.z:
+	var threshold := clampf((_truck.global_position.distance_to(_doorway) - 0.5) / 7.0, 0.0, 1.0)
+	if _truck.global_position.z >= _doorway.z:
 		threshold *= 0.3
 	_mix(Sound.VENT, lerpf(0.08, 0.20, threshold) if sound and _inside else 0.0,
 		0.98 + 0.012 * sin(_age * 0.39), delta)

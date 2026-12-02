@@ -6,6 +6,7 @@ const Dispatch := preload("res://scripts/dispatch.gd")
 const Truck := preload("res://scripts/truck.gd")
 const Operator := preload("res://art/kit/operator_art.gd")
 const Delivery := preload("res://scripts/delivery.gd")
+const Fixture := preload("res://tests/authored_shift_fixture.gd")
 
 var _game: Dispatch
 var _failures := 0
@@ -18,6 +19,13 @@ func _initialize() -> void:
 func _run() -> void:
 	_game = MAIN.instantiate()
 	_game.options_path = "user://reach-work-%d.cfg" % Time.get_ticks_usec()
+	_game.career_path = _game.options_path + ".career"
+	if Fixture.write(_game.career_path, {"day": Contracts.REACH_DAY, "cash": 0, "accepted": "",
+			"receipts": [], "invoice_pending": false}, [Contracts.HIGH_BAY.id, Contracts.RECEIVING.id]) != OK:
+		push_error("Could not create the authored worksite fixture.")
+		_game.free()
+		quit(1)
+		return
 	root.add_child(_game)
 	_game._pick_contract(Contracts.HIGH_BAY.id)
 	_game._reset_job(_game.job_index, true)
@@ -40,6 +48,7 @@ func _run() -> void:
 	_expect(_game.mast.reach_limit == 0.0 and _game.mast.reach_extension == 0.0
 		and not _game.warehouse.has_node("HighBay"), "Returning to the Mini clears Reach and restores receiving")
 	DirAccess.remove_absolute(_game.options_path)
+	DirAccess.remove_absolute(_game.career_path)
 	if _failures == 0:
 		print("Reach work passed: rear traction, both high-bay pickups, physical delivery and reset.")
 	quit(mini(_failures, 1))

@@ -43,7 +43,7 @@ static func cartons(b: Kit.Builder, base: Vector3, footprint: Vector2, height: f
 
 ## Back-to-back ink-blue pallet racking that fills a box of `size` centred on `centre`.
 ## The long side runs along Z. `aisle` is -1 or 1 for the side facing the main aisle.
-## `levels` lists beam heights. Lower beams carry a thin shelf deck.
+## `levels` lists beam heights. The lower beams of a tall rack and the single shelf of a low rack carry decks.
 ## Bay numbers are stencilled on the aisle beams and repeated on the aisle floor.
 static func rack_block(parent: Node3D, label: String, centre: Vector3, size: Vector3, aisle: float,
 		bays: int, levels: Array[float], letter := "", first_bay := 1, show_aisle := true, foot_height := 0.0) -> Node3D:
@@ -87,7 +87,7 @@ static func rack_block(parent: Node3D, label: String, centre: Vector3, size: Vec
 				b.box(Vector3(x, level - beam * 0.5 + 0.045, z), Vector3(0.06, beam, bay_length - post), Kit.INK,
 					Kit.LIGHT)
 	for level: float in levels:
-		if level < levels.back():
+		if levels.size() == 1 or level < levels.back():
 			b.box(Vector3(0, level + 0.005, 0), Vector3(size.x - post, 0.08, length), Kit.INK_LIGHT, Kit.LIGHT)
 	var holder := b.build(parent, label)
 	holder.position = Vector3(centre.x, floor_y, centre.z)

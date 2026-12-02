@@ -5,6 +5,7 @@ const Dispatch := preload("res://scripts/dispatch.gd")
 const Career := preload("res://scripts/career.gd")
 const Contracts := preload("res://scripts/contracts.gd")
 const Delivery := preload("res://scripts/delivery.gd")
+const Fixture := preload("res://tests/authored_shift_fixture.gd")
 const Truck := preload("res://scripts/truck.gd")
 const Sound := preload("res://scripts/work_audio_clips.gd").Sound
 
@@ -27,7 +28,7 @@ func _run() -> void:
 	for name: String in [_path, _path + ".keep", _path + ".options"]:
 		DirAccess.remove_absolute(name)
 	if _failures == 0:
-		print("Compact career passed: legacy save, both purchase paths, eligibility, electric mix and physical shop delivery.")
+		print("Compact career passed: both purchase paths, eligibility, electric mix and physical shop delivery.")
 	quit(mini(_failures, 1))
 
 
@@ -35,25 +36,18 @@ func _trade_and_work() -> void:
 	var career := Career.new(_path)
 	_expect(career.buy_compact(false) == ERR_UNAVAILABLE and career.buy_compact(true) == ERR_UNAVAILABLE
 		and career.truck() == Truck.STARTER and career.cash() == 0, "Unaffordable purchases leave cash and truck intact")
-	_complete_clean(career, Contracts.RECEIVING.id)
-	_complete_clean(career, Contracts.SHELF.id)
-	_complete_clean(career, Contracts.COLLECTION.id)
-	var cash := career.cash()
-	var old_save := ConfigFile.new()
-	old_save.load(_path)
-	var old_state: Dictionary = old_save.get_value("career", "state")
-	old_state.offers.erase(Contracts.MACHINE_SHOP.id)
-	old_save.set_value("career", "state", old_state)
-	old_save.save(_path)
+	var cash := 4500
+	_expect(Fixture.write(_path, {"day": 4, "cash": cash, "accepted": "", "receipts": [],
+		"invoice_pending": false}, [Contracts.RECEIVING.id, Contracts.MACHINE_SHOP.id]) == OK,
+		"Prepare the authored shop approaches")
 
 	await _open(_path)
 	var job := Contracts.MACHINE_SHOP
 	career = _game.career
 	_expect(career.day() == 4 and career.cash() == cash and career.truck() == Truck.STARTER
-		and career.offers().back() == job.id and "Good work last time" in career.customer_note(Contracts.RECEIVING),
-		"An existing career keeps receipts, cash and day and gains the shop offer")
+		and career.offers().back() == job.id, "The shop board keeps the available cash and truck")
 	_game.hud._job_board.pressed.emit()
-	_game.hud._contract_buttons.back().pressed.emit()
+	_game.hud._contract_buttons[1].pressed.emit()
 	await _steps(4)
 	_expect(_game.shop.visible and not _game.warehouse.visible and _game.hud._action.disabled
 		and "Requires side shift and adjustable fork spacing" in _game.hud._job_warning.text,
@@ -138,11 +132,11 @@ func _shop_delivery(index: int, offset_direction: float) -> void:
 
 func _buy_and_keep() -> void:
 	var path := _path + ".keep"
-	var career := Career.new(path)
-	for id: String in [Contracts.RECEIVING.id, Contracts.SHELF.id, Contracts.COLLECTION.id, Contracts.SHELF.id]:
-		_complete_clean(career, id)
+	_expect(Fixture.write(path, {"day": 5, "cash": 10000, "accepted": "", "receipts": [],
+		"invoice_pending": false}, [Contracts.RECEIVING.id, Contracts.MACHINE_SHOP.id]) == OK,
+		"Prepare dealer purchase terms")
 	await _open(path)
-	career = _game.career
+	var career := _game.career
 	var cash := career.cash()
 	_game.hud._dealer.pressed.emit()
 	_expect(not _game.hud._buy.disabled and not _game.hud._trade.disabled, "Dealer offers both routes with enough cash")
@@ -158,18 +152,6 @@ func _buy_and_keep() -> void:
 	career = Career.new(path)
 	_expect(career.error == OK and career.owns(Truck.COMPACT) and career.truck() == Truck.STARTER
 		and career.cash() == cash - Career.COMPACT_PRICE, "The fleet and selected truck survive reopening")
-
-
-func _complete_clean(career: Career, id: String) -> void:
-	var contract: Dictionary = Contracts.BOOK[id]
-	var count: int = contract.pickups.size()
-	var labour: int = count * contract.rate
-	var invoice := {"reason": "Order complete", "delivered": count, "total": count, "labour": labour,
-		"bonus": contract.bonus_cap, "charges": 0, "net": labour + contract.bonus_cap, "losses": []}
-	_expect(career.accept(id) == OK and career.settle(id, career.day(), invoice) == OK,
-		"Credit a clean shift for %s" % id)
-	_expect(career.buy_compact(true) != OK, "Purchases are blocked on the pending invoice")
-	career.acknowledge_invoice()
 
 
 func _drive(pedal: float, reached: Callable) -> void:

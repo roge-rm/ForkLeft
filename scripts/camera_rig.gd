@@ -22,6 +22,7 @@ const Operator := preload("res://art/kit/operator_art.gd")
 @onready var camera: Camera3D = $Camera3D
 
 var in_cab := false
+var check_in_desk := Contracts.DOCK_DESK
 var operator_off_truck := false:
 	set(value):
 		operator_off_truck = value
@@ -43,7 +44,7 @@ func _ready() -> void:
 
 func _process(delta: float) -> void:
 	if operator_off_truck:
-		var desk := Contracts.DOCK_DESK
+		var desk := check_in_desk
 		camera.look_at_from_position(desk + Vector3(1.68, 2.35, -3.42), desk + Vector3(0, 0.94, -1.12))
 		return
 	if _snap_remaining > 0.0:
@@ -64,6 +65,8 @@ func _process(delta: float) -> void:
 			eye += Truck.PROFILES[truck.profile_index].get("cab_offset", Vector3.ZERO)
 		if truck.profile_index == Truck.STAND_UP:
 			eye = StandUpArt.EYE
+		if truck.profile_index == Truck.HANDLER and not controls.looking_back:
+			cab_pitch = clampf(pitch + atan2(mast.height - 2.0, 4.6) * 0.68, -0.45, 1.06)
 		if reach_truck and not controls.looking_back:
 			cab_pitch = clampf(pitch + _reach_pitch_offset(eye), REACH_CAB_MIN_PITCH, REACH_CAB_MAX_PITCH)
 		camera.global_position = truck.to_global(eye)
@@ -79,6 +82,16 @@ func _process(delta: float) -> void:
 		chase *= Vector3(1, 0.76, 0.64)
 	if truck.profile_index == Truck.ROUGH_HEAVY:
 		chase *= Vector3(1, 1.09, 1.16)
+	if truck.profile_index == Truck.INDUSTRIAL:
+		chase = Vector3(0, 3.7, 7.1)
+		target += orbit * Vector3(0, 0.3, -0.65)
+	elif truck.profile_index == Truck.HANDLER:
+		chase = Vector3(0, 5.5, 9.6)
+		target += orbit * Vector3(0, 0.8, -1.8)
+		if not controls.looking_back:
+			var rise := maxf(0.0, mast.height - 2.0)
+			target.y += rise * 0.60
+			chase.y += rise * 0.50
 	if reach_truck and not controls.looking_back:
 		var raised := maxf(0.0, mast.height - 0.9) * 0.58 * _reach_facing_weight()
 		target.y += raised

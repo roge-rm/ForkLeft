@@ -32,6 +32,14 @@ func _run() -> void:
 	root.add_child(_game)
 	_game.hud.action_pressed.emit()
 	await _steps(28)
+	if "--island-stock" in OS.get_cmdline_user_args():
+		await _check_island_stock()
+		_game.queue_free()
+		await process_frame
+		if _failures == 0:
+			print("Cedar island stock stays supported and remains movable.")
+		quit(mini(_failures, 1))
+		return
 	var feedback = _game.feedback
 	_expect(feedback._levels[Sound.IDLE] == 0.0 and feedback._levels[Sound.ELECTRIC] == 0.0 and feedback._levels[Sound.PUMP] == 0.0
 		and feedback._levels[Sound.VENT] > 0.10, "Parked Mini Electric has ventilation and no motor idle")
@@ -194,6 +202,35 @@ func _check_radio() -> void:
 	radio._process(1.0)
 	_expect(radio._current == 1 and not radio._players[0].playing,
 		"At the end of a crossfade the outgoing deck stops")
+
+
+func _check_island_stock() -> void:
+	var pallets: Array[RigidBody3D] = []
+	var cartons: Array[RigidBody3D] = []
+	for child: Node in _game.warehouse.racks.get_children():
+		var stock := child as RigidBody3D
+		if stock == null:
+			continue
+		var spawn: Transform3D = stock.get_meta("spawn_pose")
+		if absf(spawn.origin.x - 3.2) > 0.7 or absf(spawn.origin.z - 4.8) > 1.0 or spawn.origin.y < 1.2:
+			continue
+		if str(stock.name).begins_with("StockPallet"):
+			pallets.append(stock)
+		elif str(stock.name).begins_with("StockCarton"):
+			cartons.append(stock)
+		stock.sleeping = false
+	_expect(pallets.size() == 4 and cartons.size() == 8, "The Cedar island starts with four raised pallets")
+	await _steps(120)
+	for stock: RigidBody3D in pallets + cartons:
+		var spawn: Transform3D = stock.get_meta("spawn_pose")
+		_expect(not stock.freeze and stock.position.distance_to(spawn.origin) < 0.07 and stock.basis.y.y > 0.98,
+			"The Cedar island stock stays level on the deck after waking")
+	if not pallets.is_empty():
+		var pallet := pallets[0]
+		var origin := pallet.position
+		pallet.apply_central_impulse(Vector3.LEFT * 190.0)
+		await _steps(54)
+		_expect(pallet.position.x < origin.x - 0.22, "Raised pallets still slide when struck")
 
 
 func _capture(label: String) -> void:

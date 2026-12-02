@@ -1,0 +1,126 @@
+extends RefCounted
+
+const Contracts := preload("res://scripts/contracts.gd")
+const Truck := preload("res://scripts/truck.gd")
+
+const VERSION := 1
+const LEGACY_WALLET_MULTIPLIER := 4
+const MINI_TRADE := 5500
+# Purchase price, first dealer day, rental per shift, running cost.
+const STOCK := {
+	Truck.STARTER: [0, 1, 0, 40],
+	Truck.COMPACT: [9500, 1, 150, 50],
+	Truck.COUNTERBALANCE: [14500, Contracts.EXPANSION_DAY, 210, 90],
+	Truck.REACH: [15500, Contracts.REACH_DAY, 260, 70],
+	Truck.PNEUMATIC: [24000, Contracts.PNEUMATIC_DAY, 320, 140],
+	Truck.ROUGH_NIMBLE: [34000, Contracts.TIMBER_NIMBLE_DAY, 430, 180],
+	Truck.ROUGH_HEAVY: [46000, Contracts.TIMBER_HEAVY_DAY, 560, 250],
+	Truck.STAND_UP: [12000, Contracts.STAND_UP_DAY, 190, 55],
+	Truck.INDUSTRIAL: [68000, Contracts.INDUSTRIAL_DAY, 1050, 350],
+	Truck.HANDLER: [132000, Contracts.HANDLER_DAY, 1950, 680],
+}
+
+
+static func price(profile: int) -> int:
+	return STOCK[profile][0]
+
+
+static func dealer_day(profile: int) -> int:
+	return STOCK[profile][1]
+
+
+static func price_offer(offer: Dictionary) -> void:
+	var handling := 0.0
+	var count: int = offer.pickups.size()
+	for index: int in count:
+		var pickup: Vector3 = offer.pickups[index]
+		var drop: Vector3 = offer.drops[index]
+		handling += Vector2(pickup.x, pickup.z).distance_to(Vector2(drop.x, drop.z)) * 2.0
+		handling += (maxf(0.0, pickup.y) + maxf(0.0, drop.y)) * 26.0
+
+	var callout := 160
+	var package := 420
+	var per_load := 80
+	var transport := 0
+	var cap := 890
+	if offer.get("steel", false) or offer.get("high_bay", false) or offer.get("timber", false) or offer.get("venue_shelves", false) or offer.get("cargo_kind") == "casting":
+		callout = 440
+		package = 1200
+		per_load = 420
+		transport = 180
+		cap = 3800
+	elif offer.get("standing", false):
+		callout = 240
+		package = 470
+		per_load = 120
+		cap = 1140
+	elif offer.has("fork_fit") or offer.get("dock_check_in", false) or offer.has("damage_speed") \
+			or offer.get("family") == "freight_transfer":
+		callout = 245
+		package = 545
+		per_load = 245
+		transport = 60
+		cap = 1950
+	if offer.get("dock_check_in", false):
+		per_load += 110
+	if offer.get("cargo_kind") == "bundle":
+		package += 100
+		cap += 110
+	if offer.get("rough_yard", false) or offer.get("timber_yard", false):
+		transport += 180
+	if offer.mass >= 2000.0:
+		callout = 700
+		package = 1480
+		per_load = 890
+		transport = 760
+		cap = 7500
+	if offer.get("truck_required") == Truck.INDUSTRIAL:
+		callout = 1000
+		package = 2670
+		per_load = 1400
+		transport = 1300
+		cap = 9300
+	elif offer.get("cargo_kind") == "container":
+		callout = 1800
+		package = 3680
+		per_load = 2500
+		transport = 1950
+		cap = 12400
+	if offer.get("yard", false):
+		handling += count * 12.0
+	if offer.has("closure"):
+		handling += 35.0
+	var gross := mini(cap, package + per_load * count + roundi(handling / 10.0) * 10)
+	offer.callout = callout
+	offer.rate = (gross - callout) / count
+	offer.transport = transport
+	offer.bonus_rate = maxi(5, roundi(gross / 100.0))
+	offer.bonus_cap = offer.bonus_rate * 4
+	# A write-off loses both labour and stock value. Cap total exposure per shift.
+	offer.loss = mini(roundi(offer.rate * (0.55 if offer.has("damage_speed") else 0.40)),
+		maxi(0, (callout + 400 - transport) / count))
+	if offer.get("truck_required") == Truck.INDUSTRIAL or offer.get("cargo_kind") == "container":
+		offer.loss = mini(850, roundi(offer.rate * 0.24))
+
+
+static func equipment_quote(offer: Dictionary, profile: int, rented: bool) -> Dictionary:
+	var rental: int = STOCK[profile][2] if rented else 0
+	var running: int = STOCK[profile][3]
+	# Light work pays for the class of machine it needs.
+	if offer.callout == 160:
+		running = mini(running, 90)
+	var gross: int = offer.callout + offer.rate * offer.pickups.size()
+	return {
+		"truck": profile, "rental": rental, "running": running,
+		"transport": offer.transport, "gross": gross, "net": gross - rental - running - offer.transport,
+	}
+
+
+static func settlement(offer: Dictionary, quote: Dictionary, delivered: int, bonus: int, dock_credit: int, charges: int) -> Dictionary:
+	var labour := delivered * int(offer.rate)
+	var callout: int = offer.callout if delivered > 0 or charges > 0 else 0
+	return {
+		"labour": labour, "callout": callout, "running": quote.running,
+		"transport": quote.transport, "rental": quote.rental,
+		"net": callout + labour + bonus + dock_credit - charges - quote.running - quote.transport - quote.rental,
+	}

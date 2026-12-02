@@ -80,6 +80,7 @@ var _drive_request := 0.0
 var _locked_drive := 0.0
 var _service_brake := false
 var _park_waits_for_neutral := false
+var _spreader_request := false
 
 
 func _ready() -> void:
@@ -124,6 +125,7 @@ func update_layout() -> void:
 		"drive": Rect2(drive_left, drive_top, drive_width, bottom - drive_top),
 		"lift": Rect2(drive_left, mast_top, rocker_width, rocker_height),
 		"tilt": Rect2(drive_left + rocker_width + gap, mast_top, rocker_width, rocker_height),
+		"locks": Rect2(drive_left + rocker_width + gap, mast_top, rocker_width, rocker_height),
 		"attachment": Rect2(drive_left, attachment_top, drive_width, 76.0 * unit),
 	}
 	var view_width := steer_width / VIEW_BUTTONS.size()
@@ -170,6 +172,7 @@ func _notification(what: int) -> void:
 
 
 func clear_held() -> void:
+	_spreader_request = false
 	_touches.clear()
 	_keys.clear()
 	look_snap_cancelled.emit()
@@ -187,6 +190,8 @@ func _input(event: InputEvent) -> void:
 				camera_toggle.emit()
 			elif key == KEY_P and driving_enabled:
 				_toggle_parking_brake()
+			elif key == KEY_K and driving_enabled and _has_spreader():
+				_spreader_request = true
 			elif key == KEY_SPACE:
 				_cancel_drive_lock()
 		_keys[key] = event.pressed
@@ -277,9 +282,12 @@ func _lock_drive_at_side(touch: Dictionary, point: Vector2) -> bool:
 
 
 func _end_tap(region: String, point: Vector2) -> void:
-	if region not in VIEW_BUTTONS or _region_at(point) != region:
+	if _region_at(point) != region:
 		return
 	match region:
+		"locks":
+			if driving_enabled:
+				_spreader_request = true
 		"back":
 			_rear_latched = true
 			look_straight.emit()
@@ -338,9 +346,23 @@ func _region_at(point: Vector2) -> String:
 
 
 func _region_enabled(region: String) -> bool:
+	if region == "locks":
+		return fork_controls and _has_spreader()
+	if region == "tilt" and _has_spreader():
+		return false
 	if region == "attachment":
 		return fork_controls and (_has_side_shift() or _has_fork_spacing() or _has_reach())
 	return fork_controls or region not in MAST_SWITCHES
+
+
+func consume_spreader_request() -> bool:
+	var requested := _spreader_request
+	_spreader_request = false
+	return requested
+
+
+func _has_spreader() -> bool:
+	return is_instance_valid(_mast) and _mast.spreader != null
 
 
 func _has_side_shift() -> bool:
@@ -493,7 +515,13 @@ func _draw() -> void:
 		_draw_button(warning, "Unstable load", false, font, 15, WARNING_COLOUR)
 	if fork_controls:
 		_draw_switch(_regions.lift, "Lift", lift, font)
-		_draw_switch(_regions.tilt, "Tilt", -tilt, font)
+		if _has_spreader():
+			var locks: Rect2 = _regions.locks
+			_draw_button(locks, "Locks", _mast.spreader.load_body != null, font)
+			var state := Rect2(locks.position - Vector2(104, 30) * _control_scale, Vector2(170, 25) * _control_scale)
+			_draw_button(state, _mast.spreader.status(), _mast.spreader.candidate != null, font, 14)
+		else:
+			_draw_switch(_regions.tilt, "Tilt", -tilt, font)
 		var has_attachment := _region_enabled("attachment")
 		var fork_top: float = _regions.attachment.position.y if has_attachment else _regions.lift.position.y
 		if has_attachment:

@@ -8,6 +8,7 @@ const Truck := preload("res://scripts/truck.gd")
 const Operator := preload("res://art/kit/operator_art.gd")
 const StandUpArt := preload("res://art/kit/stand_up_truck.gd")
 const Delivery := preload("res://scripts/delivery.gd")
+const Fixture := preload("res://tests/authored_shift_fixture.gd")
 const CONTRACT := Contracts.TRAILER_LOADING
 
 var _game: Dispatch
@@ -32,23 +33,17 @@ func _test_shift(profile: int) -> void:
 	var prefix := "user://trailer-%s" % Time.get_ticks_usec()
 	_game.options_path = prefix + "-options.cfg"
 	_game.career_path = prefix + "-career.cfg"
-	var save := ConfigFile.new()
-	save.set_value("career", "state", {"day": Contracts.STAND_UP_DAY, "cash": 5000,
-		"offers": [Contracts.RETURNS.id],
-		"accepted": "", "receipts": [], "invoice_pending": false})
-	save.save(_game.career_path)
+	_expect(Fixture.write(_game.career_path, {"day": Contracts.STAND_UP_DAY, "cash": 13000,
+		"accepted": "", "receipts": [], "invoice_pending": false}, [Contracts.RETURNS.id, CONTRACT.id]) == OK,
+		"Prepare the authored loading order")
 	root.add_child(_game)
-	_expect(CONTRACT.id in _game.career.offers() and CONTRACT.id in Contracts.offers_for(19),
-		"Old saves get the repeating trailer job")
-	_expect(Contracts.HIGH_BAY.id in _game.career.offers(),
-		"Other specialist jobs stay in the rota")
 	_game.select_contract(CONTRACT.id)
 	await _steps(2)
 	if profile != Truck.STARTER:
 		_game._buy_career_truck(profile, false)
 		await _steps(2)
 	if profile == Truck.STAND_UP:
-		_expect(_game.career.cash() == 5000 - Career.STAND_UP_PRICE and _game.career.owns(Truck.STARTER),
+		_expect(_game.career.cash() == 13000 - Career.STAND_UP_PRICE and _game.career.owns(Truck.STARTER),
 			"Stand-up purchase retains the Mini")
 	_game.hud._job_board.pressed.emit()
 	await process_frame

@@ -6,14 +6,17 @@ const Kit := preload("res://art/kit/service_kit.gd")
 const ReceivingShell := preload("res://art/kit/receiving_shell.gd")
 const Pallet := preload("res://scripts/pallet.gd")
 const PALLET_SCENE := preload("res://scenes/pallet.tscn")
+const Venues := preload("res://scripts/venue_catalogue.gd")
 const Contracts := preload("res://scripts/contracts.gd")
 const TransferApron := preload("res://art/kit/transfer_apron.gd")
 const Yard := preload("res://scripts/workyard.gd")
+const Economy := preload("res://scripts/career_economy.gd")
 const DEADLINE := Contracts.RECEIVING.deadline
 const DROPS := Contracts.RECEIVING.drops
 
 enum LoadStatus { WAITING, ACCEPTED, LOST }
 
+var quote: Dictionary
 var contract := Contracts.RECEIVING
 var loads: Array[Pallet] = []
 var delivered := 0
@@ -37,6 +40,8 @@ func prepare(active: bool) -> void:
 		load.contract_stock = true
 		load.steel_stillage = contract.get("steel", contract.get("shop", false))
 		load.timber_bundle = contract.get("timber", false)
+		load.cargo_kind = contract.get("cargo_kind", "")
+		load.load_centre = contract.get("load_centre", 0.80)
 		load.narrow_slots = contract.has("fork_fit")
 		load.damage_speed = contract.get("damage_speed", load.damage_speed)
 		load.freeze = true
@@ -56,6 +61,11 @@ func _label_load(load: Pallet, index: int) -> void:
 		var tag := Kit.label(str(index + 1), 0.22, Kit.IVORY, false, true, false)
 		tag.outline_modulate = Kit.INK
 		tag.position = Vector3(0.21, 0.49, side * 0.41)
+		if load.cargo_kind == "container":
+			tag.position = Vector3(1.76, 1.5, side * 1.24)
+			tag.pixel_size *= 2.0
+		elif load.cargo_kind in Pallet.INDUSTRIAL:
+			tag.position = Vector3(0.21, 0.62, side * load.load_footprint().y * 0.50)
 		tag.rotation.y = 0.0 if side > 0.0 else PI
 		load.add_child(tag)
 
@@ -76,13 +86,19 @@ func advance(mast: Node3D, delta: float, elapsed: float) -> String:
 	return "Time is up" if elapsed >= contract.deadline else ""
 
 
+func bay_half() -> Vector2:
+	return contract.get("bay_half", Contracts.TRAILER_BAY_HALF if contract.get("dock_check_in", false) else Delivery.BAY_HALF)
+
+
 func _update_deliveries(mast: Node3D, delta: float) -> void:
 	var needs_stamp: bool = contract.get("dock_check_in", false)
-	var half := Contracts.TRAILER_BAY_HALF if needs_stamp else Delivery.BAY_HALF
+	var half := bay_half()
+	var previous_complete := true
 	for index: int in load_count():
 		if _status[index] == LoadStatus.LOST:
 			continue
-		if not Delivery.is_ready(loads[index], mast, contract.drops[index], half):
+		if (contract.get("ordered", false) and not previous_complete) \
+				or not Delivery.is_ready(loads[index], mast, contract.drops[index], half):
 			_stamped[index] = false
 			_settled[index] = 0.0
 			if _status[index] == LoadStatus.ACCEPTED:
@@ -93,6 +109,7 @@ func _update_deliveries(mast: Node3D, delta: float) -> void:
 			if _settled[index] >= Delivery.SETTLE_TIME and (not needs_stamp or _stamped[index]):
 				_status[index] = LoadStatus.ACCEPTED
 				delivered += 1
+		previous_complete = _status[index] == LoadStatus.ACCEPTED
 
 
 func next_stamp() -> int:
@@ -126,7 +143,9 @@ func _record_losses(elapsed: float) -> void:
 		var load := loads[index]
 		var at := load.position
 		var outside := at.y < -0.50 or absf(at.x - centre_x) > 10.50 or absf(at.z) > 11.50
-		if not (in_yard or in_shop or in_timber):
+		if contract.has("venue"):
+			outside = not Venues.contains_freight(contract.venue, at)
+		elif not (in_yard or in_shop or in_timber):
 			outside = not ReceivingShell.contains_freight(at)
 		if not load.cargo_damaged and not outside:
 			continue
@@ -138,7 +157,7 @@ func _record_losses(elapsed: float) -> void:
 			cause = "stillage damaged" if load.steel_stillage else "stock crushed"
 			if load.timber_bundle:
 				cause = "bundle damaged"
-			elif contract.id == Contracts.GLASS_STOCK.id:
+			elif load.cargo_kind == "glass" or contract.get("family", contract.id) == Contracts.GLASS_STOCK.id:
 				cause = "glass damaged"
 		_written_off.append("Load %d · %s" % [index + 1, cause])
 		_notice = "Load %d written off" % (index + 1)
@@ -149,11 +168,11 @@ func objective(truck: RigidBody3D, elapsed: float) -> String:
 	if elapsed < _notice_until:
 		return _notice
 	if next_stamp() >= 0:
-		return "Park at D2 Check-in"
+		return "Park at " + Venues.check_in_name(contract)
 	var nearest := -1
 	var nearest_distance := INF
 	var timber: bool = contract.get("timber_yard", false)
-	var cedar: bool = not (contract.get("yard", false) or contract.get("shop", false) or timber)
+	var cedar: bool = not (contract.get("yard", false) or contract.get("shop", false) or timber or contract.has("venue"))
 	var on_apron: bool = contract.get("rough_yard", false)
 	for index: int in load_count():
 		if _status[index] != LoadStatus.WAITING:
@@ -170,16 +189,22 @@ func objective(truck: RigidBody3D, elapsed: float) -> String:
 			var hit := get_world_3d().direct_space_state.intersect_ray(probe)
 			if not hit.is_empty():
 				floor_y = hit.position.y
-		if load.tine_truck == truck and load.position.y > floor_y + 0.07:
+		if load.container_locked or (load.tine_truck == truck and load.position.y > floor_y + 0.07):
 			var objective_text := "Deliver to Bay " + str(contract.numbers[index])
 			var bay: Vector3 = contract.drops[index]
-			return objective_text + (" · %.2f m shelf" % bay.y if bay.y > 0.0 and not on_apron else "")
+			if load.cargo_kind == "container":
+				return "Set down at " + str(contract.numbers[index])
+			return objective_text + (" · %.2f m" % bay.y if bay.y > 0.0 and not on_apron else "")
 		var distance := load.position.distance_squared_to(truck.position)
 		if distance < nearest_distance:
 			nearest_distance = distance
 			nearest = index
+		if contract.get("ordered", false):
+			break
 	if nearest < 0:
 		return ""
+	if loads[nearest].cargo_kind == "container":
+		return "Lock Container %d" % (nearest + 1)
 	var pickup: Vector3 = contract.pickups[nearest]
 	if pickup.y > 0.0 and loads[nearest].position.distance_to(pickup) < 0.20:
 		if loads[nearest].steel_stillage:
@@ -198,13 +223,15 @@ func settle(reason: String, elapsed: float, mast: Node3D) -> void:
 		var minutes_saved := floori(maxf(0.0, contract.deadline - elapsed + 0.00001) / 60.0)
 		bonus = mini(minutes_saved * int(contract.bonus_rate), contract.bonus_cap)
 		if contract.get("dock_check_in", false) and mast.get_parent().profile_index == Truck.STAND_UP:
-			turn_credit = Contracts.DOCK_TURN_CREDIT
+			turn_credit = 90 if not quote.is_empty() else Contracts.DOCK_TURN_CREDIT
 	var charges := _written_off.size() * int(contract.loss)
 	invoice = {
 		"reason": reason, "delivered": delivered, "total": load_count(), "labour": labour,
 		"bonus": bonus, "charges": charges, "net": labour + bonus + turn_credit - charges,
 		"losses": _written_off.duplicate(),
 	}
+	if not quote.is_empty():
+		invoice.merge(Economy.settlement(contract, quote, delivered, bonus, turn_credit, charges), true)
 	if turn_credit > 0:
 		invoice["turn_credit"] = turn_credit
 	for load: Pallet in loads:

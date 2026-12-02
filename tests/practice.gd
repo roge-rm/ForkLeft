@@ -147,9 +147,12 @@ func _check_options() -> void:
 	_race.queue_free()
 	await process_frame
 	_open_game()
+	_race.select_job(0)
+	await _steps(3)
 	_expect(not _race.controls.sound_enabled and _race.camera_rig.in_cab and _race.truck.profile_index == 1,
-		"Reload restores sound, cab mode and truck")
-	_expect(_race.hud._sound.text == "Sound off", "Settings show the saved sound choice")
+		"Reload restores sound, cab mode and truck (effects %s, cab %s, truck %d)" % [
+			_race.controls.sound_enabled, _race.camera_rig.in_cab, _race.truck.profile_index])
+	_expect(_race.hud._sound.text == "Effects off", "Settings show the saved sound choice")
 
 
 func _fork_fit_lesson() -> void:

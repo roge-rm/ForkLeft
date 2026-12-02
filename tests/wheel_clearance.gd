@@ -25,6 +25,8 @@ func _run() -> void:
 	var profiles := [Truck.COUNTERBALANCE, Truck.COMPACT, Truck.PNEUMATIC]
 	if "--stand-up" in args:
 		profiles = [Truck.STAND_UP]
+	elif "--industrial" in args:
+		profiles = [Truck.INDUSTRIAL, Truck.HANDLER]
 	elif "--rough" in args:
 		profiles = [Truck.ROUGH_HEAVY, Truck.ROUGH_NIMBLE]
 	for profile: int in profiles:
@@ -37,9 +39,10 @@ func _run() -> void:
 			_expect(hub.get_node("CompactTire").is_visible_in_tree() and not hub.get_child(0).is_visible_in_tree(),
 				"A fresh Compact shows only its own tire art")
 		var wheel_at := rear.global_position
-		_slab(Vector3(wheel_at.x, 0.045, wheel_at.z), Vector3(0.44, 0.09, 0.44))
+		var rise := 0.13 if profile == Truck.HANDLER else 0.09
+		_slab(Vector3(wheel_at.x, rise * 0.5, wheel_at.z), Vector3(0.44, rise, 0.44))
 		await _steps(85)
-		_expect(absf(_truck.rear_axle_roll) > 0.04, "Rear axle rocks up on its raised wheel")
+		_expect(absf(_truck.rear_axle_roll) > 0.04, "Truck %d rear axle rocks up on its raised wheel" % profile)
 		await _check_locks(body, "raised rear tire")
 
 		await _setup(profile)
@@ -65,7 +68,7 @@ func _run() -> void:
 		var slope: Node3D = _fixture.get_node("Floor")
 		for wheel: Node3D in _truck.wheels.get_children():
 			_check_tread(wheel, slope.to_global(Vector3.UP * 0.15), slope.global_basis.y)
-	if "--rough" not in args and "--stand-up" not in args:
+	if "--rough" not in args and "--stand-up" not in args and "--industrial" not in args:
 		await _check_starter()
 	_fixture.queue_free()
 	await process_frame
@@ -87,6 +90,10 @@ func _truck_body() -> MeshInstance3D:
 			art = "RoughNimble/Body"
 		Truck.STAND_UP:
 			art = "StandUp/Body"
+		Truck.INDUSTRIAL:
+			art = "IndustrialHeavy/Body"
+		Truck.HANDLER:
+			art = "ContainerHandler/Body"
 	return _truck.get_node("TruckArt/%s/Body" % art)
 
 
@@ -204,6 +211,10 @@ func _check_tread(wheel: Node3D, at: Vector3, normal: Vector3) -> void:
 			art = tire.get_node("RoughNimbleTire")
 		Truck.STAND_UP:
 			art = tire.get_node("StandUpTire")
+		Truck.INDUSTRIAL:
+			art = tire.get_node("IndustrialTire")
+		Truck.HANDLER:
+			art = tire.get_node("HandlerTire")
 	var tread: MeshInstance3D = art.get_child(0)
 	var faces := tread.mesh.get_faces()
 	var depth := INF
@@ -231,6 +242,8 @@ func _setup(profile: int, slope := Vector3.ZERO) -> void:
 	_fixture.add_child(_truck)
 	root.add_child(_fixture)
 	_truck.apply_profile(profile)
+	if profile >= Truck.INDUSTRIAL:
+		_truck.position.y = Truck.PROFILES[profile].ride_height
 	await _steps(90)
 	_controls.lift = 0.0
 

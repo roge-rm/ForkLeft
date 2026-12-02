@@ -332,7 +332,7 @@ static func stock_dock(parent: Node3D) -> void:
 	Props.place(parent, jack)
 
 
-static func mark_check_in(paint: Kit.Builder, parent: Node3D, box: Rect2, desk: Vector3) -> void:
+static func mark_check_in(paint: Kit.Builder, parent: Node3D, box: Rect2, desk: Vector3, include_desk := true) -> void:
 	var front := Vector3(box.position.x, 0.017, box.position.y)
 	var width := Vector3.RIGHT * box.size.x
 	var depth := Vector3.BACK * box.size.y
@@ -344,6 +344,8 @@ static func mark_check_in(paint: Kit.Builder, parent: Node3D, box: Rect2, desk: 
 	floor_text.position = front + width * 0.5 + depth * 0.22 + Vector3.UP * 0.003
 	floor_text.rotate_y(PI)
 	parent.add_child(floor_text)
+	if not include_desk:
+		return
 	var station := Kit.Builder.new()
 	station.box(desk + Vector3(0, 1.02, 0.10), Vector3(0.68, 0.11, 0.24), Kit.STEEL, Kit.LIGHT)
 	station.box(desk + Vector3(0, 1.09, 0.08), Vector3(0.27, 0.02, 0.19), Kit.IVORY, Kit.LIGHT)

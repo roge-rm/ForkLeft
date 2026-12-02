@@ -16,6 +16,8 @@ const Truck := preload("res://scripts/truck.gd")
 const JobHUD := preload("res://scripts/job_hud.gd")
 const WorkRadio := preload("res://scripts/work_radio.gd")
 const AudioMix := preload("res://scripts/audio_mix.gd")
+const Venues := preload("res://scripts/venue_catalogue.gd")
+const WorkVenue := preload("res://scripts/work_venue.gd")
 const Contracts := preload("res://scripts/contracts.gd")
 const Career := preload("res://scripts/career.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
@@ -99,6 +101,8 @@ var timber_yard: TimberYard
 var shop: MachineShop
 var rival: Rival
 var shift: PaidShift
+var work_venue: WorkVenue
+var _crossing_wait := false
 var phase := Phase.READY
 var elapsed := 0.0
 var collected := false
@@ -147,7 +151,6 @@ func _ready() -> void:
 	_operator = Operator.new()
 	_operator.name = "Operator"
 	truck.get_node("TruckArt").add_child(_operator)
-	_operator.dress(Operator.read_profile(_options))
 	controls.look_straight.connect(func() -> void: _operator.look_back(controls.looking_back))
 	camera_rig.set_cab_view(bool(_options.get_value("play", "cab", false)))
 	camera_rig.view_changed.connect(func(_cab: bool) -> void: _save_options())
@@ -185,6 +188,10 @@ func _ready() -> void:
 			_pick_contract(receipt.get("contract", _dispatch_contract()))
 		else:
 			_save_notice = "Career save could not be opened."
+	var profile := Operator.read_profile(_options)
+	if career != null and career.error == OK:
+		profile = Operator.normalise_profile(career.operator_profile(profile))
+	_operator.dress(profile)
 	_reset_job(entry_job, false)
 	if not receipt.is_empty():
 		shift.invoice = receipt
@@ -246,18 +253,23 @@ func _return_to_dispatch() -> void:
 
 
 func _dispatch_contract() -> String:
-	return career.offers()[0] if career.accepted().is_empty() else career.accepted()
+	if not career.accepted().is_empty():
+		return career.accepted()
+	for id: String in career.offers():
+		if Contracts.equipment_requirement(career.contract_for(id), career.truck()).is_empty():
+			return id
+	return career.offers().front() if not career.offers().is_empty() else ""
 
 
 func _pick_contract(id: String) -> void:
 	_contract_id = id
-	_contract = Contracts.BOOK[id]
+	_contract = career.contract_for(id) if not id.is_empty() else Contracts.RECEIVING
 
 
 func select_contract(id: String) -> void:
 	if career == null or career.error != OK or phase != Phase.READY or _pending_start:
 		return
-	if not career.accepted().is_empty() or id not in career.offers() or id == _contract_id:
+	if id not in career.offers() or id == _contract_id:
 		return
 	_pick_contract(id)
 	_pending_job = JobHUD.PAID_SHIFT
@@ -280,6 +292,8 @@ func _buy_career_truck(profile: int, trade: bool) -> void:
 			result = career.buy_stand_up()
 		Truck.ROUGH_NIMBLE, Truck.ROUGH_HEAVY:
 			result = career.buy_rough_terrain(profile)
+		Truck.INDUSTRIAL, Truck.HANDLER:
+			result = career.buy_industrial(profile)
 	_save_notice = "" if result == OK else "Purchase unavailable. Check your cash and truck."
 	if result == OK:
 		_pending_job = JobHUD.PAID_SHIFT
@@ -384,9 +398,20 @@ func start_or_restart() -> void:
 		return
 	if _pending_job < 0:
 		if career != null:
-			if career.error != OK or not Contracts.equipment_requirement(_contract, career.truck()).is_empty():
+			if career.error != OK:
 				return
-			if career.accept(_contract_id) != OK:
+			if career.can_pass_day():
+				if career.pass_day() == OK:
+					_pick_contract(_dispatch_contract())
+					_pending_job = job_index
+					_save_notice = ""
+				else:
+					_save_notice = "Could not open the next day. Try again."
+					_update_hud()
+				return
+			if not career.can_book(_contract_id):
+				return
+			if career.accept(_contract_id, true, true) != OK:
 				_save_notice = "Could not save the contract. Try again."
 				_update_hud()
 				return
@@ -441,6 +466,7 @@ func _physics_process(delta: float) -> void:
 			shift.wake_near(truck.global_position)
 	if _is_yard() and shift == null and (rival.lift != 0.0 or rival.tilt != 0.0):
 		yard.wake_props_near(rival.truck.global_position)
+	_crossing_wait = work_venue != null and work_venue.update_crossing(delta, truck.position)
 	var shift_delta := minf(delta, maxf(0.0, shift.contract.deadline - elapsed)) if shift != null else delta
 	elapsed += shift_delta
 	var job := jobs[job_index]
@@ -487,7 +513,7 @@ func _can_stamp() -> bool:
 
 
 func _dock_parked() -> bool:
-	return Contracts.DOCK_CHECK_IN.has_point(Vector2(truck.position.x, truck.position.z)) \
+	return Venues.check_in(_contract).has_point(Vector2(truck.position.x, truck.position.z)) \
 		and controls.parking_brake and mast.height <= 0.14 and truck.grounded \
 		and truck.global_basis.z.z > 0.94 and truck.global_basis.y.y > 0.97 \
 		and truck.linear_velocity.length() < 0.10 \
@@ -503,9 +529,10 @@ func _start_dock_stamp() -> void:
 	controls.clear_held()
 	_operator_onboard = _operator.transform
 	_operator.reparent(self, false)
-	_operator.global_transform = Transform3D(Basis(Vector3.UP, PI), Contracts.DOCK_DESK + Vector3.FORWARD * 0.39)
+	_operator.global_transform = Transform3D(Basis(Vector3.UP, PI), Venues.check_in_desk(_contract) + Vector3.FORWARD * 0.39)
 	_operator.look_back(false)
 	_operator.stand()
+	camera_rig.check_in_desk = Venues.check_in_desk(_contract)
 	camera_rig.operator_off_truck = true
 	_update_hud()
 
@@ -582,6 +609,8 @@ func _reset_job(index: int, start_now: bool) -> void:
 	var profile: int = job.get("truck", _selected_profile)
 	if index == JobHUD.PAID_SHIFT and career != null and career.error == OK:
 		profile = career.truck()
+		if career.accepted() == _contract_id and not _contract_id.is_empty():
+			profile = career.quote(_contract_id).get("truck", profile)
 	truck.apply_profile(profile)
 	_reset_layout(start_now)
 	if shift != null:
@@ -592,6 +621,8 @@ func _reset_job(index: int, start_now: bool) -> void:
 		shift = PaidShift.new()
 		shift.name = "PaidShift"
 		shift.contract = _contract
+		if career != null and career.error == OK and career.accepted() == _contract_id:
+			shift.quote = career.quote(_contract_id)
 		add_child(shift)
 		shift.prepare(start_now)
 	if changed:
@@ -620,7 +651,9 @@ func _reset_job(index: int, start_now: bool) -> void:
 	pallet.tine_truck = null
 	feedback.set_loads(shift.loads if shift != null else [pallet])
 	var scenery: Array[Node] = []
-	if _is_timber_yard():
+	if work_venue != null:
+		scenery = work_venue.equipment.get_children()
+	elif _is_timber_yard():
 		scenery = timber_yard.equipment.get_children()
 	elif not _is_yard():
 		scenery = shop.equipment.get_children() if _is_shop() else warehouse.sound_props()
@@ -631,8 +664,24 @@ func _reset_job(index: int, start_now: bool) -> void:
 		outdoor_sound = timber_yard.to_global(TimberYard.SHED)
 	elif _is_paid_yard():
 		outdoor_sound = Yard.SHED
-	feedback.set_site(not (_is_yard() or _is_timber_yard()), scenery, outdoor_sound,
-		MachineShop.EXTRACTOR if _is_shop() else Vector3.INF, _is_timber_yard())
+	var extractor := MachineShop.EXTRACTOR if _is_shop() else Vector3.INF
+	var doorway := Vector3.INF
+	var indoors := not (_is_yard() or _is_timber_yard())
+	if work_venue != null:
+		match work_venue.venue:
+			Venues.PINE: doorway = work_venue.to_global(Vector3(0, 0, 13.5))
+			Venues.RIVERBEND:
+				outdoor_sound = work_venue.to_global(Vector3(8.3, 0, -1.2))
+				indoors = false
+			Venues.NORTHLINE: extractor = work_venue.to_global(Vector3(8.6, 2.7, -13.5))
+			Venues.FOUNDRY: doorway = work_venue.to_global(Vector3(4.35, 0, -7.0))
+			Venues.MERIDIAN: extractor = work_venue.to_global(Vector3(-3.0, 2.2, 0))
+			Venues.GRANITE, Venues.REDSTONE, Venues.PORT_MASON:
+				indoors = false
+				var source := Venues.obstacles(work_venue.venue)[0].get_center()
+				outdoor_sound = work_venue.to_global(Vector3(source.x, 1.0, source.y))
+	feedback.set_site(indoors, scenery, outdoor_sound, extractor, _is_timber_yard(), doorway)
+	_crossing_wait = false
 	_settlement_saved = false
 	phase = Phase.RUNNING if start_now else Phase.READY
 	elapsed = 0.0
@@ -653,7 +702,25 @@ func _reset_layout(start_now: bool) -> void:
 	var in_yard := _is_yard()
 	var in_shop := _is_shop()
 	var in_timber := _is_timber_yard()
-	warehouse.visible = not (in_yard or in_shop or in_timber)
+	var venue: String = _contract.get("venue", "") if job_index == JobHUD.PAID_SHIFT else ""
+	if work_venue != null and (venue != work_venue.venue or work_venue.contract.id != _contract_id):
+		if is_instance_valid(_markers) and _markers.get_parent() == work_venue:
+			work_venue.remove_child(_markers)
+			_markers.queue_free()
+			_markers = null
+		remove_child(work_venue)
+		work_venue.queue_free()
+		work_venue = null
+	if not venue.is_empty():
+		if work_venue == null:
+			work_venue = WorkVenue.new()
+			work_venue.name = "WorkVenue"
+			work_venue.venue = venue
+			work_venue.contract = _contract
+			work_venue.position.x = Venues.SITES[venue].x
+			add_child(work_venue)
+		work_venue.reset(start_now)
+	warehouse.visible = not (in_yard or in_shop or in_timber or work_venue != null)
 	if in_timber and timber_yard == null:
 		timber_yard = TimberYard.new()
 		timber_yard.name = "TimberYard"
@@ -663,7 +730,8 @@ func _reset_layout(start_now: bool) -> void:
 		timber_yard.visible = in_timber
 		Props.reset(timber_yard.equipment, in_timber and start_now)
 	$WorldEnvironment.environment.background_mode = Environment.BG_COLOR if in_yard and not _is_paid_yard() else Environment.BG_SKY
-	warehouse.set_high_bay(job_index == JobHUD.PAID_SHIFT and _contract.get("high_bay", false))
+	var high_bay: bool = job_index == JobHUD.PAID_SHIFT and _contract.get("high_bay", false)
+	warehouse.set_high_bay(high_bay, _contract.pickups if high_bay else [])
 	warehouse.reset_props(warehouse.visible and start_now, jobs[job_index].get("switchback", false))
 	if in_shop and shop == null:
 		shop = MachineShop.new()
@@ -709,6 +777,8 @@ func _is_timber_yard() -> bool:
 
 
 func _active_layout() -> Node3D:
+	if work_venue != null:
+		return work_venue
 	if _is_timber_yard():
 		return timber_yard
 	if _is_shop():
@@ -784,7 +854,7 @@ func _update_hud() -> void:
 		if phase == Phase.RUNNING and shift.next_stamp() >= 0:
 			if _dock_stamp >= 0:
 				shift_objective = "Stamping manifest · %d s" % ceili(_dock_stamp_left)
-			elif Contracts.DOCK_CHECK_IN.has_point(Vector2(truck.position.x, truck.position.z)):
+			elif Venues.check_in(_contract).has_point(Vector2(truck.position.x, truck.position.z)):
 				if truck.global_basis.z.z <= 0.94:
 					shift_objective = "Back into Check-in"
 				elif mast.height > 0.14:
@@ -793,6 +863,8 @@ func _update_hud() -> void:
 					shift_objective = "Set parking brake"
 				elif _dock_parked():
 					shift_objective = "Manifest ready"
+		if _crossing_wait and phase == Phase.RUNNING:
+			shift_objective = "Pedestrian crossing · Wait"
 		if _is_paid_yard() and phase == Phase.RUNNING \
 				and yard.crossing.contract_warning_at(truck.position, truck.linear_velocity):
 			shift_objective = "Cross traffic · Wait"
@@ -851,7 +923,7 @@ func _build_markers(job: Dictionary) -> void:
 	_markers = Node3D.new()
 	_markers.name = "JobMarkers"
 	_active_layout().add_child(_markers)
-	if _is_shop() or _is_timber_yard():
+	if _is_shop() or _is_timber_yard() or work_venue != null:
 		_markers.position.x = -_active_layout().position.x
 	if shift != null:
 		_build_contract_markers()
@@ -904,37 +976,46 @@ func _build_contract_markers() -> void:
 		var bay: Vector3 = _contract.drops[index]
 		var number: String = _contract.numbers[index]
 		var pickup_floor := pickup * Vector3(1, 0, 1)
+		var wide_stock: bool = shift.loads[index].cargo_kind == "container" or shift.loads[index].cargo_kind in Pallet.INDUSTRIAL
 		if not warehouse_contract:
 			_pickup_circle(paint, pickup_floor, Vector3.BACK, str(index + 1))
 		elif not grouped or index >= 3:
-			_warehouse_slot(paint, pickup_floor, Vector2(0.71, 0.59), Vector3.FORWARD, "")
-		if pickup.y > 0.0 and not _contract.get("high_bay", false):
+			var footprint := shift.loads[index].load_footprint() * 0.5 + Vector2(0.16, 0.14) if wide_stock else Vector2(0.71, 0.59)
+			_warehouse_slot(paint, pickup_floor, footprint, Vector3.FORWARD, "")
+		if pickup.y > 0.0 and not (_contract.get("high_bay", false) or _contract.get("venue_shelves", false)):
 			_contract_stand(pickup)
 			var tag := Kit.label(str(index + 1), 0.27, Kit.IVORY, false, false, false)
 			tag.position = pickup + Vector3(0, -0.12, 0.49)
 			_markers.add_child(tag)
 		var approach := Vector3.LEFT if bay.x < -4.0 else Vector3.BACK
-		if trailer:
+		if work_venue != null:
+			approach = Vector3.FORWARD if bay.z < 0.0 else Vector3.BACK
+		elif trailer:
 			approach = Vector3.BACK
 		elif timber_contract or (not warehouse_contract and bay.z < 0.0):
 			approach = Vector3.FORWARD
 		var floor_bay := bay if on_apron else bay * Vector3(1, 0, 1)
 		if warehouse_contract:
-			_warehouse_slot(paint, floor_bay, Contracts.TRAILER_BAY_HALF if trailer else BAY_HALF, approach, number)
+			_warehouse_slot(paint, floor_bay, shift.bay_half(), approach, number)
 		else:
 			_bay_outline(paint, floor_bay, BAY_HALF, approach, number)
 			_sign("BAY " + number, bay + approach * 1.45 + Vector3.UP * 1.30, Kit.INK)
-		if bay.y > 0.0 and not on_apron:
+		if _contract.get("stack", false):
+			var tag := Kit.label(number, 0.31, Kit.IVORY, false, true, false)
+			tag.position = bay + Vector3(0, -0.40, 1.27)
+			_markers.add_child(tag)
+		if bay.y > 0.0 and not on_apron and not wide_stock:
 			_contract_stand(bay)
-	if warehouse_contract and not _is_shop():
+	if warehouse_contract and not _is_shop() and work_venue == null:
 		_contract_props = Node3D.new()
 		_contract_props.name = "ShiftEquipment"
 		_markers.add_child(_contract_props)
-		ReceivingShell.stock_contract(_contract_props, _contract_id)
+		ReceivingShell.stock_contract(_contract_props, _contract.get("family", _contract_id))
 		if _contract.has("closure"):
 			Props.barrier(_contract_props, _contract.closure)
 	if trailer:
-		ReceivingShell.mark_check_in(paint, _markers, Contracts.DOCK_CHECK_IN, Contracts.DOCK_DESK)
+		ReceivingShell.mark_check_in(paint, _markers, Venues.check_in(_contract), Venues.check_in_desk(_contract),
+			work_venue == null)
 	paint.build(_markers, "Paint", false, true)
 
 

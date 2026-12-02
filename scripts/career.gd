@@ -1,16 +1,22 @@
 extends RefCounted
 
 const Contracts := preload("res://scripts/contracts.gd")
+const JobBoard := preload("res://scripts/job_board.gd")
+const Venues := preload("res://scripts/venue_catalogue.gd")
+const BOARD_VERSION := JobBoard.VERSION
 const Truck := preload("res://scripts/truck.gd")
+const Economy := preload("res://scripts/career_economy.gd")
 const SAVE_PATH := "user://career.cfg"
-const COMPACT_PRICE := 1550
-const COUNTERBALANCE_PRICE := 2150
-const REACH_PRICE := 2700
-const PNEUMATIC_PRICE := 3350
-const TIMBER_NIMBLE_PRICE := 3825
-const TIMBER_HEAVY_PRICE := 4600
-const STAND_UP_PRICE := 2950
-const MINI_TRADE := 450
+const SLOT_COUNT := 3
+const NAME_LIMIT := 24
+const COMPACT_PRICE: int = Economy.STOCK[Truck.COMPACT][0]
+const COUNTERBALANCE_PRICE: int = Economy.STOCK[Truck.COUNTERBALANCE][0]
+const REACH_PRICE: int = Economy.STOCK[Truck.REACH][0]
+const PNEUMATIC_PRICE: int = Economy.STOCK[Truck.PNEUMATIC][0]
+const TIMBER_NIMBLE_PRICE: int = Economy.STOCK[Truck.ROUGH_NIMBLE][0]
+const TIMBER_HEAVY_PRICE: int = Economy.STOCK[Truck.ROUGH_HEAVY][0]
+const STAND_UP_PRICE: int = Economy.STOCK[Truck.STAND_UP][0]
+const MINI_TRADE := Economy.MINI_TRADE
 const CEDAR_CLEAN_SHIFTS := 3
 
 var error: Error = OK
@@ -18,7 +24,7 @@ var _path: String
 var _state: Dictionary
 
 
-func _init(path: String) -> void:
+func _init(path: String, name := "", operator := {}) -> void:
 	_path = path
 	var save := ConfigFile.new()
 	error = save.load(_path)
@@ -28,25 +34,212 @@ func _init(path: String) -> void:
 			error = ERR_INVALID_DATA
 		else:
 			_state = state
-			if state.day >= Contracts.EXPANSION_DAY and state.accepted.is_empty():
-				state.offers = Contracts.offers_for(state.day)
-			elif state.day >= 3 and Contracts.MACHINE_SHOP.id not in state.offers:
-				_state.offers.append(Contracts.MACHINE_SHOP.id)
-			_add_standing_offer(_state)
+			if not state.has("board_version"):
+				error = _migrate_board(state)
+			if error == OK and not _state.has("economy_version") and can_change_truck():
+				var next := _state.duplicate(true)
+				_migrate_wallet(next)
+				error = _commit(next)
 	elif error == ERR_FILE_NOT_FOUND:
-		error = _commit({"day": 1, "cash": 0, "offers": Contracts.offers_for(1), "accepted": "",
-			"receipts": [], "invoice_pending": false})
+		var state := {"day": 1, "cash": 0, "accepted": "", "receipts": [], "invoice_pending": false,
+			"economy_version": Economy.VERSION}
+		if not name.is_empty():
+			state.name = name
+			state.operator = operator.duplicate(true)
+		_setup_board(state)
+		_new_board(state)
+		error = _commit(state)
+
+
+static func slot_path(base: String, slot: int) -> String:
+	return base if slot == 0 else "%s.slot%d" % [base, slot + 1]
+
+
+static func slot_summary(path: String) -> Dictionary:
+	var save := ConfigFile.new()
+	if save.load(path) != OK:
+		return {}
+	var state: Variant = save.get_value("career", "state", {})
+	if state is Dictionary and state.get("day") is int:
+		return {"name": display_name(state.get("name")), "day": state.day}
+	return {}
+
+
+static func display_name(value: Variant) -> String:
+	if value is String and not value.strip_edges().is_empty():
+		return value.strip_edges().left(NAME_LIMIT)
+	return "Career"
+
+
+func career_name() -> String:
+	return display_name(_state.get("name"))
+
+
+func operator_profile(fallback: Dictionary) -> Dictionary:
+	var profile: Variant = _state.get("operator")
+	return profile.duplicate() if profile is Dictionary else fallback.duplicate()
+
+
+func save_identity(new_name: String, profile: Dictionary) -> Error:
+	var clean_name := new_name.strip_edges()
+	if error != OK or clean_name.is_empty() or clean_name.length() > NAME_LIMIT:
+		return ERR_INVALID_PARAMETER
+	var next := _state.duplicate(true)
+	next.name = clean_name
+	next.operator = profile.duplicate()
+	return _commit(next)
+
+
+func _setup_board(state: Dictionary) -> void:
+	state.board_version = BOARD_VERSION
+	state.board_seed = randi()
+	state.seen_jobs = {}
+	state.recent_jobs = []
+	state.board = {}
+	state.invoice_shift = {}
+
+
+func _migrate_board(state: Dictionary) -> Error:
+	var next := state.duplicate(true)
+	_setup_board(next)
+	for id: String in state.offers:
+		next.seen_jobs[JobBoard.signature(Contracts.BOOK[id])] = true
+	for receipt: Dictionary in state.receipts:
+		next.seen_jobs[JobBoard.signature(Contracts.BOOK[receipt.contract])] = true
+	if next.accepted.is_empty() and not next.invoice_pending:
+		_new_board(next)
+	return _commit(next)
+
+
+func _new_board(state: Dictionary) -> void:
+	state.board = JobBoard.generate(state.day, state.board_seed, state.get("fleet", [Truck.STARTER]),
+		_cedar_progress(state.receipts) == CEDAR_CLEAN_SHIFTS, state.seen_jobs, state.recent_jobs,
+		state.get("truck", Truck.STARTER))
+	state.offers = state.board.keys()
+	if state.has("economy_version"):
+		_price_board(state)
+	if state.offers.size() < 4:
+		push_warning("Only %d fresh job offers on career day %d." % [state.offers.size(), state.day])
+
+
+func _price_board(state: Dictionary) -> void:
+	for offer: Dictionary in state.board.values():
+		Economy.price_offer(offer)
+
+
+func _migrate_wallet(state: Dictionary) -> void:
+	var adjustment: int = state.cash * (Economy.LEGACY_WALLET_MULTIPLIER - 1)
+	state.cash += adjustment
+	state.wallet_adjustment = adjustment
+	state.economy_version = Economy.VERSION
+	_price_board(state)
+
+
+func wallet_adjustment() -> int:
+	return _state.get("wallet_adjustment", 0)
+
+
+func _contract_for(state: Dictionary, id: String) -> Dictionary:
+	var booked: Dictionary = state.get("board", {}).get(id, {})
+	if booked.is_empty():
+		var invoice_shift: Dictionary = state.get("invoice_shift", {})
+		if invoice_shift.get("id", "") == id:
+			return invoice_shift
+		return Contracts.BOOK.get(id, {})
+	return booked
+
+
+func contract_for(id: String) -> Dictionary:
+	return _contract_for(_state, id)
+
+
+func _valid_board(state: Dictionary) -> bool:
+	if not state.has("board_version"):
+		return state.get("board", {}).is_empty() and state.offers.all(func(id: String) -> bool: return Contracts.BOOK.has(id)) \
+			and state.receipts.all(func(receipt: Dictionary) -> bool: return Contracts.BOOK.has(receipt.contract))
+	if state.board_version != BOARD_VERSION or not state.get("board_seed") is int \
+			or not state.get("board") is Dictionary or not state.get("seen_jobs") is Dictionary \
+			or not state.get("recent_jobs") is Array or not state.get("invoice_shift") is Dictionary:
+		return false
+	if state.recent_jobs.size() > JobBoard.RECENT or not state.recent_jobs.all(
+			func(traits: Variant) -> bool: return traits is Array and traits.size() == 5):
+		return false
+	for id: Variant in state.board:
+		if not id is String or id not in state.offers or not _valid_generated(state.board[id], id) \
+				or not state.seen_jobs.has(state.board[id].signature):
+			return false
+	if not state.invoice_shift.is_empty():
+		if not state.invoice_pending:
+			return false
+		if not _valid_generated(state.invoice_shift, state.invoice_shift.get("id", "")):
+			return false
+		if state.receipts.is_empty() or state.receipts.back().contract != state.invoice_shift.id:
+			return false
+	return true
+
+
+func _valid_generated(value: Variant, id: String) -> bool:
+	if not value is Dictionary or not value.get("signature") is String or id != "shift_" + value.signature \
+			or value.get("id") != id:
+		return false
+	for field: String in ["name", "customer", "brief", "site", "freight", "family"]:
+		if not value.get(field) is String:
+			return false
+	if value.has("venue") and (not value.venue is String or not Venues.SITES.has(value.venue)):
+		return false
+	if value.has("callout") and (not value.callout is int or value.callout < 0
+			or not value.get("transport") is int or value.transport < 0):
+		return false
+	for field: String in ["rate", "loss", "bonus_rate", "bonus_cap"]:
+		if not value.get(field) is int or value[field] < 0:
+			return false
+	for field: String in ["mass", "deadline"]:
+		if not value.get(field) is float or not is_finite(value[field]) or value[field] <= 0.0:
+			return false
+	if not value.get("pickups") is Array or not value.get("drops") is Array or not value.get("numbers") is Array:
+		return false
+	var count: int = value.pickups.size()
+	return count > 0 and count <= 5 and value.drops.size() == count and value.numbers.size() == count \
+		and (value.pickups + value.drops).all(func(at: Variant) -> bool: return at is Vector3 and at.is_finite()) \
+		and value.numbers.all(func(number: Variant) -> bool: return number is String)
 
 
 func _valid(state: Dictionary) -> bool:
 	return state.get("day") is int and state.day >= 1 and state.get("cash") is int \
-		and state.get("offers") is Array and state.offers.size() in range(1, 6) \
-		and state.offers.all(func(id: Variant) -> bool: return Contracts.BOOK.has(id)) \
+		and state.get("board", {}) is Dictionary and state.get("offers") is Array and state.offers.size() in range(JobBoard.SIZE + 1) \
+		and state.offers.all(func(id: Variant) -> bool:
+			return id is String and (Contracts.BOOK.has(id) or state.get("board", {}).has(id))) \
 		and (state.get("accepted") == "" or state.get("accepted") in state.offers) \
 		and state.get("receipts") is Array and state.receipts.all(_valid_receipt) \
 		and state.get("invoice_pending") is bool \
 		and (not state.invoice_pending or not state.receipts.is_empty()) \
-		and _valid_fleet(state)
+		and _valid_board(state) and _valid_fleet(state) and _valid_economy(state) \
+		and (not state.invoice_pending or not _contract_for(state, state.receipts.back().contract).is_empty())
+
+
+func _valid_economy(state: Dictionary) -> bool:
+	var booking: Variant = state.get("booking", {})
+	if not booking is Dictionary:
+		return false
+	var version: Variant = state.get("economy_version", 0)
+	if not version is int or version not in [0, Economy.VERSION] or not state.get("wallet_adjustment", 0) is int:
+		return false
+	if state.accepted.is_empty():
+		return booking.is_empty()
+	var contract := _contract_for(state, state.accepted)
+	if not contract.has("callout"):
+		return booking.is_empty() and Contracts.equipment_requirement(contract, state.get("truck", Truck.STARTER)).is_empty()
+	var profile: Variant = booking.get("truck")
+	if version != Economy.VERSION or not profile is int or not Economy.STOCK.has(profile) \
+			or not Contracts.equipment_requirement(contract, profile).is_empty():
+		return false
+	for field: String in ["gross", "running", "transport", "rental", "net"]:
+		if not booking.get(field) is int or (field != "net" and booking[field] < 0):
+			return false
+	var owned: bool = profile in state.get("fleet", [Truck.STARTER])
+	return (booking.rental == 0) == owned and booking.transport == contract.transport \
+		and booking.gross == contract.callout + contract.rate * contract.pickups.size() \
+		and booking.net == booking.gross - booking.rental - booking.running - booking.transport
 
 
 func _valid_fleet(state: Dictionary) -> bool:
@@ -57,8 +250,7 @@ func _valid_fleet(state: Dictionary) -> bool:
 			return profile is int and profile >= 0 and profile < Truck.PROFILES.size() \
 				and fleet.count(profile) == 1) \
 		and (Truck.STARTER in fleet or Truck.COMPACT in fleet) \
-		and active is int and active in fleet \
-		and (state.accepted.is_empty() or Contracts.equipment_requirement(Contracts.BOOK[state.accepted], active).is_empty())
+		and active is int and active in fleet
 
 
 func _valid_receipt(value: Variant) -> bool:
@@ -67,7 +259,9 @@ func _valid_receipt(value: Variant) -> bool:
 	for field: String in ["day", "delivered", "total", "labour", "bonus", "charges", "net"]:
 		if not value.get(field) is int:
 			return false
-	return Contracts.BOOK.has(value.get("contract")) and value.get("customer") is String \
+	var id: Variant = value.get("contract")
+	return id is String and (Contracts.BOOK.has(id) or (id.begins_with("shift_") and id.length() == 38)) \
+		and value.get("customer") is String \
 		and value.get("reason") is String and value.get("losses") is Array and value.get("turn_credit", 0) is int
 
 
@@ -108,32 +302,39 @@ func buy_compact(trade: bool) -> Error:
 
 
 func buy_counterbalance() -> Error:
-	return _buy_expansion_truck(Truck.COUNTERBALANCE, COUNTERBALANCE_PRICE, Contracts.EXPANSION_DAY)
+	return _buy_expansion_truck(Truck.COUNTERBALANCE)
 
 
 func buy_reach() -> Error:
-	return _buy_expansion_truck(Truck.REACH, REACH_PRICE, Contracts.REACH_DAY)
+	return _buy_expansion_truck(Truck.REACH)
 
 
 func buy_pneumatic() -> Error:
-	return _buy_expansion_truck(Truck.PNEUMATIC, PNEUMATIC_PRICE, Contracts.PNEUMATIC_DAY)
+	return _buy_expansion_truck(Truck.PNEUMATIC)
 
 
 func buy_stand_up() -> Error:
-	return _buy_expansion_truck(Truck.STAND_UP, STAND_UP_PRICE, Contracts.STAND_UP_DAY)
+	return _buy_expansion_truck(Truck.STAND_UP)
 
 
 func buy_rough_terrain(profile: int) -> Error:
 	match profile:
 		Truck.ROUGH_NIMBLE:
-			return _buy_expansion_truck(profile, TIMBER_NIMBLE_PRICE, Contracts.TIMBER_NIMBLE_DAY)
+			return _buy_expansion_truck(profile)
 		Truck.ROUGH_HEAVY:
-			return _buy_expansion_truck(profile, TIMBER_HEAVY_PRICE, Contracts.TIMBER_HEAVY_DAY)
+			return _buy_expansion_truck(profile)
 	return ERR_INVALID_PARAMETER
 
 
-func _buy_expansion_truck(profile: int, price: int, available_day: int) -> Error:
-	if not can_change_truck() or day() < available_day or owns(profile):
+func buy_industrial(profile: int) -> Error:
+	if profile in [Truck.INDUSTRIAL, Truck.HANDLER]:
+		return _buy_expansion_truck(profile)
+	return ERR_INVALID_PARAMETER
+
+
+func _buy_expansion_truck(profile: int) -> Error:
+	var price := Economy.price(profile)
+	if not can_change_truck() or day() < Economy.dealer_day(profile) or owns(profile):
 		return ERR_INVALID_PARAMETER
 	if cash() < price:
 		return ERR_UNAVAILABLE
@@ -155,6 +356,55 @@ func select_truck(profile: int) -> Error:
 
 func offers() -> Array:
 	return _state.offers
+
+
+func quote(id: String, ignore_cash := false) -> Dictionary:
+	if not accepted().is_empty() and accepted() == id and _state.has("booking"):
+		return _state.booking
+	var offer := contract_for(id)
+	if offer.is_empty() or not offer.has("callout"):
+		return {}
+	if Contracts.equipment_requirement(offer, truck()).is_empty():
+		return Economy.equipment_quote(offer, truck(), false)
+	var best := {}
+	for profile: int in Economy.STOCK:
+		if day() < Economy.dealer_day(profile) or not Contracts.equipment_requirement(offer, profile).is_empty():
+			continue
+		var candidate := Economy.equipment_quote(offer, profile, not owns(profile))
+		if ignore_cash or candidate.rental <= cash() or candidate.rental == 0:
+			if best.is_empty() or candidate.net > best.net:
+				best = candidate
+	return best
+
+
+func can_book(id: String) -> bool:
+	var offer := contract_for(id)
+	return not offer.is_empty() and (not quote(id).is_empty() if offer.has("callout") else
+		Contracts.equipment_requirement(offer, truck()).is_empty())
+
+
+func can_pass_day() -> bool:
+	if not can_change_truck():
+		return false
+	for id: String in offers():
+		if can_book(id):
+			return false
+		var offer := contract_for(id)
+		if offer.has("callout"):
+			continue
+		for profile: int in _state.get("fleet", [Truck.STARTER]):
+			if Contracts.equipment_requirement(offer, profile).is_empty():
+				return false
+	return true
+
+
+func pass_day() -> Error:
+	if not can_pass_day():
+		return ERR_UNAVAILABLE
+	var next := _state.duplicate(true)
+	next.day += 1
+	_new_board(next)
+	return _commit(next)
 
 
 func accepted() -> String:
@@ -180,11 +430,6 @@ func _cedar_progress(receipts: Array) -> int:
 	return clean
 
 
-func _add_standing_offer(state: Dictionary) -> void:
-	if Contracts.CEDAR_ROUTE.id not in state.offers and _cedar_progress(state.receipts) == CEDAR_CLEAN_SHIFTS:
-		state.offers.append(Contracts.CEDAR_ROUTE.id)
-
-
 func customer_note(contract: Dictionary) -> String:
 	for index: int in range(_state.receipts.size() - 1, -1, -1):
 		var receipt: Dictionary = _state.receipts[index]
@@ -197,15 +442,24 @@ func customer_note(contract: Dictionary) -> String:
 	return contract.brief
 
 
-func accept(id: String) -> Error:
-	if _state.invoice_pending or id not in offers() or accepted() not in ["", id]:
+func accept(id: String, use_quoted_truck := false, replace_booking := false) -> Error:
+	if _state.invoice_pending or id not in offers() or (not replace_booking and accepted() not in ["", id]):
 		return ERR_INVALID_PARAMETER
 	if accepted() == id:
 		return OK
-	if not Contracts.equipment_requirement(Contracts.BOOK[id], truck()).is_empty():
+	var contract := contract_for(id)
+	var booking := quote(id)
+	if not use_quoted_truck and not Contracts.equipment_requirement(contract, truck()).is_empty():
+		return ERR_UNAVAILABLE
+	if not can_book(id):
 		return ERR_UNAVAILABLE
 	var next := _state.duplicate(true)
 	next.accepted = id
+	next.erase("wallet_adjustment")
+	next.erase("booking")
+	if contract.has("callout"):
+		next.booking = booking
+		next.cash -= booking.rental
 	return _commit(next)
 
 
@@ -216,22 +470,35 @@ func settle(id: String, shift_day: int, invoice: Dictionary) -> Error:
 	var receipt := invoice.duplicate(true)
 	receipt.day = shift_day
 	receipt.contract = id
-	receipt.customer = Contracts.BOOK[id].customer
+	var contract := contract_for(id)
+	receipt.customer = contract.customer
+	var booking: Dictionary = next.get("booking", {})
+	if not booking.is_empty():
+		receipt.merge(Economy.settlement(contract, booking, receipt.delivered, receipt.bonus,
+			receipt.get("turn_credit", 0), receipt.charges), true)
+	next.erase("booking")
+	next.invoice_shift = contract if next.board.has(id) else {}
 	next.receipts.append(receipt)
 	next.day += 1
-	next.cash += int(receipt.net)
-	next.offers = Contracts.offers_for(next.day)
-	_add_standing_offer(next)
-	if Contracts.CEDAR_ROUTE.id in next.offers and Contracts.CEDAR_ROUTE.id not in offers():
+	next.cash += int(receipt.net) + int(booking.get("rental", 0))
+	if cedar_progress() < CEDAR_CLEAN_SHIFTS and _cedar_progress(next.receipts) == CEDAR_CLEAN_SHIFTS:
 		receipt.standing_earned = true
+	_new_board(next)
 	next.accepted = ""
 	next.invoice_pending = true
 	return _commit(next)
 
 
 func acknowledge_invoice() -> Error:
+	if not _state.invoice_pending:
+		return ERR_INVALID_PARAMETER
 	var next := _state.duplicate(true)
 	next.invoice_pending = false
+	next.invoice_shift = {}
+	if not next.has("economy_version"):
+		_migrate_wallet(next)
+		if next.board.is_empty() and not next.offers.is_empty():
+			_new_board(next)
 	return _commit(next)
 
 

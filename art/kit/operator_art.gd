@@ -103,10 +103,18 @@ var _head_rest := Quaternion.IDENTITY
 
 static func read_profile(options: ConfigFile) -> Dictionary:
 	var profile := {}
+	if options.has_section("operator"):
+		for field: String in options.get_section_keys("operator"):
+			profile[field] = options.get_value("operator", field)
+	return normalise_profile(profile)
+
+
+static func normalise_profile(values: Dictionary) -> Dictionary:
+	var profile := {}
 	for field: String in CHOICES:
-		profile[field] = clampi(int(options.get_value("operator", field, 0)), 0, CHOICES[field].size() - 1)
+		profile[field] = clampi(int(values.get(field, 0)), 0, CHOICES[field].size() - 1)
 	for field: String in FEATURES:
-		profile[field] = clampf(float(options.get_value("operator", field, 0.0)), -1.0, 1.0)
+		profile[field] = clampf(float(values.get(field, 0.0)), -1.0, 1.0)
 	return profile
 
 

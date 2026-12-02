@@ -13,6 +13,8 @@ const PNEUMATIC := 4
 const ROUGH_HEAVY := 5
 const ROUGH_NIMBLE := 6
 const STAND_UP := 7
+const INDUSTRIAL := 8
+const HANDLER := 9
 const PNEUMATIC_FRONT_RADIUS := 0.37
 const PNEUMATIC_REAR_RADIUS := 0.29
 const PNEUMATIC_FRONT_WIDTH := 0.245
@@ -135,6 +137,33 @@ const PROFILES: Array[Dictionary] = [
 		"drive_force": 3950.0, "drive_damping": 5300.0, "electric": true,
 		"suspension_length": 0.565, "spring": 78000.0, "damper": 4800.0,
 	},
+	{
+		"name": "Heavy Diesel", "capacity": 7500, "warehouse_load": 5100.0, "lift": 3.80,
+		"load_centre": 0.60, "load_ratings": {0.60: 7500, 0.90: 5800, 1.20: 4700},
+		"steer": 0.77, "track": 0.94, "rear_track": 0.89, "wheelbase": 1.32,
+		"mast_z": -1.78, "mast_y": -0.645, "ride_height": 0.65, "cab_offset": Vector3(0, 0.42, 0.30),
+		"mass": 11500.0, "centre": Vector3(0, -0.15, 0.40), "inertia": Vector3(13100, 15400, 8000),
+		"size": Vector3(1.98, 0.80, 3.62), "chassis_centre": Vector3(0, 0.10, 0.16),
+		"guard_size": Vector3(1.68, 0.10, 1.48), "guard_centre": Vector3(0, 1.99, 0.25),
+		"front_tire": Vector2(0.50, 0.32), "rear_tire": Vector2(0.40, 0.28), "front_tread_inset": 0.030,
+		"release_drag": 6800.0, "release_force": 3300.0, "forward_speed": 3.8, "reverse_speed": 2.6,
+		"drive_force": 22600.0, "drive_damping": 15000.0, "side_damping": 4.4, "diesel": true,
+		"suspension_length": 0.855, "spring": 375000.0, "damper": 23800.0, "support_limit": 105000.0,
+		"gravel_grip": 0.66, "mud_grip": 0.25, "rolling_scale": 3.6,
+	},
+	{
+		"name": "Empty Container Handler", "capacity": 4500, "warehouse_load": 2250.0, "lift": 6.05,
+		"steer": 0.73, "track": 1.32, "rear_track": 1.19, "wheelbase": 1.78,
+		"mast_z": -2.34, "mast_y": -0.795, "ride_height": 0.80, "cab_offset": Vector3(0.47, 0.81, 0.49),
+		"mass": 17600.0, "centre": Vector3(0, -0.13, 0.42), "inertia": Vector3(29000, 34500, 16500),
+		"size": Vector3(2.80, 1.05, 4.56), "chassis_centre": Vector3(0, 0.17, 0.19),
+		"guard_size": Vector3(1.43, 0.12, 1.69), "guard_centre": Vector3(0.47, 2.54, 0.45),
+		"front_tire": Vector2(0.64, 0.40), "rear_tire": Vector2(0.49, 0.34),
+		"release_drag": 9000.0, "release_force": 4400.0, "forward_speed": 3.25, "reverse_speed": 2.45,
+		"drive_force": 26500.0, "drive_damping": 18000.0, "side_damping": 6.3, "diesel": true,
+		"suspension_length": 1.06, "spring": 330000.0, "damper": 24000.0, "support_limit": 130000.0,
+		"rolling_scale": 4.0,
+	},
 ]
 
 @export var controls_path := NodePath("../DriveInput")
@@ -188,6 +217,17 @@ func is_tipped() -> bool:
 		and linear_velocity.length() < 0.25 and angular_velocity.length() < 0.25)
 
 
+static func rated_capacity(profile: int, load_centre: float) -> int:
+	var spec := PROFILES[profile]
+	var ratings: Dictionary = spec.get("load_ratings", {})
+	if ratings.is_empty():
+		return spec.capacity
+	for centre: float in ratings:
+		if load_centre <= centre + 0.001:
+			return ratings[centre]
+	return 0
+
+
 func apply_profile(index: int) -> void:
 	if index == profile_index:
 		return
@@ -224,14 +264,16 @@ func apply_profile(index: int) -> void:
 	$OverheadGuard.shape = guard
 	$OverheadGuard.position = spec.get("guard_centre", GUARD_CENTRE * art_scale)
 	mast.position = ReachArt.MAST if index == REACH else Vector3(0, spec.get("mast_y", -0.4), spec.mast_z)
-	mast.rotation.x = 0.0 if index == REACH else -0.0233
+	mast.rotation.x = 0.0 if index in [REACH, HANDLER] else -0.0233
 	mast.configure_reach(spec.get("reach", 0.0))
+	mast.configure_heavy(index >= INDUSTRIAL, index == HANDLER)
 	mast.max_height = spec.lift
 	mast.tilt_back_limit = deg_to_rad(5.0) if index == STAND_UP else mast.TILT_BACK
 	mast.set_compact_art(index == COMPACT)
 	mast.set_mini_art(index == STARTER)
 	mast.set_stand_up_art(index == STAND_UP)
-	mast.configure_attachment(spec.get("fork_shift", 0.0), spec.get("fork_spacing", mast.FIXED_SPACING))
+	mast.configure_attachment(spec.get("fork_shift", 0.0),
+		spec.get("fork_spacing", mast.HEAVY_SPACING if index == INDUSTRIAL else mast.FIXED_SPACING))
 
 
 func _probe_anchor(hub: Vector3) -> Vector3:
@@ -372,6 +414,8 @@ func _physics_process(delta: float) -> void:
 		var camber := clampf(absf(normal.dot(tire_mesh.global_basis.y)), 0.0, 1.0)
 		# The tread edge meets the plane on slopes and when the axle rocks.
 		var shoulder_inset: float = profile.get("tread_inset", width * 0.20 if profile.has("front_tire") else 0.0)
+		if not is_rear:
+			shoulder_inset = profile.get("front_tread_inset", shoulder_inset)
 		var tread_half := width * 0.5 - shoulder_inset
 		var tread_height := radius * sqrt(1.0 - camber * camber) + tread_half * camber
 		var display_offset := minf(tread_height / up.dot(normal), radius + 0.065)
@@ -379,7 +423,7 @@ func _physics_process(delta: float) -> void:
 		var forward := (-wheel.global_basis.z).slide(normal).normalized()
 		var sideways := forward.cross(normal)
 		var speed := velocity.dot(forward)
-		var lateral := -velocity.dot(sideways) * lateral_damping
+		var lateral: float = -velocity.dot(sideways) * lateral_damping * profile.get("side_damping", 1.0)
 		var surface: Object = hit.collider
 		var grip := support * _ground_grip(surface, profile)
 		var rolling_drag: float = ROLLING_DAMPING * profile.get("rolling_scale", 1.0)
@@ -398,7 +442,7 @@ func _physics_process(delta: float) -> void:
 				# Let a lower pedal target blend into the same drag used on release.
 				traction = -speed_error * release_drag - clampf(speed_error / RELEASE_BLEND_SPEED, -1.0, 1.0) * release_force
 		if braking > 0.0:
-			traction = lerpf(traction, -speed * BRAKE_DAMPING, braking)
+			traction = lerpf(traction, -speed * BRAKE_DAMPING * profile.get("side_damping", 1.0), braking)
 			# Brake grip resists the grade even as rolling speed approaches zero.
 			if normal.y > 0.35:
 				var grade_force := support / normal.y

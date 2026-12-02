@@ -2,6 +2,7 @@ extends SceneTree
 
 const MAIN := preload("res://scenes/main.tscn")
 const Truck := preload("res://scripts/truck.gd")
+const Sound := preload("res://scripts/work_audio_clips.gd").Sound
 
 var _scene
 var _controls
@@ -161,7 +162,7 @@ func _check_landscape(window_size: Vector2i) -> void:
 		var region: Rect2 = _controls._regions[name]
 		_expect(canvas.encloses(region), "%s is on screen at %s" % [name, window_size])
 		for other: String in _controls._regions:
-			if name != other:
+			if name != other and _controls._region_enabled(name) and _controls._region_enabled(other):
 				_expect(not region.intersects(_controls._regions[other]), "%s and %s are separate" % [name, other])
 
 	_expect(not _rig.in_cab and _rig.camera.global_position.z > _scene.truck.position.z,
@@ -449,17 +450,17 @@ func _check_feedback() -> void:
 
 	_controls.lift = 1.0
 	await _steps(16)
-	_expect(_feedback._motor.playing, "Carriage movement starts the motor loop")
+	_expect(_feedback._loops[Sound.PUMP].playing, "Carriage movement starts the pump loop")
 	_controls.lift = 0.0
 	await _steps(14)
-	_expect(not _feedback._motor.playing, "The motor stops when the lift stops")
+	_expect(not _feedback._loops[Sound.PUMP].playing, "The pump stops when the lift stops")
 
 	_controls.drive = 0.75
 	await _steps(38)
-	_expect(_feedback._tires.playing, "Moving grounded tires play the rolling loop")
+	_expect(_feedback._loops[Sound.ROLL].playing, "Moving grounded tires play the rolling loop")
 	_controls.sound_enabled = false
 	await _steps(12)
-	_expect(not _feedback._tires.playing, "Muting stops the rolling loop")
+	_expect(not _feedback._loops[Sound.ROLL].playing, "Muting stops the rolling loop")
 	_controls.sound_enabled = true
 	_controls.brake = true
 	_controls.drive = 0.0
@@ -467,7 +468,7 @@ func _check_feedback() -> void:
 	var position: Vector3 = _scene.pallet.position + Vector3.UP * 0.70
 	_scene._reset_body(_scene.pallet, position, false)
 	await _steps(31)
-	_expect(_feedback._impact_delay > 0.0, "A falling load triggers the contact sound")
+	_expect(_feedback._variant.has(Sound.WOOD), "A falling load triggers the contact sound")
 
 	_scene.truck.rotation.z = 0.34
 	for i: int in 10:

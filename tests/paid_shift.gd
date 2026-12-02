@@ -63,7 +63,7 @@ func _run() -> void:
 	_game.elapsed = 476.5
 	await _deliver(0, 5)
 	_expect_net(400, 16, 0, 416, "Clean finish earns two minutes of bonus")
-	_expect("Net pay  $416" in _game.hud._clock.text, "Invoice panel shows the settled net pay")
+	_expect("Net pay  C$416" in _game.hud._clock.text, "Invoice panel shows the settled net pay")
 
 	await _next_shift()
 	_game.elapsed = 594.0
