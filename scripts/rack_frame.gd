@@ -1,9 +1,12 @@
 extends RigidBody3D
 
 signal supports_broken(frame: RigidBody3D, feet: Array[CollisionShape3D], direction: Vector3)
+signal struck(frame: RigidBody3D)
 
 const UPRIGHT_FRICTION := 0.90
 const COLLAPSED_FRICTION := 0.48
+# One step's push per kg of frame that counts as a hard hit, about half of what breaks a support.
+const STRIKE_PUSH := 0.08
 
 var supports: Array[CollisionShape3D] = []
 var fragments: Array[RigidBody3D] = []
@@ -31,6 +34,8 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			continue
 		push += state.get_contact_impulse(index)
 	push.y = 0.0
+	if push.length() > mass * STRIKE_PUSH:
+		struck.emit.call_deferred(self)
 	# A hit or sustained shove can break a support. Small impulses decay between hits.
 	_stress = maxf(0.0, _stress - mass * 2.5 * state.step) + push.length()
 	if _stress > mass * 0.15:

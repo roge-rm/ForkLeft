@@ -1,7 +1,7 @@
 extends Resource
 
 enum Sound { IDLE, POWER, PUMP, LOWER, ROLL, SCRUB, VENT, AIR, DOCK, WOOD, STEEL, CARTON, RACK, CHAIN, ELECTRIC,
-	DIESEL_IDLE, DIESEL_POWER }
+	DIESEL_IDLE, DIESEL_POWER, CHIME, CAUTION }
 
 @export var clips: Dictionary[Vector3i, AudioStreamWAV] = {}
 

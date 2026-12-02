@@ -17,6 +17,7 @@ var _loops: Dictionary[int, AudioStreamPlayer] = {}
 var _levels: Dictionary[int, float] = {}
 var _voices: Array[AudioStreamPlayer3D] = []
 var _dock: AudioStreamPlayer3D
+var _cue: AudioStreamPlayer
 var _variant: Dictionary[int, int] = {}
 var _impact_delay: Dictionary[int, float] = {}
 var _rng := RandomNumberGenerator.new()
@@ -49,6 +50,9 @@ func _ready() -> void:
 	for index: int in 5:
 		_voices.append(_spatial_player(24.0))
 	_dock = _spatial_player(17.0)
+	_cue = AudioStreamPlayer.new()
+	_cue.bus = AudioMix.EFFECTS
+	add_child(_cue)
 	_dock.position = Shell.DOCK + Vector3(0, 1.7, 1.0)
 	_truck.fork_struck.connect(_on_fork_struck)
 
@@ -221,6 +225,15 @@ func _update_warning(delta: float, enabled: bool) -> void:
 	var leaning: bool = _truck.global_basis.y.y < 0.965
 	_warning_time = clampf(_warning_time + delta * (1.0 if weak_support or leaning else -0.45), 0.0, 0.20)
 	_controls.stability_warning = _warning_time >= (0.05 if _controls.stability_warning else 0.10)
+
+
+## Plays a shift notice cue, heard the same wherever the truck is.
+func play_cue(sound: Sound) -> void:
+	if not _controls.sound_enabled:
+		return
+	_cue.stream = AudioBank.clip(sound)
+	_cue.volume_db = -6.0 if sound == Sound.CHIME else -10.0
+	_cue.play()
 
 
 func _on_load_contact(body: Node, load: Pallet) -> void:

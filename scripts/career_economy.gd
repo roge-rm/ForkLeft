@@ -21,6 +21,15 @@ const STOCK := {
 }
 
 
+static func money(amount: int) -> String:
+	var digits := str(absi(amount))
+	var formatted := ""
+	while digits.length() > 3:
+		formatted = "," + digits.right(3) + formatted
+		digits = digits.left(-3)
+	return "%sC$%s%s" % ["−" if amount < 0 else "", digits, formatted]
+
+
 static func price(profile: int) -> int:
 	return STOCK[profile][0]
 

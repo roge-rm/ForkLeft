@@ -1,8 +1,13 @@
 extends RigidBody3D
 
 signal fork_struck(at: Vector3, strength: float)
+signal hazard_struck(kind: String)
 
 const RackFrame := preload("res://scripts/rack_frame.gd")
+# One step's contact impulse per kg of truck that counts as a hard hit. Full drive against a wall is under 0.05.
+const HAZARD_STRIKE := 0.30
+const POST_NAMES: Array[String] = ["Guard", "Bollard", "Column", "Post"]
+const CROSSING_LAYER := 8
 const ReachArt := preload("res://art/kit/reach_truck.gd")
 
 const COUNTERBALANCE := 0
@@ -192,11 +197,14 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	_body_contact = false
 	var strength := 0.0
 	var at := Vector3.ZERO
+	var hazard := ""
 	for index: int in state.get_contact_count():
 		var shape := state.get_contact_local_shape(index)
 		var owner := shape_owner_get_owner(shape_find_owner(shape))
 		if owner == _chassis_collision or owner == _guard_collision:
 			_body_contact = true
+		if hazard.is_empty() and state.get_contact_impulse(index).length() > mass * HAZARD_STRIKE:
+			hazard = _hazard_kind(state.get_contact_collider_object(index))
 		if owner == null or not owner.has_meta("fork_tine"):
 			continue
 		var body := state.get_contact_collider_object(index) as PhysicsBody3D
@@ -208,6 +216,20 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			at = state.get_contact_local_position(index)
 	if strength > 15.0:
 		fork_struck.emit.call_deferred(at, clampf(strength / 180.0, 0.15, 1.0))
+	if not hazard.is_empty():
+		hazard_struck.emit.call_deferred(hazard)
+
+
+static func _hazard_kind(body: Object) -> String:
+	if body is RackFrame:
+		return "rack"
+	if body is AnimatableBody3D and (body.collision_layer & CROSSING_LAYER) != 0:
+		return "traffic"
+	if body is StaticBody3D:
+		for word: String in POST_NAMES:
+			if word in str(body.name):
+				return "post"
+	return ""
 
 
 func is_tipped() -> bool:

@@ -24,6 +24,7 @@ const Economy := preload("res://scripts/career_economy.gd")
 const Truck := preload("res://scripts/truck.gd")
 const ContractMap := preload("res://scripts/contract_map.gd")
 const ScreenInsets := preload("res://scripts/screen_insets.gd")
+const PaidShift := preload("res://scripts/paid_shift.gd")
 const DISPATCH_ART := preload("res://art/menu/dispatch-office.jpg")
 const FIRST_LESSON := 3
 const SWITCHBACK := 6
@@ -36,6 +37,7 @@ const TEXT_COLOUR := Color(1.0, 0.97, 0.90)
 const BOARD_MUTED := Color("BECBD3")
 const BOARD_ACCENT := Color("F0C747")
 const BOARD_CARD := Color("273C4C")
+const NOTICE_COLOURS: Array[Color] = [Color("F0C747"), Color("EE9F32"), Color("E2553F")]
 enum Status { DISPATCH, ACTIVE, PAUSE, RESULTS }
 enum CareerPage { LOBBY, JOB_BOARD, DEALER }
 
@@ -109,6 +111,11 @@ var _race_header: HBoxContainer
 var _race_details: VBoxContainer
 var _modal: ColorRect
 var _modal_details: VBoxContainer
+var _notice_panel: PanelContainer
+var _notice_icon: Control
+var _notice_text: Label
+var _notice_tag: Label
+var _notice_kind := -1
 var _status := Status.DISPATCH
 var _safe_insets := Vector4.ZERO
 
@@ -133,6 +140,7 @@ func _ready() -> void:
 	var top := _column(_header)
 	_build_dispatch(top)
 	_build_race_header(top)
+	_build_notice(top)
 	_build_modal()
 
 	_objective = Label.new()
@@ -484,6 +492,69 @@ func _build_race_header(parent: Control) -> void:
 	_race_pause.pressed.connect(func() -> void: pause_pressed.emit())
 
 
+func _build_notice(parent: Control) -> void:
+	var row := _row(parent)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_notice_panel = _panel(row, PANEL_COLOUR)
+	_notice_panel.hide()
+	var line := _row(_notice_panel)
+	line.add_theme_constant_override("separation", 9)
+	_notice_icon = Control.new()
+	_notice_icon.custom_minimum_size = Vector2(22, 22)
+	_notice_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_notice_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	_notice_icon.draw.connect(_draw_notice_icon)
+	line.add_child(_notice_icon)
+	var words := _column(line)
+	words.add_theme_constant_override("separation", 0)
+	_notice_text = _board_label(words, 17, TEXT_COLOUR)
+	_notice_tag = _board_label(words, 14, NOTICE_COLOURS[PaidShift.Notice.GOOD])
+	for label: Label in [_notice_text, _notice_tag]:
+		label.autowrap_mode = TextServer.AUTOWRAP_OFF
+
+
+## Shows the front shift notice, or hides it for an empty one.
+func show_notice(notice: Dictionary) -> void:
+	_notice_panel.visible = not notice.is_empty() and _status == Status.ACTIVE
+	if not _notice_panel.visible:
+		return
+	_notice_text.text = notice.text
+	_notice_tag.text = notice.get("tag", "")
+	_notice_tag.visible = not _notice_tag.text.is_empty()
+	if notice.kind != _notice_kind:
+		_notice_kind = notice.kind
+		var style := _panel_style(PANEL_COLOUR)
+		style.border_color = NOTICE_COLOURS[_notice_kind]
+		style.set_border_width_all(2)
+		style.border_width_left = 5
+		_notice_panel.add_theme_stylebox_override("panel", style)
+		_notice_icon.queue_redraw()
+
+
+func _draw_notice_icon() -> void:
+	if _notice_kind < 0:
+		return
+	var colour := NOTICE_COLOURS[_notice_kind]
+	var ink := MENU_COLOUR
+	var c := _notice_icon.size * 0.5
+	match _notice_kind:
+		PaidShift.Notice.GOOD:
+			# A coin with a tick stamped in it.
+			_notice_icon.draw_circle(c, 10.5, colour.darkened(0.28))
+			_notice_icon.draw_circle(c, 8.8, colour)
+			_notice_icon.draw_polyline(PackedVector2Array([c + Vector2(-4.5, 0.2), c + Vector2(-1.3, 3.4),
+				c + Vector2(4.6, -3.2)]), ink, 2.4, true)
+		PaidShift.Notice.WARNING:
+			_notice_icon.draw_colored_polygon(PackedVector2Array([c + Vector2(0, -10), c + Vector2(10.5, 8.5),
+				c + Vector2(-10.5, 8.5)]), colour)
+			_notice_icon.draw_line(c + Vector2(0, -4.2), c + Vector2(0, 2.4), ink, 2.4, true)
+			_notice_icon.draw_circle(c + Vector2(0, 5.4), 1.4, ink)
+		PaidShift.Notice.LOSS:
+			_notice_icon.draw_circle(c, 10.5, colour)
+			for direction: Vector2 in [Vector2(1, 1), Vector2(1, -1)]:
+				_notice_icon.draw_line(c - direction * 4.2, c + direction * 4.2, TEXT_COLOUR, 2.4, true)
+
+
 func show_dock_stamp(available: bool) -> void:
 	_dock_stamp.visible = available
 
@@ -607,7 +678,7 @@ func show_job(index: int, elapsed: float, best: float, objective: String, action
 
 
 func show_shift(remaining: float, objective: String, delivered: int, total: int,
-		status: Status, cab: bool, invoice: Dictionary, contract: Dictionary) -> void:
+		status: Status, cab: bool, invoice: Dictionary, contract: Dictionary, earned := -1) -> void:
 	if status != _status:
 		_move_details(status)
 		if status != Status.DISPATCH and _office.visible:
@@ -632,6 +703,8 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 		Status.ACTIVE, Status.PAUSE:
 			var seconds := ceili(remaining)
 			_clock.text = "%d / %d delivered · %d:%02d left" % [delivered, total, seconds / 60, seconds % 60]
+			if earned >= 0:
+				_clock.text += " · %s earned" % _money(earned)
 		Status.RESULTS:
 			_objective.text = "Shift invoice"
 			if invoice.has("day"):
@@ -811,12 +884,7 @@ func _choose_offer(slot: int) -> void:
 
 
 func _money(amount: int) -> String:
-	var digits := str(absi(amount))
-	var formatted := ""
-	while digits.length() > 3:
-		formatted = "," + digits.right(3) + formatted
-		digits = digits.left(-3)
-	return "%sC$%s%s" % ["−" if amount < 0 else "", digits, formatted]
+	return Economy.money(amount)
 
 
 func _select_tab(index: int) -> void:

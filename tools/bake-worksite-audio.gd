@@ -4,7 +4,7 @@ extends SceneTree
 const Bank := preload("res://scripts/work_audio_clips.gd")
 const Sound := Bank.Sound
 const RATE := 22050
-const DURATIONS: Array[float] = [4.0, 5.0, 3.0, 4.0, 5.0, 3.0, 8.0, 7.0, 1.2, 0.58, 0.55, 0.43, 0.78, 0.36, 5.0, 5.0, 6.0]
+const DURATIONS: Array[float] = [4.0, 5.0, 3.0, 4.0, 5.0, 3.0, 8.0, 7.0, 1.2, 0.58, 0.55, 0.43, 0.78, 0.36, 5.0, 5.0, 6.0, 0.80, 0.46]
 
 
 func _initialize() -> void:
@@ -99,6 +99,12 @@ static func _render(sound: Sound, variant: int, indoor: bool) -> AudioStreamWAV:
 			Sound.CHAIN:
 				var chatter := _hit(t, 75.0) + 0.54 * _hit(t - 0.030 / tone, 53.0)
 				sample = (0.31 * sin(TAU * 1181.0 * tone * t) + mid * 0.38) * chatter
+			Sound.CHIME:
+				# G5 then C6, a rising fourth.
+				sample = 0.30 * _bell(t, 783.99, 6.5) + 0.30 * _bell(t - 0.105, 1046.5, 5.5)
+			Sound.CAUTION:
+				# D5 down to A4 with a slow attack, quieter than the chime.
+				sample = 0.20 * _soft(t, 587.33, 11.0) + 0.20 * _soft(t - 0.15, 440.0, 9.0)
 		if not loop:
 			sample *= smoothstep(0.0, 0.035, length - t)
 			if indoor:
@@ -120,6 +126,21 @@ static func _render(sound: Sound, variant: int, indoor: bool) -> AudioStreamWAV:
 		stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
 		stream.loop_end = frames
 	return stream
+
+
+static func _bell(t: float, frequency: float, decay: float) -> float:
+	if t < 0.0:
+		return 0.0
+	var envelope := minf(1.0, t * 250.0) * exp(-decay * t)
+	return envelope * (sin(TAU * frequency * t) + 0.22 * sin(TAU * 2.0 * frequency * t) * exp(-9.0 * t)
+		+ 0.06 * sin(TAU * 3.0 * frequency * t) * exp(-14.0 * t))
+
+
+static func _soft(t: float, frequency: float, decay: float) -> float:
+	if t < 0.0:
+		return 0.0
+	var envelope := minf(1.0, t * 70.0) * exp(-decay * t)
+	return envelope * (sin(TAU * frequency * t) + 0.12 * sin(TAU * 3.0 * frequency * t))
 
 
 static func _hit(t: float, decay: float) -> float:

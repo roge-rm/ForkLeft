@@ -27,6 +27,9 @@ var cargo_colour := Kit.CARTON
 var cargo_damaged := false
 var container_locked := false
 var load_centre := 0.0
+# Since the load last hung clear on the tines: peak support impulse per kg and where it first touched down.
+var landing_impact := 0.0
+var landing_from := Vector3.INF
 var _runners: Array[CollisionShape3D] = []
 var _runner_widths := Vector2.ZERO
 var _base_art: Node3D
@@ -230,11 +233,13 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var impact := 0.0
 	var fork_support := 0.0
 	var has_other_support := false
+	var landing := 0.0
 	for i: int in state.get_contact_count():
 		if contract_stock and not cargo_damaged:
 			impact += state.get_contact_impulse(i).length()
 		var body := state.get_contact_collider_object(i) as RigidBody3D
 		if body == null or body.collision_layer != 2:
+			landing += state.get_contact_impulse(i).length()
 			has_other_support = has_other_support or state.get_contact_impulse(i).length() > 1.0
 			continue
 		var shape := state.get_contact_collider_shape(i)
@@ -245,8 +250,14 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 			fork_support += absf(state.get_contact_impulse(i).dot(body.global_basis.y))
 	if tine_truck != null and not has_other_support and fork_support > 0.0:
 		_follow_sliding_support(state, fork_support, prior_truck == tine_truck)
+		landing_impact = 0.0
+		landing_from = Vector3.INF
 	else:
 		_last_fork_position = Vector3.INF
+		if landing > 0.0:
+			landing_impact = maxf(landing_impact, landing / mass)
+			if not landing_from.is_finite():
+				landing_from = state.transform.origin
 	if contract_stock and not cargo_damaged and impact > mass * damage_speed:
 		cargo_damaged = true
 		if cargo_kind != "container" and cargo_kind not in INDUSTRIAL:

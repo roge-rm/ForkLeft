@@ -10,6 +10,7 @@ const Shell := preload("res://art/kit/receiving_shell.gd")
 
 var _game: Dispatch
 var _failures := 0
+var _warnings := 0
 
 
 func _initialize() -> void:
@@ -102,11 +103,106 @@ func _run() -> void:
 	await _check_tip()
 	await _next_shift()
 	await _check_mini_balance()
+	await _next_shift()
+	await _check_notices()
 
 	DirAccess.remove_absolute(_game.options_path)
 	if _failures == 0:
-		print("Paid shift passed: ramp travel, tip, pause, delivery IDs, recovery and five invoices.")
+		print("Paid shift passed: ramp travel, tip, pause, delivery IDs, recovery, five invoices and shift notices.")
 	quit(mini(_failures, 1))
+
+
+func _check_notices() -> void:
+	var shift := _game.shift
+	shift.notice_posted.connect(func(kind: Shift.Notice) -> void:
+		if kind == Shift.Notice.WARNING:
+			_warnings += 1)
+	# Carry Load 1 to its bay, lower it gently and back away.
+	await _pick_up_first_load()
+	var load := shift.loads[0]
+	var shift_by: Vector3 = Shift.DROPS[0] - load.global_position
+	shift_by.y = 0.0
+	var truck_at: Vector3 = _game.truck.global_position + shift_by
+	var load_pose := load.global_transform.translated(shift_by)
+	_position_truck(truck_at, _game.truck.global_basis)
+	load.global_transform = load_pose
+	load.linear_velocity = Vector3.ZERO
+	load.angular_velocity = Vector3.ZERO
+	load.reset_physics_interpolation()
+	_game.controls.brake = true
+	await _steps(10)
+	_game.controls.lift = -0.30
+	await _steps(120)
+	_game.controls.lift = 0.0
+	_game.controls.brake = false
+	_game.controls.drive = -0.30
+	for step: int in 300:
+		if _game.truck.position.z > load.position.z + 3.2:
+			break
+		await physics_frame
+	_game.controls.drive = 0.0
+	_game.controls.brake = true
+	for step: int in 90:
+		if shift.delivered == 1:
+			break
+		await physics_frame
+	_game.controls.brake = false
+	await _steps(2)
+	var notice := shift.notice()
+	_expect(shift.delivered == 1 and notice.get("text") == "Load 1 accepted · +C$80"
+		and notice.get("kind") == Shift.Notice.GOOD,
+		"An accepted load shows its pay as a good notice, got %s" % notice)
+	_expect(notice.get("tag") == "Clean set-down",
+		"A gentle set-down is tagged clean (impact %.2f, tag %s)" % [load.landing_impact, notice.get("tag")])
+	_expect(shift.earned() == 80 and "C$80 earned" in _game.hud._clock.text,
+		"The race header shows the running total, got %s" % _game.hud._clock.text)
+	_expect(_game.hud._notice_panel.visible and _game.hud._notice_text.text == notice.get("text"),
+		"The HUD shows the accepted notice")
+	for window: Vector2i in [Vector2i(1000, 450), Vector2i(800, 450)]:
+		root.size = window
+		await _steps(4)
+		await process_frame
+		var panel: Rect2 = _game.hud._notice_panel.get_global_rect()
+		for region: String in _game.controls._regions:
+			var box: Rect2 = _game.controls._regions[region]
+			box.position += _game.controls.global_position
+			_expect(not _game.controls._region_enabled(region) or not panel.intersects(box),
+				"The notice at %s leaves %s clear" % [window, region])
+
+	# A hard drop still writes the load off.
+	var dropped := shift.loads[4]
+	dropped.position = Vector3(6.65, 2.2, -4.70)
+	dropped.reset_physics_interpolation()
+	dropped.sleeping = false
+	await _steps(65)
+	var written_off := shift._notices.filter(func(entry: Dictionary) -> bool:
+		return entry.kind == Shift.Notice.LOSS and entry.text == "Load 5 written off")
+	_expect(dropped.cargo_damaged and written_off.size() == 1, "A hard drop posts a loss notice")
+	_expect(shift.earned() == 80 and shift.invoice.is_empty(), "A write-off leaves the running total alone")
+	for step: int in 600:
+		if shift.notice().is_empty():
+			break
+		await physics_frame
+	_expect(shift.notice().is_empty(), "Notices clear after a few seconds")
+
+	# A hard bump into a rack warns once, and a second bump straight after stays quiet.
+	var warned := _warnings
+	await _strike_rack()
+	_expect(_warnings == warned + 1 and shift.notice().get("text") == "Watch the rack"
+		and shift.notice().get("kind") == Shift.Notice.WARNING,
+		"A rack strike shows one warning, got %d and %s" % [_warnings - warned, shift.notice()])
+	await _strike_rack()
+	_expect(_warnings == warned + 1 and _game.phase == Dispatch.Phase.RUNNING,
+		"A second strike straight after stays quiet, got %d warnings" % (_warnings - warned))
+
+
+func _strike_rack() -> void:
+	# Drive straight into the aisle end of East Rack 3.
+	_position_truck(Vector3(3.2, 0.407, 2.4), Basis.IDENTITY)
+	_game.controls.drive = 0.8
+	await _steps(150)
+	_game.controls.drive = 0.0
+	await _steps(10)
 
 
 func _check_ramp_restart() -> void:

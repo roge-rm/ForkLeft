@@ -21,6 +21,8 @@ const WorkVenue := preload("res://scripts/work_venue.gd")
 const Contracts := preload("res://scripts/contracts.gd")
 const Career := preload("res://scripts/career.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
+const RackFrame := preload("res://scripts/rack_frame.gd")
+const Sound := preload("res://scripts/work_audio_clips.gd").Sound
 const DOCK_STAMP_STAND_UP := 2.2
 const DOCK_STAMP_SEATED := 6.0
 const Operator := preload("res://art/kit/operator_art.gd")
@@ -152,6 +154,7 @@ func _ready() -> void:
 	_operator.name = "Operator"
 	truck.get_node("TruckArt").add_child(_operator)
 	controls.look_straight.connect(func() -> void: _operator.look_back(controls.looking_back))
+	truck.hazard_struck.connect(_warn_shift)
 	camera_rig.set_cab_view(bool(_options.get_value("play", "cab", false)))
 	camera_rig.view_changed.connect(func(_cab: bool) -> void: _save_options())
 	hud.job_selected.connect(select_job)
@@ -624,6 +627,7 @@ func _reset_job(index: int, start_now: bool) -> void:
 		if career != null and career.error == OK and career.accepted() == _contract_id:
 			shift.quote = career.quote(_contract_id)
 		add_child(shift)
+		shift.notice_posted.connect(_play_notice)
 		shift.prepare(start_now)
 	if changed:
 		_build_markers(job)
@@ -681,6 +685,10 @@ func _reset_job(index: int, start_now: bool) -> void:
 				var source := Venues.obstacles(work_venue.venue)[0].get_center()
 				outdoor_sound = work_venue.to_global(Vector3(source.x, 1.0, source.y))
 	feedback.set_site(indoors, scenery, outdoor_sound, extractor, _is_timber_yard(), doorway)
+	for prop: Node in scenery:
+		if prop is RackFrame and not prop.struck.is_connected(_warn_rack):
+			prop.struck.connect(_warn_rack)
+			prop.supports_broken.connect(_warn_rack_fall)
 	_crossing_wait = false
 	_settlement_saved = false
 	phase = Phase.RUNNING if start_now else Phase.READY
@@ -692,6 +700,27 @@ func _reset_job(index: int, start_now: bool) -> void:
 	_new_best = false
 	_reported_rival_time = 0.0
 	_update_hud()
+
+
+func _warn_shift(kind: String) -> void:
+	if shift != null and phase == Phase.RUNNING and controls.driving_enabled:
+		shift.warn(kind)
+
+
+func _warn_rack(_frame: RigidBody3D) -> void:
+	_warn_shift("rack")
+
+
+func _warn_rack_fall(_frame: RigidBody3D, _feet: Array[CollisionShape3D], _direction: Vector3) -> void:
+	_warn_shift("rack")
+
+
+func _play_notice(kind: PaidShift.Notice) -> void:
+	match kind:
+		PaidShift.Notice.GOOD:
+			feedback.play_cue(Sound.CHIME)
+		PaidShift.Notice.WARNING:
+			feedback.play_cue(Sound.CAUTION)
 
 
 func _reset_body(body: RigidBody3D, location: Vector3, hold: bool) -> void:
@@ -869,7 +898,8 @@ func _update_hud() -> void:
 				and yard.crossing.contract_warning_at(truck.position, truck.linear_velocity):
 			shift_objective = "Cross traffic · Wait"
 		hud.show_shift(maxf(0.0, shift.contract.deadline - elapsed), shift_objective, shift.delivered,
-			shift.load_count(), status, camera_rig.in_cab, shift.invoice, _contract)
+			shift.load_count(), status, camera_rig.in_cab, shift.invoice, _contract, shift.earned())
+		hud.show_notice(shift.notice() if status == JobHUD.Status.ACTIVE else {})
 		if career != null:
 			hud.show_career(career, _contract, status, _save_notice, _settlement_saved)
 		return
@@ -911,6 +941,7 @@ func _update_hud() -> void:
 			action = "Try again" if job.get("lesson", false) else "Race again"
 		Phase.RECOVERY:
 			objective = _recovery_message
+	hud.show_notice({})
 	hud.show_job(job_index, elapsed, best, objective, action, Truck.PROFILES[truck.profile_index],
 		rival_time, status, camera_rig.in_cab)
 

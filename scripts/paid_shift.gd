@@ -1,5 +1,7 @@
 extends Node3D
 
+signal notice_posted(kind: Notice)
+
 const Truck := preload("res://scripts/truck.gd")
 const Delivery := preload("res://scripts/delivery.gd")
 const Kit := preload("res://art/kit/service_kit.gd")
@@ -15,6 +17,18 @@ const DEADLINE := Contracts.RECEIVING.deadline
 const DROPS := Contracts.RECEIVING.drops
 
 enum LoadStatus { WAITING, ACCEPTED, LOST }
+enum Notice { GOOD, WARNING, LOSS }
+
+const NOTICE_TIME: Array[float] = [2.6, 1.6, 3.0]
+# Warnings wait this long after the last one, so a scrape along a rack shows one notice.
+const WARNING_GAP := 4.0
+const WARNINGS := {"rack": "Watch the rack", "post": "Watch the post", "traffic": "Watch the traffic"}
+# Clean set-down: peak support impulse per kg while landing and slide after touching down, in metres.
+const CLEAN_IMPACT := 0.50
+const CLEAN_SLIDE := 0.05
+# Tight fit: a bay with less than this spare on a side, with the load within this of centre.
+const TIGHT_SLACK := 0.55
+const TIGHT_CENTRE := 0.07
 
 var quote: Dictionary
 var contract := Contracts.RECEIVING
@@ -25,8 +39,11 @@ var _status: Array[LoadStatus] = []
 var _settled: Array[float] = []
 var _stamped: Array[bool] = []
 var _written_off: Array[String] = []
-var _notice := ""
-var _notice_until := 0.0
+var _carried: Array[bool] = []
+var _notices: Array[Dictionary] = []
+var _notice_left := 0.0
+var _clock := 0.0
+var _last_warning := -INF
 
 
 func load_count() -> int:
@@ -54,6 +71,7 @@ func prepare(active: bool) -> void:
 		_status.append(LoadStatus.WAITING)
 		_settled.append(0.0)
 		_stamped.append(false)
+		_carried.append(false)
 
 
 func _label_load(load: Pallet, index: int) -> void:
@@ -77,6 +95,8 @@ func wake_near(at: Vector3) -> void:
 
 
 func advance(mast: Node3D, delta: float, elapsed: float) -> String:
+	_clock += delta
+	_tick_notices(delta)
 	_record_losses(elapsed)
 	_update_deliveries(mast, delta)
 	if delivered == load_count():
@@ -97,6 +117,8 @@ func _update_deliveries(mast: Node3D, delta: float) -> void:
 	for index: int in load_count():
 		if _status[index] == LoadStatus.LOST:
 			continue
+		if loads[index].tine_contact:
+			_carried[index] = true
 		if (contract.get("ordered", false) and not previous_complete) \
 				or not Delivery.is_ready(loads[index], mast, contract.drops[index], half):
 			_stamped[index] = false
@@ -109,6 +131,8 @@ func _update_deliveries(mast: Node3D, delta: float) -> void:
 			if _settled[index] >= Delivery.SETTLE_TIME and (not needs_stamp or _stamped[index]):
 				_status[index] = LoadStatus.ACCEPTED
 				delivered += 1
+				_post(Notice.GOOD, "Load %d accepted · +%s" % [index + 1, Economy.money(int(contract.rate))],
+					_quality_tag(index))
 		previous_complete = _status[index] == LoadStatus.ACCEPTED
 
 
@@ -130,7 +154,67 @@ func stamp(index: int) -> void:
 		_stamped[index] = true
 
 
-func _record_losses(elapsed: float) -> void:
+func earned() -> int:
+	return delivered * int(contract.rate)
+
+
+func notice() -> Dictionary:
+	return _notices[0] if not _notices.is_empty() else {}
+
+
+func warn(kind: String) -> void:
+	if WARNINGS.has(kind):
+		_post(Notice.WARNING, WARNINGS[kind])
+
+
+func _post(kind: Notice, text: String, tag := "") -> void:
+	if kind == Notice.WARNING:
+		if _clock - _last_warning < WARNING_GAP or not _notices.is_empty():
+			return
+		_last_warning = _clock
+	if _notices.is_empty():
+		_notice_left = NOTICE_TIME[kind]
+	_notices.append({"kind": kind, "text": text, "tag": tag})
+	notice_posted.emit(kind)
+
+
+func _tick_notices(delta: float) -> void:
+	if _notices.is_empty():
+		return
+	# Hurry the shown notice along when others are waiting.
+	_notice_left -= delta * (2.0 if _notices.size() > 1 else 1.0)
+	if _notice_left <= 0.0:
+		_notices.pop_front()
+		if not _notices.is_empty():
+			_notice_left = NOTICE_TIME[_notices[0].kind]
+
+
+func _quality_tag(index: int) -> String:
+	var load := loads[index]
+	if not _carried[index] or load.cargo_kind == "container":
+		return ""
+	var bay: Vector3 = contract.drops[index]
+	var half := bay_half()
+	var local := load.load_footprint() * 0.5
+	var extent := local if absf(load.global_basis.x.x) >= 0.70 else Vector2(local.y, local.x)
+	# Spare room on each axis when centred, and how far the actual corners reach.
+	var spare := half - extent
+	var reach := Vector2.ZERO
+	for x: float in [-local.x, local.x]:
+		for z: float in [-local.y, local.y]:
+			var corner := load.to_global(Vector3(x, 0, z)) - bay
+			reach = Vector2(maxf(reach.x, absf(corner.x)), maxf(reach.y, absf(corner.z)))
+	var narrow := minf(spare.x, spare.y) < TIGHT_SLACK or contract.has("fork_fit")
+	if narrow and reach.x - extent.x <= TIGHT_CENTRE and reach.y - extent.y <= TIGHT_CENTRE:
+		return "Tight fit"
+	var at := load.global_position
+	if load.landing_impact <= CLEAN_IMPACT and load.landing_from.is_finite() \
+			and Vector2(at.x - load.landing_from.x, at.z - load.landing_from.z).length() <= CLEAN_SLIDE:
+		return "Clean set-down"
+	return ""
+
+
+func _record_losses(_elapsed: float) -> void:
 	var in_yard: bool = contract.get("yard", false)
 	var in_shop: bool = contract.get("shop", false)
 	var in_timber: bool = contract.get("timber_yard", false)
@@ -160,13 +244,10 @@ func _record_losses(elapsed: float) -> void:
 			elif load.cargo_kind == "glass" or contract.get("family", contract.id) == Contracts.GLASS_STOCK.id:
 				cause = "glass damaged"
 		_written_off.append("Load %d · %s" % [index + 1, cause])
-		_notice = "Load %d written off" % (index + 1)
-		_notice_until = elapsed + 3.0
+		_post(Notice.LOSS, "Load %d written off" % (index + 1))
 
 
-func objective(truck: RigidBody3D, elapsed: float) -> String:
-	if elapsed < _notice_until:
-		return _notice
+func objective(truck: RigidBody3D, _elapsed: float) -> String:
 	if next_stamp() >= 0:
 		return "Park at " + Venues.check_in_name(contract)
 	var nearest := -1
