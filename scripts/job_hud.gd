@@ -16,6 +16,7 @@ signal dock_stamp_pressed
 signal android_back
 signal safe_area_changed
 signal main_menu_pressed
+signal ghost_pressed
 
 const Contracts := preload("res://scripts/contracts.gd")
 const JobBoard := preload("res://scripts/job_board.gd")
@@ -26,6 +27,7 @@ const ContractMap := preload("res://scripts/contract_map.gd")
 const ScreenInsets := preload("res://scripts/screen_insets.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
 const GradeStars := preload("res://scripts/grade_stars.gd")
+const MedalArt := preload("res://scripts/medal_art.gd")
 const DISPATCH_ART := preload("res://art/menu/dispatch-office.jpg")
 const FIRST_LESSON := 3
 const SWITCHBACK := 6
@@ -122,6 +124,16 @@ var _notice_text: Label
 var _notice_tag: Label
 var _notice_kind := -1
 var _status := Status.DISPATCH
+var _medal_targets: HBoxContainer
+var _target_times: Array[Label] = []
+var _medal_result: HBoxContainer
+var _result_badge: TextureRect
+var _result_text: Label
+var _trial_extras: HBoxContainer
+var _tally_counts: Array[Label] = []
+var _tally_total: Label
+var _ghost: Button
+var _pause_ghost: Button
 var _safe_insets := Vector4.ZERO
 
 
@@ -181,6 +193,11 @@ func _build_dispatch(parent: Control) -> void:
 	_dispatch_panel.custom_minimum_size.x = 440.0
 	var column := _column(_dispatch_panel)
 	_dispatch_details = _column(column)
+	_medal_targets = _medal_row(column)
+	for tier: int in [MedalArt.GOLD, MedalArt.SILVER, MedalArt.BRONZE]:
+		_medal_targets.add_child(MedalArt.icon(tier))
+		_target_times.append(_medal_label(_medal_targets, 15))
+	_medal_targets.hide()
 	_dispatch = _row(column)
 	var group := ButtonGroup.new()
 	_contracts = _job_button(_dispatch, "Contracts", group, PAID_SHIFT)
@@ -192,6 +209,21 @@ func _build_dispatch(parent: Control) -> void:
 	_raised = _job_button(_trial_jobs, "Raised", trial_group, 1)
 	_yard = _job_button(_trial_jobs, "Yard", trial_group, 2)
 	_switchback = _job_button(_trial_jobs, "Switchback", trial_group, SWITCHBACK)
+	for course: Button in [_floor, _raised, _yard, _switchback]:
+		course.expand_icon = true
+		course.add_theme_constant_override("icon_max_width", 20)
+	_trial_extras = _row(column)
+	var tally := _medal_row(_trial_extras)
+	tally.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	for tier: int in [MedalArt.GOLD, MedalArt.SILVER, MedalArt.BRONZE]:
+		tally.add_child(MedalArt.icon(tier, 20.0))
+		_tally_counts.append(_medal_label(tally, 15))
+		_tally_counts.back().custom_minimum_size.x = 22
+	_tally_total = _medal_label(tally, 15)
+	_ghost = _button(_trial_extras, "Ghost on")
+	_ghost.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_ghost.custom_minimum_size.x = 120
+	_ghost.pressed.connect(func() -> void: ghost_pressed.emit())
 	_lessons = _row(column)
 	var lesson_group := ButtonGroup.new()
 	for label: String in ["Reverse", "Floor lift", "Shelf lift", "Fork fit"]:
@@ -589,6 +621,11 @@ func _build_modal() -> void:
 	var column := _column(_panel(centre, MENU_COLOUR))
 	column.custom_minimum_size.x = 218
 	_modal_details = _column(column)
+	_medal_result = _medal_row(_modal_details)
+	_result_badge = MedalArt.icon(MedalArt.GOLD, 30.0)
+	_medal_result.add_child(_result_badge)
+	_result_text = _medal_label(_medal_result, 17)
+	_medal_result.hide()
 	_invoice_stars = GradeStars.new(28.0)
 	_invoice_stars.gap = 5.0
 	_invoice_stars.hide()
@@ -603,12 +640,15 @@ func _build_modal() -> void:
 	_camera.pressed.connect(func() -> void: camera_pressed.emit())
 	_pause_music = _button(column, "Music on")
 	_pause_music.hide()
+	_pause_ghost = _button(column, "Ghost on")
+	_pause_ghost.hide()
+	_pause_ghost.pressed.connect(func() -> void: ghost_pressed.emit())
 	_pause_music.pressed.connect(func() -> void: music_pressed.emit())
 	_race_again = _button(column, "Race again")
 	_race_again.pressed.connect(func() -> void: action_pressed.emit())
 	_dispatch_exit = _button(column, "Dispatch")
 	_dispatch_exit.pressed.connect(func() -> void: dispatch_pressed.emit())
-	for button: Button in [_pause, _restart, _clock_out, _camera, _race_again, _dispatch_exit]:
+	for button: Button in [_pause, _restart, _clock_out, _camera, _race_again, _dispatch_exit, _pause_ghost]:
 		button.focus_mode = Control.FOCUS_ALL
 
 
@@ -695,6 +735,37 @@ func show_job(index: int, elapsed: float, best: float, objective: String, action
 	_camera.text = "Camera · " + ("Cab" if cab_view else "Chase")
 	_race_again.visible = status == Status.RESULTS
 	_race_again.text = action
+	_pause_ghost.visible = status == Status.PAUSE and not training
+
+
+## Medal targets for the selected course and truck, the medal for a finished run (-1 before
+## the finish), each course's best medal and the tally of best medals as gold, silver, bronze.
+func show_medals(targets: Array, run_medal: int, course_medals: Dictionary, tally: Array[int], slots: int) -> void:
+	var trial := targets.size() == 3
+	_medal_targets.visible = trial and _status == Status.DISPATCH
+	_medal_result.visible = trial and _status == Status.RESULTS and run_medal >= 0
+	if trial:
+		for index: int in 3:
+			_target_times[index].text = "%.1f s" % targets[index]
+	if _medal_result.visible:
+		_result_badge.visible = run_medal > MedalArt.NONE
+		_result_badge.texture = MedalArt.texture(run_medal)
+		_result_text.text = MedalArt.NAMES[run_medal]
+		if run_medal < MedalArt.GOLD:
+			var next := run_medal + 1
+			_result_text.text += "  ·  %s %.1f s" % [MedalArt.NAMES[next], targets[MedalArt.GOLD - next]]
+	var courses := {0: _floor, 1: _raised, 2: _yard, SWITCHBACK: _switchback}
+	for index: int in course_medals:
+		var medal: int = course_medals[index]
+		courses[index].icon = MedalArt.texture(medal) if medal > MedalArt.NONE else null
+	for index: int in 3:
+		_tally_counts[index].text = str(tally[index])
+	_tally_total.text = "of %d" % slots
+
+
+func show_ghost(enabled: bool) -> void:
+	_ghost.text = "Ghost on" if enabled else "Ghost off"
+	_pause_ghost.text = _ghost.text
 
 
 func show_shift(remaining: float, objective: String, delivered: int, total: int,
@@ -712,6 +783,9 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 	_objective.text = objective
 	var graded := Economy.graded(contract)
 	_invoice_stars.visible = status == Status.RESULTS and invoice.has("stars")
+	_medal_targets.hide()
+	_medal_result.hide()
+	_pause_ghost.hide()
 	match status:
 		Status.DISPATCH:
 			_select_tab(PAID_SHIFT)
@@ -934,6 +1008,7 @@ func _select_tab(index: int) -> void:
 	_practice.set_pressed_no_signal(training)
 	_trials.set_pressed_no_signal(trial)
 	_trial_jobs.visible = trial
+	_trial_extras.visible = trial
 	_floor.set_pressed_no_signal(index == 0)
 	_raised.set_pressed_no_signal(index == 1)
 	_yard.set_pressed_no_signal(index == 2)
@@ -978,7 +1053,9 @@ func _move_details(status: Status) -> void:
 	_objective.reparent(target, false)
 	_clock.reparent(target, false)
 	if target == _modal_details:
+		_modal_details.move_child(_objective, 0)
 		_modal_details.move_child(_invoice_stars, 1)
+		_modal_details.move_child(_medal_result, 2)
 	var alignment := HORIZONTAL_ALIGNMENT_LEFT if status == Status.ACTIVE else HORIZONTAL_ALIGNMENT_CENTER
 	_objective.horizontal_alignment = alignment
 	_objective.show()
@@ -1018,6 +1095,21 @@ func _row(parent: Control) -> HBoxContainer:
 	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	parent.add_child(row)
 	return row
+
+
+func _medal_row(parent: Control) -> HBoxContainer:
+	var row := _row(parent)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 6)
+	return row
+
+
+func _medal_label(parent: Control, font_size: int) -> Label:
+	var label := Label.new()
+	label.add_theme_color_override("font_color", TEXT_COLOUR)
+	label.add_theme_font_size_override("font_size", font_size)
+	parent.add_child(label)
+	return label
 
 
 func _button(parent: Control, caption: String) -> Button:

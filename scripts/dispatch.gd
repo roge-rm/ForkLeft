@@ -22,6 +22,8 @@ const Contracts := preload("res://scripts/contracts.gd")
 const Career := preload("res://scripts/career.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
 const RackFrame := preload("res://scripts/rack_frame.gd")
+const MedalArt := preload("res://scripts/medal_art.gd")
+const TrialGhost := preload("res://scripts/trial_ghost.gd")
 const Sound := preload("res://scripts/work_audio_clips.gd").Sound
 const DOCK_STAMP_STAND_UP := 2.2
 const DOCK_STAMP_SEATED := 6.0
@@ -84,6 +86,14 @@ const LESSONS: Array[Dictionary] = [
 	},
 ]
 const RECEIVING_JOB := {"id": "morning_receiving", "truck": Truck.STARTER}
+## Gold, silver and bronze times in seconds per course, for the Counterbalance then the Compact.
+## Provisional until a phone run: gold is about a scripted clean run, silver 1.3x and bronze 1.7x.
+const MEDAL_TIMES := {
+	"floor": [[22.5, 29.5, 38.0], [22.0, 28.5, 37.5]],
+	"raised": [[25.0, 32.5, 42.5], [25.0, 32.5, 42.5]],
+	"yard": [[18.5, 24.0, 31.5], [18.5, 24.0, 31.5]],
+	"switchback": [[35.5, 46.0, 60.5], [35.5, 46.0, 60.5]],
+}
 
 enum Phase { READY, RUNNING, FINISHED, RECOVERY }
 
@@ -138,6 +148,11 @@ var _dock_stamp := -1
 var _dock_stamp_left := 0.0
 var _operator: Operator
 var _operator_onboard := Transform3D.IDENTITY
+var ghost: TrialGhost
+var ghost_enabled := true
+var _recording := PackedFloat32Array()
+var _next_sample := 0.0
+var _run_medal := MedalArt.NONE
 
 
 func _ready() -> void:
@@ -146,7 +161,11 @@ func _ready() -> void:
 	jobs.append(FORK_FIT_JOB)
 	jobs.append(RECEIVING_JOB)
 	_best.load(best_path)
+	_seed_medals()
 	_options.load(options_path)
+	ghost_enabled = bool(_options.get_value("play", "ghost", true))
+	ghost = TrialGhost.new()
+	add_child(ghost)
 	AudioMix.apply(_options)
 	_selected_profile = clampi(int(_options.get_value("play", "truck", 0)), 0, Truck.STARTER - 1)
 	controls.sound_enabled = bool(_options.get_value("play", "sound", true))
@@ -170,6 +189,8 @@ func _ready() -> void:
 	_radio.enabled = bool(_options.get_value("play", "music", true))
 	hud.show_music(_radio.has_tracks(), _radio.enabled)
 	hud.music_pressed.connect(_toggle_music)
+	hud.show_ghost(ghost_enabled)
+	hud.ghost_pressed.connect(_toggle_ghost)
 	hud.pause_pressed.connect(_toggle_pause)
 	hud.camera_pressed.connect(_change_camera_from_pause)
 	hud.dispatch_pressed.connect(_return_to_dispatch)
@@ -339,11 +360,19 @@ func _toggle_music() -> void:
 	_save_options()
 
 
+func _toggle_ghost() -> void:
+	ghost_enabled = not ghost_enabled
+	hud.show_ghost(ghost_enabled)
+	_update_ghost()
+	_save_options()
+
+
 func _save_options() -> void:
 	_options.set_value("play", "truck", _selected_profile)
 	_options.set_value("play", "sound", controls.sound_enabled)
 	_options.set_value("play", "cab", camera_rig.in_cab)
 	_options.set_value("play", "music", _radio.enabled)
+	_options.set_value("play", "ghost", ghost_enabled)
 	if _options.save(options_path) != OK:
 		push_warning("Could not save ForkLeft options.")
 
@@ -490,6 +519,11 @@ func _physics_process(delta: float) -> void:
 		else:
 			_finish_shift(reason)
 		return
+	if is_trial():
+		if elapsed >= _next_sample:
+			_recording.append_array(TrialGhost.capture(elapsed, truck, mast, pallet))
+			_next_sample += TrialGhost.INTERVAL
+		_update_ghost()
 	if job.get("reverse_only", false):
 		_check_finish(_parked_in(job.bay), delta)
 		return
@@ -699,6 +733,16 @@ func _reset_job(index: int, start_now: bool) -> void:
 	_recovery_message = ""
 	_new_best = false
 	_reported_rival_time = 0.0
+	_run_medal = MedalArt.NONE
+	_recording.clear()
+	_next_sample = 0.0
+	ghost.samples = PackedFloat32Array()
+	if is_trial():
+		ghost.samples = TrialGhost.load_run(ghost_path(job.id, profile))
+		if ghost.has_run():
+			ghost.build(truck, mast, pallet)
+			ghost.show_at(0.0)
+	_update_ghost()
 	_update_hud()
 
 
@@ -819,14 +863,90 @@ func _finish() -> void:
 	var job := jobs[job_index]
 	if not job.get("lesson", false):
 		var id: String = job.id
-		var previous := float(_best.get_value("times", id, 0.0))
+		var slot := _slot(id, truck.profile_index)
+		var course_best := float(_best.get_value("times", id, 0.0))
+		if course_best <= 0.0 or elapsed < course_best:
+			_best.set_value("times", id, elapsed)
+		var previous := float(_best.get_value("truck_times", slot, 0.0))
 		_new_best = previous <= 0.0 or elapsed < previous
 		if _new_best:
-			_best.set_value("times", id, elapsed)
-			if _best.save(best_path) != OK:
-				push_warning("Could not save ForkLeft best time.")
+			_best.set_value("truck_times", slot, elapsed)
+		_run_medal = medal_for(id, truck.profile_index, elapsed)
+		if _run_medal > best_medal(id, truck.profile_index):
+			_best.set_value("medals", slot, _run_medal)
+		if _best.save(best_path) != OK:
+			push_warning("Could not save ForkLeft best time.")
+		if _new_best:
+			_recording.append_array(TrialGhost.capture(elapsed, truck, mast, pallet))
+			if TrialGhost.save_run(ghost_path(id, truck.profile_index), _recording) != OK:
+				push_warning("Could not save ForkLeft ghost.")
 	phase = Phase.FINISHED
 	_stop_driving()
+
+
+func is_trial() -> bool:
+	return shift == null and not jobs[job_index].get("lesson", false)
+
+
+static func medal_for(id: String, profile: int, time: float) -> int:
+	if not MEDAL_TIMES.has(id) or time <= 0.0:
+		return MedalArt.NONE
+	var targets: Array = MEDAL_TIMES[id][clampi(profile, 0, 1)]
+	for index: int in targets.size():
+		if time <= targets[index]:
+			return MedalArt.GOLD - index
+	return MedalArt.NONE
+
+
+func best_medal(id: String, profile: int) -> int:
+	return int(_best.get_value("medals", _slot(id, profile), MedalArt.NONE))
+
+
+func best_time(id: String, profile: int) -> float:
+	return float(_best.get_value("truck_times", _slot(id, profile), 0.0))
+
+
+func ghost_path(id: String, profile: int) -> String:
+	return "%s_ghosts/%s.ghost" % [best_path.get_basename(), _slot(id, profile)]
+
+
+func _slot(id: String, profile: int) -> String:
+	return "%s_%d" % [id, profile]
+
+
+## Files from before medals only hold one time per course. It counts for both trucks.
+func _seed_medals() -> void:
+	if int(_best.get_value("file", "medals", 0)) >= 1:
+		return
+	for id: String in MEDAL_TIMES:
+		var time := float(_best.get_value("times", id, 0.0))
+		if time <= 0.0:
+			continue
+		for profile: int in Truck.STARTER:
+			var slot := _slot(id, profile)
+			if best_time(id, profile) <= 0.0:
+				_best.set_value("truck_times", slot, time)
+			_best.set_value("medals", slot, maxi(best_medal(id, profile), medal_for(id, profile, time)))
+	_best.set_value("file", "medals", 1)
+	if FileAccess.file_exists(best_path) and _best.save(best_path) != OK:
+		push_warning("Could not save ForkLeft medals.")
+
+
+func _update_ghost() -> void:
+	var running := phase == Phase.RUNNING or phase == Phase.FINISHED
+	if is_trial() and ghost.has_run() and phase == Phase.RUNNING:
+		ghost.show_at(elapsed)
+	ghost.update_visibility(ghost_enabled and running and is_trial(), camera_rig.camera, camera_rig.in_cab)
+
+
+func _medal_tally() -> Array[int]:
+	var tally: Array[int] = [0, 0, 0]
+	for id: String in MEDAL_TIMES:
+		for truck_index: int in Truck.STARTER:
+			var medal := best_medal(id, truck_index)
+			if medal > MedalArt.NONE:
+				tally[MedalArt.GOLD - medal] += 1
+	return tally
 
 
 func _clock_out_shift() -> void:
@@ -904,7 +1024,7 @@ func _update_hud() -> void:
 			hud.show_career(career, _contract, status, _save_notice, _settlement_saved)
 		return
 	var job := jobs[job_index]
-	var best := float(_best.get_value("times", job.id, 0.0))
+	var best := best_time(job.id, truck.profile_index)
 	var rival_time := rival.finish_time if _is_yard() else 0.0
 	_reported_rival_time = rival_time
 	var objective: String
@@ -944,6 +1064,12 @@ func _update_hud() -> void:
 	hud.show_notice({})
 	hud.show_job(job_index, elapsed, best, objective, action, Truck.PROFILES[truck.profile_index],
 		rival_time, status, camera_rig.in_cab)
+	var course_medals := {}
+	for index: int in [0, 1, 2, JobHUD.SWITCHBACK]:
+		course_medals[index] = best_medal(jobs[index].id, truck.profile_index)
+	var targets: Array = MEDAL_TIMES.get(job.id, [[], []])[clampi(truck.profile_index, 0, 1)]
+	hud.show_medals(targets, _run_medal if phase == Phase.FINISHED else -1, course_medals,
+		_medal_tally(), MEDAL_TIMES.size() * Truck.STARTER)
 
 
 func _build_markers(job: Dictionary) -> void:

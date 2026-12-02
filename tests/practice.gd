@@ -18,9 +18,12 @@ func _run() -> void:
 		_open_game()
 		root.size = Vector2i(800, 360)
 		await _fork_fit_lesson()
+		_expect(not _race.ghost.visible and not _race.ghost.has_run() and _race._recording.is_empty()
+			and not DirAccess.dir_exists_absolute(_race.best_path.get_basename() + "_ghosts"),
+			"Practice records and shows no ghost")
 		DirAccess.remove_absolute(_options_path)
 		if _failures == 0:
-			print("Fork fit passed: Compact selection, both manual adjustments and physical delivery.")
+			print("Fork fit passed: Compact selection, both manual adjustments, physical delivery and no ghost.")
 		quit(mini(_failures, 1))
 		return
 	var best := ConfigFile.new()

@@ -2,6 +2,8 @@ extends SceneTree
 
 const MAIN := preload("res://scenes/main.tscn")
 const Dispatch := preload("res://scripts/dispatch.gd")
+const TrialGhost := preload("res://scripts/trial_ghost.gd")
+const MedalArt := preload("res://scripts/medal_art.gd")
 
 var _race: Dispatch
 var _truck: RigidBody3D
@@ -9,6 +11,8 @@ var _pallet: RigidBody3D
 var _controls
 var _camera
 var _failures := 0
+var _trace: Array[Dictionary] = []
+var _best_traces := {}
 
 
 func _initialize() -> void:
@@ -25,11 +29,11 @@ func _run() -> void:
 	_pallet = _race.pallet
 	_controls = _race.controls
 	_camera = _race.get_node("CameraRig")
+	physics_frame.connect(_watch)
 	if "--switchback" in OS.get_cmdline_user_args():
 		for profile in 2:
 			await _drive_switchback(profile)
-		DirAccess.remove_absolute(_race.best_path)
-		DirAccess.remove_absolute(_race.options_path)
+		_clean_up()
 		quit(mini(_failures, 1))
 		return
 	_expect(_race.phase == Dispatch.Phase.READY and not _controls.driving_enabled, "Job waits for Start")
@@ -46,10 +50,12 @@ func _run() -> void:
 			await _drive_job(index, cab)
 	await _check_delivery_rules()
 	await _check_recovery()
-	DirAccess.remove_absolute(_race.best_path)
-	DirAccess.remove_absolute(_race.options_path)
+	_check_medal_table()
+	await _check_ghost()
+	await _check_old_best_file()
+	_clean_up()
 	if _failures == 0:
-		print("Timed jobs passed: both courses in both cameras, keyboard shortcuts, cab cues, delivery and recovery.")
+		print("Timed jobs passed: both courses in both cameras, keyboard shortcuts, cab cues, delivery, recovery, medals and ghost.")
 	quit(mini(_failures, 1))
 
 
@@ -73,8 +79,12 @@ func _drive_job(index: int, cab: bool) -> void:
 	_expect(_camera.in_cab == cab, "Can select the other camera")
 	_key(KEY_ENTER, true)
 	_key(KEY_ENTER, false)
+	_trace.clear()
 	await _steps(45)
 	_expect(_race.phase == Dispatch.Phase.RUNNING and _race.elapsed > 0.5, "Enter starts the job")
+	var slot := "%s_%d" % [job.id, _truck.profile_index]
+	_expect(_race.ghost.visible == (_best_traces.has(slot) and not cab and _race.ghost_enabled),
+		"Ghost shows in chase view once a best run is saved: " + slot)
 	_send_pedal_touch(0.40, true)
 	_expect(_controls.drive > 0.15 and _controls.drive < 0.40, "Touch pedal can creep")
 	_send_pedal_touch(0.40, false)
@@ -112,12 +122,13 @@ func _drive_job(index: int, cab: bool) -> void:
 	await _steps(40)
 	_expect(_race.phase == Dispatch.Phase.FINISHED, "Driven job finishes: %s (%s)" % [job.id, _pallet.position])
 	if _race.phase == Dispatch.Phase.FINISHED:
-		print("Delivered %s pickup in %s view." % [job.id, "cab" if cab else "chase"])
+		print("Delivered %s pickup in %s view in %.2f s." % [job.id, "cab" if cab else "chase", _race.elapsed])
 	var finished_time := _race.elapsed
 	await _steps(25)
 	_expect(is_equal_approx(_race.elapsed, finished_time), "Finish stops the clock")
 	var saved := ConfigFile.new()
 	_expect(saved.load(_race.best_path) == OK and saved.has_section_key("times", job.id), "Local best persisted per job")
+	_check_run_medal(saved, job.id, finished_time)
 
 
 func _drive_switchback(profile: int) -> void:
@@ -184,6 +195,10 @@ func _drive_switchback(profile: int) -> void:
 	await _steps(45)
 	_expect(_race.phase == Dispatch.Phase.FINISHED, "Completed Switchback with profile %d, pallet at %s" % [
 		profile, _pallet.position])
+	var run_time := _race.elapsed
+	var medal_file := ConfigFile.new()
+	medal_file.load(_race.best_path)
+	_check_run_medal(medal_file, job.id, run_time)
 	_expect(saved.load(_race.best_path) == OK and is_equal_approx(
 		float(saved.get_value("times", job.id, 0.0)), minf(previous, _race.elapsed)),
 		"Switchback time is saved")
@@ -198,7 +213,7 @@ func _drive_switchback(profile: int) -> void:
 	await _steps(3)
 	_expect(not _race.warehouse.has_node("SwitchbackRacks"), "Other jobs keep their original rack layout")
 	if _failures == 0:
-		print("Delivered Switchback with profile %d." % profile)
+		print("Delivered Switchback with profile %d in %.2f s." % [profile, run_time])
 
 
 func _check_delivery_rules() -> void:
@@ -314,3 +329,158 @@ func _expect(condition: bool, message: String) -> void:
 	if not condition:
 		_failures += 1
 		printerr(message)
+
+
+func _watch() -> void:
+	if _race.phase == Dispatch.Phase.RUNNING and _race.is_trial() and not paused:
+		_trace.append({"time": _race.elapsed, "truck": _truck.global_transform, "height": _race.mast.height,
+			"tilt": _race.mast.tilt, "pallet": _pallet.global_position})
+
+
+func _check_run_medal(saved: ConfigFile, id: String, time: float) -> void:
+	var profile: int = _truck.profile_index
+	var slot := "%s_%d" % [id, profile]
+	var medal := Dispatch.medal_for(id, profile, time)
+	_expect(_race._run_medal == medal, "Run medal %d matches the table for %s at %.2f s" % [_race._run_medal, slot, time])
+	_expect(int(saved.get_value("medals", slot, 0)) >= medal, "Best medal saved for " + slot)
+	_expect(_race.hud._medal_result.visible and _race.hud._result_text.text.begins_with(MedalArt.NAMES[medal]),
+		"Finish shows the medal: " + _race.hud._result_text.text)
+	if _race._new_best:
+		_best_traces[slot] = _trace.duplicate()
+		_expect(FileAccess.file_exists(_race.ghost_path(id, profile)), "New best saves a ghost for " + slot)
+	print("%s finished in %.2f s, %s." % [slot, time, MedalArt.NAMES[medal]])
+
+
+func _check_medal_table() -> void:
+	for profile: int in 2:
+		for id: String in Dispatch.MEDAL_TIMES:
+			var targets: Array = Dispatch.MEDAL_TIMES[id][profile]
+			_expect(targets[0] < targets[1] and targets[1] < targets[2], "Medal times rise from gold to bronze: " + id)
+			_expect(Dispatch.medal_for(id, profile, targets[0]) == MedalArt.GOLD
+				and Dispatch.medal_for(id, profile, targets[0] + 0.01) == MedalArt.SILVER
+				and Dispatch.medal_for(id, profile, targets[1] + 0.01) == MedalArt.BRONZE
+				and Dispatch.medal_for(id, profile, targets[2] + 0.01) == MedalArt.NONE,
+				"Medal limits for %s with truck %d" % [id, profile])
+	_expect(Dispatch.medal_for("practice_floor", 0, 1.0) == MedalArt.NONE, "Practice has no medals")
+
+
+func _check_ghost() -> void:
+	var slot := "floor_0"
+	var path := _race.ghost_path("floor", 0)
+	var run := TrialGhost.load_run(path)
+	var trace: Array = _best_traces.get(slot, [])
+	_expect(run.size() >= TrialGhost.STRIDE * 100 and not trace.is_empty(), "Floor ghost reloads with %d samples" % [
+		run.size() / TrialGhost.STRIDE])
+	print("Ghost file %s is %d bytes for %d samples." % [path.get_file(), FileAccess.get_file_as_bytes(path).size(),
+		run.size() / TrialGhost.STRIDE])
+	var replay := TrialGhost.new()
+	replay.samples = run
+	var worst := 0.0
+	for fraction: float in [0.15, 0.4, 0.65, 0.9]:
+		var point: Dictionary = trace[int(trace.size() * fraction)]
+		# The watcher runs before Dispatch adds this tick to the clock.
+		var pose := replay.pose_at(point.time + 1.0 / 60.0)
+		var gap: float = (pose.truck as Transform3D).origin.distance_to((point.truck as Transform3D).origin)
+		var turn: float = (pose.truck as Transform3D).basis.get_rotation_quaternion().angle_to(
+			(point.truck as Transform3D).basis.get_rotation_quaternion())
+		var load_gap: float = (pose.pallet as Transform3D).origin.distance_to(point.pallet)
+		worst = maxf(worst, gap)
+		_expect(gap < 0.04 and turn < 0.02 and load_gap < 0.04 and absf(pose.height - point.height) < 0.02
+			and absf(pose.tilt - point.tilt) < 0.01,
+			"Ghost follows the saved run at %.2f s: %.3f m, %.3f rad, pallet %.3f m" % [point.time, gap, turn, load_gap])
+	replay.free()
+	print("Ghost playback is within %.4f m of the recorded run." % worst)
+
+	_race.select_job(0)
+	await _steps(3)
+	_camera.set_cab_view(false)
+	_race.start_or_restart()
+	await _steps(90)
+	var ghost := _race.ghost
+	var expected := ghost.pose_at(_race.elapsed)
+	_expect(ghost.visible and ghost.truck_pivot().transform.origin.distance_to((expected.truck as Transform3D).origin) < 0.001,
+		"Ghost plays back in chase view on the next attempt")
+	# Ghost mast parts land where the real mast's parts would.
+	var mast = _race.mast
+	mast.height = 1.3
+	mast.tilt = 0.12
+	mast._update_shapes()
+	ghost.pose_mast(mast.height, mast.tilt, mast.side_shift, mast.half_spacing)
+	var pivots := ghost.mast_pivots()
+	var real: Array[Transform3D] = [mast.transform * mast._rails.transform,
+		mast.transform * mast._rails.transform * mast._middle_rails.transform * mast._inner_rails.transform,
+		mast.transform * mast._carriage.transform]
+	for chain: Node3D in mast._chains:
+		real.append(real[1] * chain.transform)
+	for tine: Node3D in mast._tines:
+		real.append(tine.transform)
+	real.append(mast._backrest.transform)
+	var matched := pivots.size() == real.size()
+	for index: int in mini(pivots.size(), real.size()):
+		matched = matched and pivots[index].transform.is_equal_approx(real[index])
+	_expect(matched, "Ghost mast pose matches the truck's mast")
+	_expect(ghost.get_child_count() > 0 and ghost.truck_pivot().get_child_count() > 10, "Ghost is built from the truck art")
+	var shadows := true
+	for part: Node in ghost.find_children("*", "MeshInstance3D", true, false):
+		shadows = shadows and (part as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF \
+			and (part as MeshInstance3D).material_override == TrialGhost.material()
+	_expect(shadows and ghost.find_children("*", "CollisionObject3D", true, false).is_empty(),
+		"Ghost has no shadows or collision and shares one material")
+
+	_race.hud._ghost.pressed.emit()
+	await _steps(2)
+	var options := ConfigFile.new()
+	options.load(_race.options_path)
+	_expect(not ghost.visible and not _race.ghost_enabled and options.get_value("play", "ghost", true) == false,
+		"Turning the ghost off hides it and saves the option")
+	_race.hud._ghost.pressed.emit()
+	await _steps(2)
+	_expect(ghost.visible, "Turning the ghost back on shows it")
+	_race.start_or_restart()
+	_camera.set_cab_view(true)
+	await _steps(20)
+	_expect(not ghost.visible, "Ghost hides in cab view while it is around the cab")
+	_camera.set_cab_view(false)
+	_race.hud.dispatch_pressed.emit()
+	await _steps(3)
+	_race.select_job(3)
+	await _steps(3)
+	_race.start_or_restart()
+	await _steps(20)
+	_expect(not ghost.visible and not ghost.has_run(), "Practice has no ghost")
+	_race.hud.dispatch_pressed.emit()
+	await _steps(3)
+
+
+func _check_old_best_file() -> void:
+	var path := "user://test-old-best-%d.cfg" % Time.get_ticks_usec()
+	var old := ConfigFile.new()
+	old.set_value("times", "floor", 21.0)
+	old.set_value("times", "raised", 30.0)
+	old.set_value("times", "yard", 50.0)
+	old.save(path)
+	var game := MAIN.instantiate()
+	game.best_path = path
+	game.options_path = _race.options_path
+	root.add_child(game)
+	_expect(game.best_medal("floor", 0) == MedalArt.GOLD and game.best_medal("floor", 1) == MedalArt.GOLD
+		and game.best_medal("raised", 0) == MedalArt.SILVER and game.best_medal("yard", 1) == MedalArt.NONE
+		and game.best_medal("switchback", 0) == MedalArt.NONE,
+		"Old best times file loads and earns medals from its times")
+	_expect(is_equal_approx(game.best_time("raised", 1), 30.0), "Old course time counts for each truck")
+	var saved := ConfigFile.new()
+	saved.load(path)
+	_expect(saved.get_value("medals", "raised_0", 0) == MedalArt.SILVER and saved.get_value("times", "floor") == 21.0,
+		"Medals from old times are saved next to them")
+	game.queue_free()
+	await _steps(2)
+	DirAccess.remove_absolute(path)
+
+
+func _clean_up() -> void:
+	var ghosts := _race.best_path.get_basename() + "_ghosts"
+	for file: String in DirAccess.get_files_at(ghosts):
+		DirAccess.remove_absolute(ghosts.path_join(file))
+	DirAccess.remove_absolute(ghosts)
+	DirAccess.remove_absolute(_race.best_path)
+	DirAccess.remove_absolute(_race.options_path)
