@@ -37,11 +37,15 @@ var delivered := 0
 var invoice: Dictionary = {}
 ## Hard contacts this shift, counted once per warning gap like the notices.
 var contacts := 0
+## Loads that left the forks and touched down outside their bay, even if picked up again.
+var drops := 0
 var _status: Array[LoadStatus] = []
 var _settled: Array[float] = []
 var _stamped: Array[bool] = []
 var _written_off: Array[String] = []
 var _carried: Array[bool] = []
+var _on_forks: Array[bool] = []
+var _dropped: Array[bool] = []
 var _notices: Array[Dictionary] = []
 var _notice_left := 0.0
 var _clock := 0.0
@@ -75,6 +79,8 @@ func prepare(active: bool) -> void:
 		_settled.append(0.0)
 		_stamped.append(false)
 		_carried.append(false)
+		_on_forks.append(false)
+		_dropped.append(false)
 
 
 func _label_load(load: Pallet, index: int) -> void:
@@ -122,6 +128,7 @@ func _update_deliveries(mast: Node3D, delta: float) -> void:
 			continue
 		if loads[index].tine_contact:
 			_carried[index] = true
+		_track_drop(index, half)
 		if (contract.get("ordered", false) and not previous_complete) \
 				or not Delivery.is_ready(loads[index], mast, contract.drops[index], half):
 			_stamped[index] = false
@@ -137,6 +144,20 @@ func _update_deliveries(mast: Node3D, delta: float) -> void:
 				_post(Notice.GOOD, "Load %d accepted · +%s" % [index + 1, Economy.money(int(contract.rate))],
 					_quality_tag(index))
 		previous_complete = _status[index] == LoadStatus.ACCEPTED
+
+
+func _track_drop(index: int, half: Vector2) -> void:
+	var load := loads[index]
+	# The pallet clears its touchdown point while it rides on the forks alone.
+	if load.tine_contact and not load.landing_from.is_finite():
+		_on_forks[index] = true
+	elif _on_forks[index] and load.landing_from.is_finite():
+		_on_forks[index] = false
+		var bay: Vector3 = contract.drops[index]
+		var at := load.landing_from - bay
+		if (absf(at.x) > half.x or absf(at.z) > half.y or absf(at.y) > 0.25) and not _dropped[index]:
+			_dropped[index] = true
+			drops += 1
 
 
 func next_stamp() -> int:
@@ -304,7 +325,7 @@ func settle(reason: String, elapsed: float, mast: Node3D) -> void:
 	_record_losses(elapsed)
 	_update_deliveries(mast, 0.0)
 	var labour := delivered * int(contract.rate)
-	var stars := Economy.grade(contract, delivered, _written_off.size(), elapsed, contacts)
+	var stars := Economy.grade(contract, delivered, drops, elapsed, contacts)
 	var bonus := Economy.shift_bonus(contract, stars, elapsed)
 	var turn_credit := 0
 	if delivered == load_count() and _written_off.is_empty():

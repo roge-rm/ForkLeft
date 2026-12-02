@@ -153,6 +153,7 @@ func _check_notices() -> void:
 	_expect(shift.delivered == 1 and notice.get("text") == "Load 1 accepted · +C$80"
 		and notice.get("kind") == Shift.Notice.GOOD,
 		"An accepted load shows its pay as a good notice, got %s" % notice)
+	_expect(shift.drops == 0, "Setting a load down in its bay is not a drop")
 	_expect(notice.get("tag") == "Clean set-down",
 		"A gentle set-down is tagged clean (impact %.2f, tag %s)" % [load.landing_impact, notice.get("tag")])
 	_expect(shift.earned() == 80 and "C$80 earned" in _game.hud._clock.text,
@@ -219,10 +220,6 @@ func _check_grades() -> void:
 	_expect_grade(3, 60, "A fast clean shift with no contacts earns three stars")
 	_expect("Grade bonus  C$60" in _game.hud._clock.text and _game.hud._invoice_stars.stars == 3
 		and not "Time bonus" in _game.hud._clock.text, "The invoice shows three stars and the grade bonus")
-	# Re-settle the same delivered shift as if the last load landed on the deadline.
-	_game.shift.settle("Order complete", graded.deadline, _game.mast)
-	_expect(_game.shift.invoice.get("stars") == 1 and _game.shift.invoice.get("bonus") == 0
-		and _game.shift.invoice.get("net") == 400, "Every load delivered on the deadline earns one star")
 
 	await _next_shift()
 	_game.shift.contract = graded
@@ -230,12 +227,29 @@ func _check_grades() -> void:
 	await _deliver(0, 5)
 	_expect_grade(2, 20, "A clean shift over the target earns two stars")
 
+	# Lift Load 1, set it back down on its pickup and then deliver everything.
+	await _next_shift()
+	_game.shift.contract = graded
+	await _pick_up_first_load()
+	_game.controls.brake = true
+	_game.controls.lift = -1.0
+	await _steps(60)
+	_game.controls.lift = 0.0
+	_game.controls.drive = -0.3
+	await _steps(40)
+	_game.controls.drive = 0.0
+	await _steps(10)
+	_expect(_game.shift.drops == 1 and _game.shift.delivered == 0, "Setting a load down outside its bay counts as a drop")
+	_game.elapsed = 120.0
+	await _deliver(0, 5)
+	_expect_grade(1, 0, "A fast shift with a recovered drop earns one star")
+
 	await _next_shift()
 	_game.shift.contract = graded
 	await _strike_rack()
 	_game.elapsed = 120.0
 	await _deliver(0, 5)
-	_expect_grade(2, 20, "A fast shift with a rack strike earns two stars")
+	_expect_grade(1, 0, "A fast shift with a rack strike earns one star")
 
 
 func _expect_grade(stars: int, bonus: int, description: String) -> void:

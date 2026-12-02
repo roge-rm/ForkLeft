@@ -147,14 +147,14 @@ static func target_seconds(offer: Dictionary) -> float:
 	return minf(brisk, floorf(offer.deadline * (1.0 - TARGET_DEADLINE_MARGIN) / 5.0) * 5.0)
 
 
-## Stars for a finished shift: 1 for every load delivered, 2 when also clean and inside the deadline,
-## 3 when also at or under the target with no hard contacts.
-static func grade(offer: Dictionary, delivered: int, written_off: int, elapsed: float, contacts: int) -> int:
+## Stars for a finished shift: 1 for every load delivered, 2 when also free of hard contacts
+## and dropped loads, 3 when also at or under the target.
+static func grade(offer: Dictionary, delivered: int, drops: int, elapsed: float, contacts: int) -> int:
 	if delivered < offer.pickups.size():
 		return 0
-	if written_off > 0 or elapsed >= offer.deadline:
+	if drops > 0 or contacts > 0:
 		return 1
-	if elapsed > offer.get("target", 0.0) or contacts > 0:
+	if elapsed > offer.get("target", 0.0):
 		return 2
 	return 3
 
@@ -163,7 +163,8 @@ static func grade(offer: Dictionary, delivered: int, written_off: int, elapsed: 
 static func shift_bonus(offer: Dictionary, stars: int, elapsed: float) -> int:
 	if graded(offer):
 		return offer.grade_bonus[stars]
-	if stars < 2:
+	# Old terms paid for every load delivered, whatever the handling.
+	if stars < 1:
 		return 0
 	var minutes_saved := floori(maxf(0.0, offer.deadline - elapsed + 0.00001) / 60.0)
 	return mini(minutes_saved * int(offer.bonus_rate), offer.bonus_cap)
