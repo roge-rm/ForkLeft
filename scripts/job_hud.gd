@@ -25,6 +25,7 @@ const Truck := preload("res://scripts/truck.gd")
 const ContractMap := preload("res://scripts/contract_map.gd")
 const ScreenInsets := preload("res://scripts/screen_insets.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
+const GradeStars := preload("res://scripts/grade_stars.gd")
 const DISPATCH_ART := preload("res://art/menu/dispatch-office.jpg")
 const FIRST_LESSON := 3
 const SWITCHBACK := 6
@@ -79,6 +80,10 @@ var _job_load: Label
 var _job_pay: Label
 var _job_brief: Label
 var _job_warning: Label
+var _job_best: HBoxContainer
+var _job_best_stars: GradeStars
+var _job_best_text: Label
+var _invoice_stars: GradeStars
 var _career_page := CareerPage.LOBBY
 var _office: TextureRect
 var _lobby_summary: Label
@@ -255,7 +260,18 @@ func _build_job_board(parent: Control) -> void:
 	var details := _column(card)
 	details.add_theme_constant_override("separation", 4)
 	_job_customer = _board_label(details, 14, BOARD_MUTED)
-	_job_title = _board_label(details, 25, TEXT_COLOUR)
+	var title_row := _row(details)
+	title_row.add_theme_constant_override("separation", 12)
+	_job_title = _board_label(title_row, 25, TEXT_COLOUR)
+	_job_title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_job_best = _row(title_row)
+	_job_best.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_job_best.add_theme_constant_override("separation", 7)
+	_job_best_text = _board_label(_job_best, 15, BOARD_MUTED)
+	_job_best_text.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_job_best_stars = GradeStars.new(16.0)
+	_job_best.add_child(_job_best_stars)
+	_job_best.hide()
 	_job_load = _board_label(details, 16, TEXT_COLOUR)
 	var preview := _row(details)
 	preview.add_theme_constant_override("separation", 10)
@@ -573,6 +589,10 @@ func _build_modal() -> void:
 	var column := _column(_panel(centre, MENU_COLOUR))
 	column.custom_minimum_size.x = 218
 	_modal_details = _column(column)
+	_invoice_stars = GradeStars.new(28.0)
+	_invoice_stars.gap = 5.0
+	_invoice_stars.hide()
+	_modal_details.add_child(_invoice_stars)
 	_pause = _button(column, "Resume")
 	_pause.pressed.connect(func() -> void: pause_pressed.emit())
 	_restart = _button(column, "Restart")
@@ -690,6 +710,8 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 	_race_header.visible = status == Status.ACTIVE
 	_modal.visible = status == Status.PAUSE or status == Status.RESULTS
 	_objective.text = objective
+	var graded := Economy.graded(contract)
+	_invoice_stars.visible = status == Status.RESULTS and invoice.has("stars")
 	match status:
 		Status.DISPATCH:
 			_select_tab(PAID_SHIFT)
@@ -698,8 +720,13 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 			_objective.show()
 			_clock.show()
 			_action.text = "Start shift"
-			_clock.text = "%d pallets · %d min · $%d per accepted load\nClean finish $%d/min up to $%d · $%d per write-off" % [
-				total, int(contract.deadline) / 60, contract.rate, contract.bonus_rate, contract.bonus_cap, contract.loss]
+			if graded:
+				_clock.text = "%d pallets · %d min · target %s · $%d per accepted load\n3 stars pay $%d · $%d per write-off" % [
+					total, int(contract.deadline) / 60, _short_time(contract.target), contract.rate,
+					contract.grade_bonus[3], contract.loss]
+			else:
+				_clock.text = "%d pallets · %d min · $%d per accepted load\nClean finish $%d/min up to $%d · $%d per write-off" % [
+					total, int(contract.deadline) / 60, contract.rate, contract.bonus_rate, contract.bonus_cap, contract.loss]
 		Status.ACTIVE, Status.PAUSE:
 			var seconds := ceili(remaining)
 			_clock.text = "%d / %d delivered · %d:%02d left" % [delivered, total, seconds / 60, seconds % 60]
@@ -709,10 +736,13 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 			_objective.text = "Shift invoice"
 			if invoice.has("day"):
 				_objective.text = "Day %d invoice · %s" % [invoice.day, invoice.customer]
-			var lines := PackedStringArray([
-				"%s · %d / %d delivered" % [invoice.reason, delivered, total],
-				"Labour  %s    Time bonus  %s" % [_money(invoice.labour), _money(invoice.bonus)],
-			])
+			var lines := PackedStringArray(["%s · %d / %d delivered" % [invoice.reason, delivered, total]])
+			if invoice.has("stars"):
+				_invoice_stars.stars = invoice.stars
+				lines.append("Time  %s    Target  %s" % [_short_time(invoice.time), _short_time(invoice.target)])
+				lines.append("Labour  %s    Grade bonus  %s" % [_money(invoice.labour), _money(invoice.bonus)])
+			else:
+				lines.append("Labour  %s    Time bonus  %s" % [_money(invoice.labour), _money(invoice.bonus)])
 			if invoice.has("callout"):
 				lines.append("Call-out  " + _money(invoice.callout))
 				lines.append("Running  %s    Transport  %s" % [_money(-invoice.running), _money(-invoice.transport)])
@@ -817,8 +847,18 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 		var gross: int = total * contract.rate + int(contract.get("callout", 0))
 		_job_pay.text = "%s gross" % _money(gross)
 		_career_note.text = "%s · %s/load" % [truck_name, _money(contract.rate)]
-	_career_note.text += "\nClean bonus up to %s\n%s/write-off · %s max charge" % [
-		_money(contract.bonus_cap), _money(contract.loss), _money(contract.loss * total)]
+	if Economy.graded(contract):
+		_career_note.text += "\nTarget %s · 3 stars pay %s" % [_short_time(contract.target), _money(contract.grade_bonus[3])]
+	else:
+		_career_note.text += "\nClean bonus up to " + _money(contract.bonus_cap)
+	_career_note.text += "\n%s/write-off · %s max charge" % [_money(contract.loss), _money(contract.loss * total)]
+	var record: Dictionary = career.best(contract) if Economy.graded(contract) else {}
+	_job_best.visible = not record.is_empty()
+	if _job_best.visible:
+		_job_best_stars.stars = record.stars
+		_job_best_text.text = "Best: %d %s" % [record.stars, "star" if record.stars == 1 else "stars"]
+		if record.has("time"):
+			_job_best_text.text += ", " + _short_time(record.time)
 	if contract.get("dock_check_in", false) and quote.get("truck", career.truck()) == Truck.STAND_UP:
 		_career_note.text += "\n%s clean dock credit" % _money(90 if not quote.is_empty() else Contracts.DOCK_TURN_CREDIT)
 	_job_brief.text = career.customer_note(contract)
@@ -937,6 +977,8 @@ func _move_details(status: Status) -> void:
 		target = _race_details
 	_objective.reparent(target, false)
 	_clock.reparent(target, false)
+	if target == _modal_details:
+		_modal_details.move_child(_invoice_stars, 1)
 	var alignment := HORIZONTAL_ALIGNMENT_LEFT if status == Status.ACTIVE else HORIZONTAL_ALIGNMENT_CENTER
 	_objective.horizontal_alignment = alignment
 	_objective.show()
@@ -994,6 +1036,11 @@ func _job_button(parent: Control, caption: String, group: ButtonGroup, index: in
 	button.button_group = group
 	button.pressed.connect(func() -> void: job_selected.emit(index))
 	return button
+
+
+func _short_time(seconds: float) -> String:
+	var whole := floori(seconds)
+	return "%d:%02d" % [whole / 60, whole % 60]
 
 
 func _format_time(seconds: float) -> String:

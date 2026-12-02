@@ -7,6 +7,8 @@ const Contracts := preload("res://scripts/contracts.gd")
 const Delivery := preload("res://scripts/delivery.gd")
 const Truck := preload("res://scripts/truck.gd")
 const Dispatch := preload("res://scripts/dispatch.gd")
+const Economy := preload("res://scripts/career_economy.gd")
+const HUD := preload("res://scripts/job_hud.gd")
 
 var _failures := 0
 var _path := "user://generated-career-%d.cfg" % Time.get_ticks_usec()
@@ -20,6 +22,7 @@ func _run() -> void:
 	_check_boards()
 	_check_legacy()
 	await _play()
+	await _old_terms()
 	await _ordered_dock()
 	for path: String in [_path, _path + ".legacy", _path + ".options", _path + ".record"]:
 		DirAccess.remove_absolute(path)
@@ -152,6 +155,18 @@ func _play() -> void:
 		await _steps(50)
 		_expect(game.phase == Dispatch.Phase.FINISHED and game.career.pending_invoice().labour == job.pickups.size() * job.rate,
 			"Generated Cedar shift settles through the ordinary invoice")
+		var receipt: Dictionary = game.career.pending_invoice()
+		_expect(Economy.graded(job) and receipt.get("stars") == 3 and receipt.bonus == job.grade_bonus[3]
+			and "Grade bonus" in game.hud._clock.text, "A fast clean generated shift earns three stars, got %s" % receipt)
+		var record := Career.new(_path).best(job)
+		_expect(record.get("stars") == 3 and record.get("time", INF) <= receipt.time + 0.001,
+			"The best grade and time save for the job family and site, got %s" % record)
+		game.hud.show_career(game.career, job, HUD.Status.DISPATCH, "", true)
+		_expect(game.hud._job_best.visible and game.hud._job_best_stars.stars == 3
+			and game.hud._job_best_text.text == "Best: 3 stars, " + game.hud._short_time(record.get("time", 0.0))
+			and "Target %s · 3 stars pay" % game.hud._short_time(job.target) in game.hud._career_note.text,
+			"The job card shows the target, three-star bonus and best grade, got %s / %s" % [
+				game.hud._job_best_text.text, game.hud._career_note.text])
 		await _close(game)
 		game = await _open()
 		_expect(game.phase == Dispatch.Phase.FINISHED and game.shift.contract == job
@@ -165,6 +180,67 @@ func _play() -> void:
 		_expect(JobBoard.site_of(game.shift.contract) == JobBoard.CEDAR and game.shift.contract.signature != first.signature,
 			"The same site has a different handling job")
 	await _close(game)
+
+
+# A 0.15.0 board priced with the per-minute bonus keeps it through booking, reopening and the invoice.
+func _old_terms() -> void:
+	var path := _path + ".terms"
+	var career := Career.new(path)
+	var save := ConfigFile.new()
+	save.load(path)
+	var state: Dictionary = save.get_value("career", "state")
+	for offer: Dictionary in state.board.values():
+		var gross: int = offer.callout + offer.rate * offer.pickups.size()
+		for field: String in ["terms", "target", "grade_bonus"]:
+			offer.erase(field)
+		offer.bonus_rate = maxi(5, roundi(gross / 100.0))
+		offer.bonus_cap = offer.bonus_rate * 4
+	save.set_value("career", "state", state)
+	_expect(save.save(path) == OK, "Write a board with the old bonus terms")
+	career = Career.new(path)
+	var id: String = career.offers()[0]
+	var old: Dictionary = career.contract_for(id).duplicate(true)
+	_expect(career.error == OK and not Economy.graded(old) and career.best(old).is_empty(),
+		"A save without grades or records opens unchanged")
+	_expect(career.accept(id, true) == OK, "Book an old-terms shift")
+	var game := Main.instantiate() as Dispatch
+	game.career_path = path
+	game.options_path = path + ".options"
+	game.best_path = path + ".record"
+	root.add_child(game)
+	await _steps(6)
+	_expect(game.career.accepted() == id and game.shift.contract == old, "The booked old-terms shift reopens unchanged")
+	game.hud.show_career(game.career, old, HUD.Status.DISPATCH, "", true)
+	_expect("Clean bonus up to" in game.hud._career_note.text and not game.hud._job_best.visible,
+		"The old-terms card keeps its clean bonus line")
+	game.start_or_restart()
+	await _steps(15)
+	game.elapsed = old.deadline - 150.0
+	for index: int in game.shift.loads.size():
+		Delivery.reset_body(game.shift.loads[index], old.drops[index] + Vector3.UP * 0.002, false)
+	await _steps(50)
+	var receipt := game.career.pending_invoice()
+	var bonus := mini(2 * int(old.bonus_rate), int(old.bonus_cap))
+	_expect(game.phase == Dispatch.Phase.FINISHED and receipt.get("bonus") == bonus and not receipt.has("stars")
+		and "Time bonus" in game.hud._clock.text and not game.hud._invoice_stars.visible,
+		"The old-terms shift pays its per-minute bonus, got %s" % receipt)
+	await _close(game)
+	game = Main.instantiate() as Dispatch
+	game.career_path = path
+	game.options_path = path + ".options"
+	game.best_path = path + ".record"
+	root.add_child(game)
+	await _steps(6)
+	_expect(game.phase == Dispatch.Phase.FINISHED and game.shift.invoice.get("bonus") == bonus
+		and "Time bonus" in game.hud._clock.text and game.career.best(old).is_empty(),
+		"The pending old-terms invoice reopens with its bonus")
+	game.hud._dispatch_exit.pressed.emit()
+	await _steps(6)
+	_expect(game.career.offers().all(func(next: String) -> bool: return Economy.graded(game.career.contract_for(next))),
+		"The next board uses the grade terms")
+	await _close(game)
+	for suffix: String in ["", ".options", ".record"]:
+		DirAccess.remove_absolute(path + suffix)
 
 
 func _ordered_dock() -> void:

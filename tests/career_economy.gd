@@ -20,6 +20,7 @@ func _run() -> void:
 	for seed_value: int in [62, 193, 561]:
 		for strategy: String in ["cautious", "highest_net", "keep_mini", "damage"]:
 			_simulate(seed_value, strategy)
+	_check_grades()
 	_check_migration()
 	await _check_rental()
 	if _failures == 0:
@@ -93,6 +94,49 @@ func _simulate(seed_value: int, strategy: String) -> void:
 			_expect(compact_day in range(8, 14) and career.cash() > 0, "Recover after three written-off shifts")
 	print("%s seed %d: Compact after %d shifts, Reach after %d" % [strategy, seed_value, compact_day, specialist_day])
 	DirAccess.remove_absolute(path)
+
+
+func _check_grades() -> void:
+	var fleet := [Truck.STARTER, Truck.COMPACT, Truck.COUNTERBALANCE, Truck.REACH, Truck.PNEUMATIC,
+		Truck.ROUGH_NIMBLE, Truck.ROUGH_HEAVY, Truck.STAND_UP, Truck.INDUSTRIAL, Truck.HANDLER]
+	var seen := {}
+	var recent := []
+	var checked := 0
+	var late := 0
+	for day: int in range(1, 121):
+		for offer: Dictionary in JobBoard.generate(day, 7731, fleet if day > 40 else [Truck.STARTER], day > 5, seen, recent).values():
+			Economy.price_offer(offer)
+			checked += 1
+			if not Economy.graded(offer) or offer.target >= offer.deadline or offer.target <= 0.0:
+				late += 1
+				if late <= 3:
+					push_error("%s target %.0f s against a %.0f s deadline" % [offer.family, offer.target, offer.deadline])
+	_expect(checked > 500 and late == 0, "Every new offer has a target inside its deadline")
+
+	var offer: Dictionary = JobBoard.generate(1, 62, [Truck.STARTER], false, {}, []).values()[0]
+	Economy.price_offer(offer)
+	var gross: int = offer.callout + offer.rate * offer.pickups.size()
+	_expect(offer.grade_bonus == [0, 0, roundi(gross * 0.05), roundi(gross * 0.15)] and offer.bonus_cap == offer.grade_bonus[3],
+		"Grade bonus pays nothing, nothing, 5%% and 15%% of gross (%s on %d)" % [offer.grade_bonus, gross])
+	var count: int = offer.pickups.size()
+	var target: float = offer.target
+	_expect(Economy.grade(offer, count - 1, 1, 60.0, 0) == 0, "A missing load earns no stars")
+	_expect(Economy.grade(offer, count, 0, offer.deadline, 0) == 1, "Finishing on the deadline earns one star")
+	_expect(Economy.grade(offer, count, 0, target + 1.0, 0) == 2, "Clean and over the target earns two stars")
+	_expect(Economy.grade(offer, count, 0, target, 1) == 2, "A hard contact holds a fast shift at two stars")
+	_expect(Economy.grade(offer, count, 0, target, 0) == 3, "Clean, on target and no contacts earns three stars")
+	for stars: int in 4:
+		_expect(Economy.shift_bonus(offer, stars, target) == offer.grade_bonus[stars], "Grade bonus for %d stars" % stars)
+
+	# Terms quoted before grading keep the per-minute bonus.
+	var old := offer.duplicate(true)
+	for field: String in ["terms", "target", "grade_bonus"]:
+		old.erase(field)
+	old.bonus_rate = 9
+	old.bonus_cap = 36
+	_expect(not Economy.graded(old) and Economy.shift_bonus(old, 2, old.deadline - 150.0) == 18
+		and Economy.shift_bonus(old, 3, 10.0) == 36 and Economy.shift_bonus(old, 0, 10.0) == 0,
+		"Old terms pay per minute saved up to the cap")
 
 
 func _check_migration() -> void:

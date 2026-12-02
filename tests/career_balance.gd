@@ -49,6 +49,9 @@ var family_minutes := {}
 var shortest := {}
 var longest := {}
 var worst_writeoff := {}
+var stars := {}
+var late_targets := 0
+var target_share := [INF, 0.0]
 
 
 func _initialize() -> void:
@@ -76,7 +79,10 @@ func _initialize() -> void:
 	print("Worst net ", JSON.stringify(shortest))
 	print("Best net ", JSON.stringify(longest))
 	print("Worst full write-off ", JSON.stringify(worst_writeoff))
-	quit(int(repeated + invalid + dead_days > 0))
+	print("Stars ", JSON.stringify(stars))
+	print("Targets ", JSON.stringify({"scale": Economy.TARGET_SCALE, "not_under_deadline": late_targets,
+		"lowest_share_of_deadline": target_share[0], "highest_share_of_deadline": target_share[1]}))
+	quit(int(repeated + invalid + dead_days + late_targets > 0))
 
 
 func _simulate(strategy: String, seed_value: int) -> void:
@@ -133,7 +139,11 @@ func _simulate(strategy: String, seed_value: int) -> void:
 			var total: int = offer.pickups.size()
 			var written_off: int = Economy.settlement(offer, preview, 0, 0, 0, total * offer.loss).net
 			worst_writeoff[offer.family] = mini(worst_writeoff.get(offer.family, written_off), written_off)
-			var minutes := _minutes(offer)
+			var minutes := Economy.estimated_seconds(offer) / 60.0
+			var share: float = offer.target / offer.deadline
+			target_share = [minf(target_share[0], share), maxf(target_share[1], share)]
+			if not Economy.graded(offer) or offer.target >= offer.deadline:
+				late_targets += 1
 			var rate: float = preview.net / minutes
 			if not family_minutes.has(offer.family):
 				family_minutes[offer.family] = [0, 0.0]
@@ -187,7 +197,9 @@ func _simulate(strategy: String, seed_value: int) -> void:
 			lost = count if day in [1, 2, 5] or day % 13 == 0 else (1 if day % 5 == 0 else 0)
 			damaged += int(lost > 0)
 		var quote := game.quote(selected)
-		var bonus: int = offer.bonus_cap if strategy == "highest_net" else 0
+		var grade := _grade(strategy, day, lost)
+		var bonus: int = offer.grade_bonus[grade]
+		_count_stars(strategy, grade)
 		var charges: int = offer.loss * lost
 		var expected := Economy.settlement(offer, quote, count - lost, bonus, 0, charges)
 		var cash := game.cash()
@@ -349,15 +361,20 @@ func _payback() -> Dictionary:
 	return result
 
 
-func _minutes(offer: Dictionary) -> float:
-	var seconds := 40.0
-	for index: int in offer.pickups.size():
-		var from: Vector3 = offer.pickups[index]
-		var to: Vector3 = offer.drops[index]
-		seconds += 45.0 + Vector2(from.x, from.z).distance_to(Vector2(to.x, to.z)) * 1.5
-		seconds += (from.y + to.y) * 12.0
-	seconds += 20.0 * offer.pickups.size() if offer.get("dock_check_in", false) or offer.get("stack", false) else 0.0
-	return seconds / 60.0
+# Simulated grades: the high-net player works fast and clean for three stars. Careful players
+# take two stars and beat the target one shift in four. Lost stock earns nothing.
+func _grade(strategy: String, day: int, lost: int) -> int:
+	if lost > 0:
+		return 0
+	if strategy == "highest_net" or day % 4 == 0:
+		return 3
+	return 2
+
+
+func _count_stars(strategy: String, grade: int) -> void:
+	if not stars.has(strategy):
+		stars[strategy] = [0, 0, 0, 0]
+	stars[strategy][grade] += 1
 
 
 func _specialist_families() -> Dictionary:

@@ -35,6 +35,8 @@ var contract := Contracts.RECEIVING
 var loads: Array[Pallet] = []
 var delivered := 0
 var invoice: Dictionary = {}
+## Hard contacts this shift, counted once per warning gap like the notices.
+var contacts := 0
 var _status: Array[LoadStatus] = []
 var _settled: Array[float] = []
 var _stamped: Array[bool] = []
@@ -44,6 +46,7 @@ var _notices: Array[Dictionary] = []
 var _notice_left := 0.0
 var _clock := 0.0
 var _last_warning := -INF
+var _last_contact := -INF
 
 
 func load_count() -> int:
@@ -164,6 +167,9 @@ func notice() -> Dictionary:
 
 func warn(kind: String) -> void:
 	if WARNINGS.has(kind):
+		if _clock - _last_contact >= WARNING_GAP:
+			contacts += 1
+			_last_contact = _clock
 		_post(Notice.WARNING, WARNINGS[kind])
 
 
@@ -298,11 +304,10 @@ func settle(reason: String, elapsed: float, mast: Node3D) -> void:
 	_record_losses(elapsed)
 	_update_deliveries(mast, 0.0)
 	var labour := delivered * int(contract.rate)
-	var bonus := 0
+	var stars := Economy.grade(contract, delivered, _written_off.size(), elapsed, contacts)
+	var bonus := Economy.shift_bonus(contract, stars, elapsed)
 	var turn_credit := 0
 	if delivered == load_count() and _written_off.is_empty():
-		var minutes_saved := floori(maxf(0.0, contract.deadline - elapsed + 0.00001) / 60.0)
-		bonus = mini(minutes_saved * int(contract.bonus_rate), contract.bonus_cap)
 		if contract.get("dock_check_in", false) and mast.get_parent().profile_index == Truck.STAND_UP:
 			turn_credit = 90 if not quote.is_empty() else Contracts.DOCK_TURN_CREDIT
 	var charges := _written_off.size() * int(contract.loss)
@@ -311,6 +316,8 @@ func settle(reason: String, elapsed: float, mast: Node3D) -> void:
 		"bonus": bonus, "charges": charges, "net": labour + bonus + turn_credit - charges,
 		"losses": _written_off.duplicate(),
 	}
+	if Economy.graded(contract):
+		invoice.merge({"stars": stars, "time": elapsed, "target": contract.target})
 	if not quote.is_empty():
 		invoice.merge(Economy.settlement(contract, quote, delivered, bonus, turn_credit, charges), true)
 	if turn_credit > 0:

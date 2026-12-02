@@ -105,10 +105,11 @@ func _run() -> void:
 	await _check_mini_balance()
 	await _next_shift()
 	await _check_notices()
+	await _check_grades()
 
 	DirAccess.remove_absolute(_game.options_path)
 	if _failures == 0:
-		print("Paid shift passed: ramp travel, tip, pause, delivery IDs, recovery, five invoices and shift notices.")
+		print("Paid shift passed: ramp travel, tip, pause, delivery IDs, recovery, five invoices, shift notices and grades.")
 	quit(mini(_failures, 1))
 
 
@@ -194,6 +195,54 @@ func _check_notices() -> void:
 	await _strike_rack()
 	_expect(_warnings == warned + 1 and _game.phase == Dispatch.Phase.RUNNING,
 		"A second strike straight after stays quiet, got %d warnings" % (_warnings - warned))
+	_expect(shift.contacts == 1, "Two strikes close together count as one hard contact, got %d" % shift.contacts)
+
+
+func _check_grades() -> void:
+	var graded := _game.shift.contract.duplicate(true)
+	graded.merge({"terms": 1, "target": 300.0, "grade_bonus": [0, 0, 20, 60], "bonus_rate": 0, "bonus_cap": 60}, true)
+	# The notice shift has a write-off and a rack strike, so it earns nothing.
+	_game.shift.contract = graded
+	_game.hud.pause_pressed.emit()
+	_game.hud.clock_out_pressed.emit()
+	await _steps(3)
+	_expect_grade(0, 0, "A shift with a load missing earns no stars")
+	_expect("Grade bonus  C$0" in _game.hud._clock.text and "Target  5:00" in _game.hud._clock.text
+		and _game.hud._invoice_stars.visible and _game.hud._invoice_stars.stars == 0,
+		"The invoice shows empty stars, the target and the grade bonus, got %s" % _game.hud._clock.text)
+
+	await _next_shift()
+	_expect(not _game.hud._invoice_stars.visible, "Stars hide during a shift")
+	_game.shift.contract = graded
+	_game.elapsed = 120.0
+	await _deliver(0, 5)
+	_expect_grade(3, 60, "A fast clean shift with no contacts earns three stars")
+	_expect("Grade bonus  C$60" in _game.hud._clock.text and _game.hud._invoice_stars.stars == 3
+		and not "Time bonus" in _game.hud._clock.text, "The invoice shows three stars and the grade bonus")
+	# Re-settle the same delivered shift as if the last load landed on the deadline.
+	_game.shift.settle("Order complete", graded.deadline, _game.mast)
+	_expect(_game.shift.invoice.get("stars") == 1 and _game.shift.invoice.get("bonus") == 0
+		and _game.shift.invoice.get("net") == 400, "Every load delivered on the deadline earns one star")
+
+	await _next_shift()
+	_game.shift.contract = graded
+	_game.elapsed = 420.0
+	await _deliver(0, 5)
+	_expect_grade(2, 20, "A clean shift over the target earns two stars")
+
+	await _next_shift()
+	_game.shift.contract = graded
+	await _strike_rack()
+	_game.elapsed = 120.0
+	await _deliver(0, 5)
+	_expect_grade(2, 20, "A fast shift with a rack strike earns two stars")
+
+
+func _expect_grade(stars: int, bonus: int, description: String) -> void:
+	var invoice: Dictionary = _game.shift.invoice
+	_expect(_game.phase == Dispatch.Phase.FINISHED and invoice.get("stars") == stars and invoice.get("bonus") == bonus
+		and invoice.get("target") == 300.0 and invoice.get("time") is float,
+		"%s, got %s" % [description, invoice])
 
 
 func _strike_rack() -> void:

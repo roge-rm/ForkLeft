@@ -196,6 +196,13 @@ func _valid_generated(value: Variant, id: String) -> bool:
 	for field: String in ["mass", "deadline"]:
 		if not value.get(field) is float or not is_finite(value[field]) or value[field] <= 0.0:
 			return false
+	if value.has("terms"):
+		var bonus: Variant = value.get("grade_bonus")
+		if value.terms != Economy.GRADE_TERMS or not value.get("target") is float \
+				or not (value.target > 0.0 and value.target < value.deadline) \
+				or not bonus is Array or bonus.size() != Economy.GRADE_SHARE.size() \
+				or not bonus.all(func(amount: Variant) -> bool: return amount is int and amount >= 0):
+			return false
 	if not value.get("pickups") is Array or not value.get("drops") is Array or not value.get("numbers") is Array:
 		return false
 	var count: int = value.pickups.size()
@@ -213,7 +220,7 @@ func _valid(state: Dictionary) -> bool:
 		and state.get("receipts") is Array and state.receipts.all(_valid_receipt) \
 		and state.get("invoice_pending") is bool \
 		and (not state.invoice_pending or not state.receipts.is_empty()) \
-		and _valid_board(state) and _valid_fleet(state) and _valid_economy(state) \
+		and _valid_board(state) and _valid_fleet(state) and _valid_economy(state) and _valid_bests(state) \
 		and (not state.invoice_pending or not _contract_for(state, state.receipts.back().contract).is_empty())
 
 
@@ -240,6 +247,14 @@ func _valid_economy(state: Dictionary) -> bool:
 	return (booking.rental == 0) == owned and booking.transport == contract.transport \
 		and booking.gross == contract.callout + contract.rate * contract.pickups.size() \
 		and booking.net == booking.gross - booking.rental - booking.running - booking.transport
+
+
+func _valid_bests(state: Dictionary) -> bool:
+	var bests: Variant = state.get("bests", {})
+	return bests is Dictionary and bests.keys().all(func(key: Variant) -> bool:
+		var best: Variant = bests[key]
+		return key is String and best is Dictionary and best.get("stars") is int and best.stars in range(4) \
+			and best.get("time", 0.0) is float)
 
 
 func _valid_fleet(state: Dictionary) -> bool:
@@ -415,6 +430,28 @@ func pending_invoice() -> Dictionary:
 	return _state.receipts.back() if _state.invoice_pending else {}
 
 
+static func best_key(contract: Dictionary) -> String:
+	return "%s@%s" % [contract.get("family", contract.get("id", "")), JobBoard.site_of(contract)]
+
+
+## Best stars and fastest complete time for this job family and site, or empty before a graded shift.
+func best(contract: Dictionary) -> Dictionary:
+	return _state.get("bests", {}).get(best_key(contract), {})
+
+
+func _record_best(state: Dictionary, contract: Dictionary, receipt: Dictionary) -> void:
+	var key := best_key(contract)
+	var bests: Dictionary = state.get("bests", {})
+	var previous: Dictionary = bests.get(key, {})
+	var record := {"stars": maxi(previous.get("stars", 0), receipt.stars)}
+	if previous.has("time"):
+		record.time = previous.time
+	if receipt.stars > 0:
+		record.time = minf(record.get("time", INF), float(receipt.time))
+	bests[key] = record
+	state.bests = bests
+
+
 func cedar_progress() -> int:
 	return _cedar_progress(_state.receipts)
 
@@ -477,6 +514,8 @@ func settle(id: String, shift_day: int, invoice: Dictionary) -> Error:
 		receipt.merge(Economy.settlement(contract, booking, receipt.delivered, receipt.bonus,
 			receipt.get("turn_credit", 0), receipt.charges), true)
 	next.erase("booking")
+	if Economy.graded(contract) and receipt.get("stars") is int and receipt.get("time") is float:
+		_record_best(next, contract, receipt)
 	next.invoice_shift = contract if next.board.has(id) else {}
 	next.receipts.append(receipt)
 	next.day += 1

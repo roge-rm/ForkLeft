@@ -6,6 +6,15 @@ const Truck := preload("res://scripts/truck.gd")
 const VERSION := 1
 const LEGACY_WALLET_MULTIPLIER := 4
 const MINI_TRADE := 5500
+# Offers carrying these terms pay a grade bonus against a target time.
+# Offers without them keep the per-minute clean bonus they were quoted with.
+const GRADE_TERMS := 1
+# Share of quoted gross paid for zero, one, two and three stars.
+const GRADE_SHARE: Array[float] = [0.0, 0.0, 0.05, 0.15]
+# Target time as a share of the estimated careful time. Tune after timing real shifts on a phone.
+const TARGET_SCALE := 0.85
+# Every target leaves at least this share of the deadline unused.
+const TARGET_DEADLINE_MARGIN := 0.2
 # Purchase price, first dealer day, rental per shift, running cost.
 const STOCK := {
 	Truck.STARTER: [0, 1, 0, 40],
@@ -103,13 +112,61 @@ static func price_offer(offer: Dictionary) -> void:
 	offer.callout = callout
 	offer.rate = (gross - callout) / count
 	offer.transport = transport
-	offer.bonus_rate = maxi(5, roundi(gross / 100.0))
-	offer.bonus_cap = offer.bonus_rate * 4
+	var quoted: int = callout + offer.rate * count
+	offer.terms = GRADE_TERMS
+	offer.target = target_seconds(offer)
+	offer.grade_bonus = GRADE_SHARE.map(func(share: float) -> int: return roundi(quoted * share))
+	offer.bonus_rate = 0
+	offer.bonus_cap = offer.grade_bonus[3]
 	# A write-off loses both labour and stock value. Cap total exposure per shift.
 	offer.loss = mini(roundi(offer.rate * (0.55 if offer.has("damage_speed") else 0.40)),
 		maxi(0, (callout + 400 - transport) / count))
 	if offer.get("truck_required") == Truck.INDUSTRIAL or offer.get("cargo_kind") == "container":
 		offer.loss = mini(850, roundi(offer.rate * 0.24))
+
+
+static func graded(offer: Dictionary) -> bool:
+	return offer.get("terms", 0) == GRADE_TERMS
+
+
+## Careful time for a shift: travel between pickup and bay, lift height and check-in stamps.
+static func estimated_seconds(offer: Dictionary) -> float:
+	var seconds := 40.0
+	for index: int in offer.pickups.size():
+		var from: Vector3 = offer.pickups[index]
+		var to: Vector3 = offer.drops[index]
+		seconds += 45.0 + Vector2(from.x, from.z).distance_to(Vector2(to.x, to.z)) * 1.5
+		seconds += (from.y + to.y) * 12.0
+	seconds += 20.0 * offer.pickups.size() if offer.get("dock_check_in", false) or offer.get("stack", false) else 0.0
+	return seconds
+
+
+## Target time in whole five seconds, always inside the deadline.
+static func target_seconds(offer: Dictionary) -> float:
+	var brisk := ceilf(estimated_seconds(offer) * TARGET_SCALE / 5.0) * 5.0
+	return minf(brisk, floorf(offer.deadline * (1.0 - TARGET_DEADLINE_MARGIN) / 5.0) * 5.0)
+
+
+## Stars for a finished shift: 1 for every load delivered, 2 when also clean and inside the deadline,
+## 3 when also at or under the target with no hard contacts.
+static func grade(offer: Dictionary, delivered: int, written_off: int, elapsed: float, contacts: int) -> int:
+	if delivered < offer.pickups.size():
+		return 0
+	if written_off > 0 or elapsed >= offer.deadline:
+		return 1
+	if elapsed > offer.get("target", 0.0) or contacts > 0:
+		return 2
+	return 3
+
+
+## Bonus for a finished shift under the terms the offer was quoted with.
+static func shift_bonus(offer: Dictionary, stars: int, elapsed: float) -> int:
+	if graded(offer):
+		return offer.grade_bonus[stars]
+	if stars < 2:
+		return 0
+	var minutes_saved := floori(maxf(0.0, offer.deadline - elapsed + 0.00001) / 60.0)
+	return mini(minutes_saved * int(offer.bonus_rate), offer.bonus_cap)
 
 
 static func equipment_quote(offer: Dictionary, profile: int, rented: bool) -> Dictionary:
