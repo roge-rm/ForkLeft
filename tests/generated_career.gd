@@ -9,6 +9,7 @@ const Truck := preload("res://scripts/truck.gd")
 const Dispatch := preload("res://scripts/dispatch.gd")
 const Economy := preload("res://scripts/career_economy.gd")
 const HUD := preload("res://scripts/job_hud.gd")
+const Clients := preload("res://scripts/clients.gd")
 
 var _failures := 0
 var _path := "user://generated-career-%d.cfg" % Time.get_ticks_usec()
@@ -22,10 +23,12 @@ func _run() -> void:
 	_check_boards()
 	_check_legacy()
 	_check_easy_days()
+	_check_standing()
+	_check_priority_boards()
 	await _play()
 	await _old_terms()
 	await _ordered_dock()
-	for path: String in [_path, _path + ".legacy", _path + ".options", _path + ".record", _path + ".easy"]:
+	for path: String in [_path, _path + ".legacy", _path + ".options", _path + ".record", _path + ".easy", _path + ".standing"]:
 		DirAccess.remove_absolute(path)
 	if _failures == 0:
 		print("Generated career passed: diverse saved boards, old bookings, Dispatch, shift restart and invoice.")
@@ -204,6 +207,14 @@ func _play() -> void:
 		_expect(game.phase == Dispatch.Phase.FINISHED and game.career.pending_invoice().labour == job.pickups.size() * job.rate,
 			"Generated Cedar shift settles through the ordinary invoice")
 		var receipt: Dictionary = game.career.pending_invoice()
+		_expect(receipt.get("standing_moved") == [2 + attempt, 3 + attempt]
+			and game.career.standing(receipt.customer) == 3 + attempt
+			and "standing up to %d" % (3 + attempt) in game.hud._clock.text,
+			"A three-star shift raises the client's standing and the invoice says so, got %s" % [receipt.get("standing_moved")])
+		var notes := game.career.todays_messages()
+		_expect(not notes.is_empty() and notes.size() <= 2 and notes[0].kind == ("priority" if attempt == 0 else "thanks")
+			and Clients.FOREMEN[receipt.customer] in notes[0].from,
+			"The client sends a note after three stars, got %s" % [notes])
 		_expect(Economy.graded(job) and receipt.get("stars") == 3 and receipt.bonus == job.grade_bonus[3]
 			and "Grade bonus" in game.hud._clock.text, "A fast clean generated shift earns three stars, got %s" % receipt)
 		var record := Career.new(_path).best(job)
@@ -223,11 +234,123 @@ func _play() -> void:
 		game.hud._dispatch_exit.pressed.emit()
 		await _steps(6)
 		_expect(game.phase == Dispatch.Phase.READY and job.id not in game.career.offers(), "Next day shows new offers")
+		_expect(game.hud._message_card.visible and game.hud._message_lines.get_child_count() == notes.size(),
+			"The Dispatch office shows today's messages")
+		game.select_contract(game.career.offers()[0])
+		await _steps(3)
+		_expect(game.hud._job_standing.level == game.career.standing(game.shift.contract.customer),
+			"The job card shows the client's standing")
 		game.select_contract(game.career.offers()[0])
 		await _steps(6)
 		_expect(JobBoard.site_of(game.shift.contract) == JobBoard.CEDAR and game.shift.contract.signature != first.signature,
 			"The same site has a different handling job")
 	await _close(game)
+
+
+## Standing rules, quiet spells, the message log and standing contracts for any client.
+func _check_standing() -> void:
+	_expect(Clients.change({"delivered": 3, "total": 3, "charges": 0, "stars": 3}) == 1
+		and Clients.change({"delivered": 3, "total": 3, "charges": 0, "stars": 2}) == 1
+		and Clients.change({"delivered": 3, "total": 3, "charges": 0, "stars": 1}) == 0
+		and Clients.change({"delivered": 3, "total": 3, "charges": 0}) == 1
+		and Clients.change({"delivered": 2, "total": 3, "charges": 90, "stars": 0}) == -1
+		and Clients.change({"delivered": 1, "total": 3, "charges": 0, "stars": 0}) == -1,
+		"Stars raise standing, write-offs and unfinished shifts lower it")
+	var path := _path + ".standing"
+	var career := Career.new(path)
+	var cedar := Contracts.CEDAR_ROUTE.customer as String
+	_expect(career.standing(cedar) == Clients.DEFAULT and career.messages().size() == 1
+		and career.messages()[0].kind == "welcome", "A new career starts every client at 2 with a welcome note")
+	var outcomes := [[0, 1], [0, 1], [3, 0], [3, 0], [3, 0], [3, 0], [3, 0], [3, 0], [0, 0], [0, 0]]
+	var expected := [1, 0, 1, 2, 3, 4, 5, 5, 4, 3]
+	for index: int in outcomes.size():
+		var id := ""
+		for attempt: int in 12:
+			for offer_id: String in career.offers():
+				if career.contract_for(offer_id).customer == cedar and not career.quote(offer_id).is_empty():
+					id = offer_id
+					break
+			if not id.is_empty():
+				break
+			career._state.offers = []
+			career._state.board = {}
+			career.pass_day()
+		_expect(not id.is_empty(), "A quiet Cedar still offers work")
+		var offer := career.contract_for(id)
+		var count: int = offer.pickups.size()
+		var stars: int = outcomes[index][0]
+		var lost: int = outcomes[index][1]
+		var delivered := count - lost if index < 8 else count - 1
+		_expect(career.accept(id, true) == OK, "Book a Cedar shift")
+		var day := career.day()
+		_expect(career.settle(id, day, {"reason": "Clocked out", "delivered": delivered, "total": count,
+			"labour": 0, "bonus": 0, "charges": lost * offer.loss, "net": 0, "losses": [], "stars": stars,
+			"time": 200.0}) == OK, "Settle a Cedar shift")
+		var receipt := career.pending_invoice()
+		_expect(career.standing(cedar) == expected[index] and receipt.standing_moved[1] == expected[index]
+			and receipt.get("standing_earned", false) == (index == 6),
+			"Shift %d leaves Cedar at %d, got %d" % [index, expected[index], career.standing(cedar)])
+		if index == 0:
+			_expect(career.quiet(cedar) and career._state.clients[cedar].quiet_until == career.day() + Clients.QUIET_DAYS
+				and career.todays_messages()[0].kind == "quiet", "A drop to 1 makes Cedar quiet for a few days")
+		if index == 6:
+			_expect(career.todays_messages()[0].kind == "regular" and career.offers().any(func(next: String) -> bool:
+				return career.contract_for(next).get("standing", false)), "Standing 5 brings Cedar's regular route")
+		_expect(career.acknowledge_invoice() == OK, "Close the invoice")
+	for day: int in 30:
+		career._state.offers = []
+		career._state.board = {}
+		career.pass_day()
+	_expect(career.messages().size() == Clients.MESSAGE_LIMIT and Career.new(path).messages() == career.messages(),
+		"The career keeps the last 20 messages")
+	var kinds := {}
+	for message: Dictionary in career.messages():
+		kinds[message.kind] = true
+		_expect(not "{" in message.text and not "—" in message.text, "Message is filled: " + message.text)
+	_expect(kinds.has("heads_up") or kinds.has("new_client") or kinds.has("truck"), "Quiet days still bring news")
+
+
+## Priority work, quiet clients and standing contracts for clients other than Cedar.
+func _check_priority_boards() -> void:
+	var pine := "Pine Market Produce"
+	var cedar := Contracts.CEDAR_ROUTE.customer as String
+	var default_clients := {cedar: {"standing": 2, "quiet_until": 0}, pine: {"standing": 2, "quiet_until": 0}}
+	var priority := 0
+	var wrong_priority := 0
+	var regular_days := 0
+	var quiet_cedar := 0
+	var normal_cedar := 0
+	for day: int in range(2, 60):
+		_expect(JobBoard.generate(day, 911, [Truck.STARTER], false, {}, [])
+			== JobBoard.generate(day, 911, [Truck.STARTER], false, {}, [], Truck.STARTER, default_clients),
+			"Clients at the default standing leave the board unchanged")
+		var raised := {cedar: {"standing": 3, "quiet_until": 0}, pine: {"standing": 5, "quiet_until": 0}}
+		var board := JobBoard.generate(day, 911, [Truck.STARTER], false, {}, [], Truck.STARTER, raised)
+		var first: Dictionary = board.values()[0]
+		regular_days += int(first.get("regular", false) and first.customer == pine and first.priority)
+		for offer: Dictionary in board.values():
+			if offer.get("priority", false):
+				priority += 1
+				wrong_priority += int(offer.customer not in [cedar, pine])
+				var plain := offer.duplicate(true)
+				plain.erase("priority")
+				Economy.price_offer(plain)
+				Economy.price_offer(offer)
+				var gross: int = offer.callout + offer.rate * offer.pickups.size()
+				var base: int = plain.callout + plain.rate * plain.pickups.size()
+				_expect(gross > base and gross <= roundi(base * Economy.PRIORITY_PAY) + 10,
+					"Priority %s pays more, %d against %d" % [offer.family, gross, base])
+		var quiet := {cedar: {"standing": 1, "quiet_until": 100}}
+		for offer: Dictionary in JobBoard.generate(day, 911, [Truck.STARTER], false, {}, [], Truck.STARTER, quiet).values():
+			quiet_cedar += int(offer.customer == cedar)
+		for offer: Dictionary in JobBoard.generate(day, 911, [Truck.STARTER], false, {}, []).values():
+			normal_cedar += int(offer.customer == cedar)
+	print("Standing boards: %d priority offers, %d regular days, Cedar quiet %d against %d" % [
+		priority, regular_days, quiet_cedar, normal_cedar])
+	_expect(priority >= 20 and wrong_priority == 0, "Clients at standing 3 or more get priority work, got %d" % priority)
+	_expect(regular_days >= 50, "A client at 5 gets a standing contract slot, got %d days" % regular_days)
+	_expect(quiet_cedar > 0 and quiet_cedar < normal_cedar * 0.85,
+		"A quiet client offers less often but still offers, %d against %d" % [quiet_cedar, normal_cedar])
 
 
 # A 0.15.0 board priced with the per-minute bonus keeps it through booking, reopening and the invoice.

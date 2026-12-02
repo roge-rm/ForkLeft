@@ -31,6 +31,8 @@ const ScreenInsets := preload("res://scripts/screen_insets.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
 const GradeStars := preload("res://scripts/grade_stars.gd")
 const MedalArt := preload("res://scripts/medal_art.gd")
+const Clients := preload("res://scripts/clients.gd")
+const StandingPips := preload("res://scripts/standing_pips.gd")
 const DISPATCH_ART := preload("res://art/menu/dispatch-office.jpg")
 const FIRST_LESSON := 3
 const SWITCHBACK := 6
@@ -45,8 +47,13 @@ const BOARD_ACCENT := Color("F0C747")
 const BOARD_CARD := Color("273C4C")
 const NOTICE_COLOURS: Array[Color] = [Color("F0C747"), Color("EE9F32"), Color("E2553F"), Color("7FB6E3")]
 const PROMPT_COLOUR := Color("E8B923")
+# Wide enough for Job board, Clients, Dealer and Main menu in one row.
+const LOBBY_WIDTH := 330
+const NOTE_PAPER := Color("F2ECDC")
+const NOTE_INK := Color("22303A")
+const NOTE_FROM := Color("7A6648")
 enum Status { DISPATCH, ACTIVE, PAUSE, RESULTS }
-enum CareerPage { LOBBY, JOB_BOARD, DEALER }
+enum CareerPage { LOBBY, JOB_BOARD, DEALER, CLIENTS }
 
 var _floor: Button
 var _raised: Button
@@ -94,7 +101,15 @@ var _career_page := CareerPage.LOBBY
 var _office: TextureRect
 var _lobby_summary: Label
 var _job_board: Button
-var _standing_progress: Label
+var _job_standing: StandingPips
+var _job_priority: Label
+var _clients_button: Button
+var _clients_panel: VBoxContainer
+var _clients_summary: Label
+var _client_rows: VBoxContainer
+var _message_rows: VBoxContainer
+var _message_card: PanelContainer
+var _message_lines: VBoxContainer
 var _dealer_panel: VBoxContainer
 var _dealer_scroll: ScrollContainer
 var _dealer_offers: VBoxContainer
@@ -164,6 +179,7 @@ func _ready() -> void:
 	_office.hide()
 	add_child(_office)
 	_office.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
+	_build_message_card()
 
 	_header = MarginContainer.new()
 	_header.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -247,6 +263,7 @@ func _build_dispatch(parent: Control) -> void:
 			LESSON_INDICES[_lesson_buttons.size()]))
 
 	_build_job_board(column)
+	_build_clients(column)
 	_build_dealer(column)
 	_build_orientation_card(column)
 
@@ -263,6 +280,11 @@ func _build_dispatch(parent: Control) -> void:
 	_job_board = _button(actions, "Job board")
 	_job_board.hide()
 	_job_board.pressed.connect(_toggle_job_board)
+	_clients_button = _button(actions, "Clients")
+	_clients_button.hide()
+	_clients_button.pressed.connect(func() -> void:
+		_career_page = CareerPage.LOBBY if _career_page == CareerPage.CLIENTS else CareerPage.CLIENTS
+		_show_dispatch_page())
 	_dealer = _button(actions, "Dealer")
 	_dealer.hide()
 	_dealer.pressed.connect(func() -> void:
@@ -302,13 +324,20 @@ func _build_job_board(parent: Control) -> void:
 		var offer := _board_offer(offers, group)
 		offer.pressed.connect(_choose_offer.bind(slot))
 		_contract_buttons.append(offer)
-	_standing_progress = _board_label(offers, 13, BOARD_MUTED)
 
 	var card := _panel(content, BOARD_CARD)
 	card.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	var details := _column(card)
 	details.add_theme_constant_override("separation", 4)
-	_job_customer = _board_label(details, 14, BOARD_MUTED)
+	var client_row := _row(details)
+	client_row.add_theme_constant_override("separation", 8)
+	_job_customer = _board_label(client_row, 14, BOARD_MUTED)
+	_job_customer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_job_priority = _board_label(client_row, 14, BOARD_ACCENT)
+	_job_priority.text = "Priority"
+	_job_priority.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_job_standing = StandingPips.new(10.0)
+	client_row.add_child(_job_standing)
 	var title_row := _row(details)
 	title_row.add_theme_constant_override("separation", 12)
 	_job_title = _board_label(title_row, 25, TEXT_COLOUR)
@@ -476,10 +505,13 @@ func _show_dispatch_page() -> void:
 	var lobby := _career_page == CareerPage.LOBBY
 	var board := _career_page == CareerPage.JOB_BOARD
 	var dealer := _career_page == CareerPage.DEALER
+	var clients := _career_page == CareerPage.CLIENTS
 	_career_panel.visible = board
+	_clients_panel.visible = clients
 	_dealer_panel.visible = dealer
 	_clock.hide()
-	_objective.visible = not board
+	_objective.visible = not board and not clients
+	_message_card.visible = lobby and _message_lines.get_child_count() > 0
 	_action.visible = board
 	if board:
 		_action.add_theme_stylebox_override("normal", _panel_style(BOARD_ACCENT))
@@ -492,14 +524,16 @@ func _show_dispatch_page() -> void:
 		_reset_board_action()
 	_lobby_summary.visible = lobby
 	_orientation_card.visible = lobby and _orientation_offered
-	_job_board.visible = not dealer and not (lobby and _orientation_offered)
+	_job_board.visible = not dealer and not clients and not (lobby and _orientation_offered)
 	_job_board.text = "Job board" if lobby else "Back to Dispatch"
-	_dealer.visible = not board
+	_clients_button.visible = clients or (lobby and not _orientation_offered and not _job_board.disabled)
+	_clients_button.text = "Back to Dispatch" if clients else "Clients"
+	_dealer.visible = not board and not clients
 	_dealer.text = "Back to Dispatch" if dealer else "Dealer"
 	_dealer.disabled = not _dealer_allowed and not dealer
 	_main_menu.visible = _dispatch_mode_locked and lobby
 	_dispatch_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN if lobby else Control.SIZE_SHRINK_CENTER
-	_dispatch_panel.custom_minimum_size.x = 270 if lobby else 440
+	_dispatch_panel.custom_minimum_size.x = LOBBY_WIDTH if lobby else 440
 	_objective.text = "Dispatch" if lobby else "Dealer"
 	_objective.add_theme_font_size_override("font_size", 37 if lobby else 22)
 	_objective.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if lobby else HORIZONTAL_ALIGNMENT_CENTER
@@ -526,6 +560,118 @@ func close_dispatch_page() -> bool:
 func open_job_board() -> void:
 	_career_page = CareerPage.JOB_BOARD
 	_show_dispatch_page()
+
+
+## Today's messages, pinned beside the Dispatch panel like a note from the site.
+func _build_message_card() -> void:
+	_message_card = PanelContainer.new()
+	_message_card.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var paper := _panel_style(NOTE_PAPER)
+	paper.set_corner_radius_all(3)
+	paper.content_margin_left = 14
+	paper.content_margin_right = 14
+	paper.content_margin_top = 10
+	paper.content_margin_bottom = 12
+	paper.border_width_top = 5
+	paper.border_color = BOARD_ACCENT
+	paper.shadow_color = Color(0, 0, 0, 0.35)
+	paper.shadow_size = 6
+	paper.shadow_offset = Vector2(2, 3)
+	_message_card.add_theme_stylebox_override("panel", paper)
+	_message_card.hide()
+	_office.add_child(_message_card)
+	var column := _column(_message_card)
+	column.add_theme_constant_override("separation", 6)
+	var heading := _board_label(column, 13, NOTE_FROM)
+	heading.text = "MESSAGES"
+	_message_lines = _column(column)
+	_message_lines.add_theme_constant_override("separation", 9)
+
+
+func _show_messages(career: Career) -> void:
+	for child: Node in _message_lines.get_children():
+		_message_lines.remove_child(child)
+		child.queue_free()
+	for message: Dictionary in career.todays_messages():
+		var entry := _column(_message_lines)
+		entry.add_theme_constant_override("separation", 1)
+		var from := _board_label(entry, 13, NOTE_FROM)
+		from.text = message.from
+		var text := _board_label(entry, 15, NOTE_INK)
+		text.text = message.text
+		text.add_theme_constant_override("line_spacing", 2)
+	# The card sits outside any container, so it shrinks to its new content by hand.
+	_message_card.reset_size.call_deferred()
+
+
+func _build_clients(parent: Control) -> void:
+	_clients_panel = _column(parent)
+	_clients_panel.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_clients_panel.add_theme_constant_override("separation", 10)
+	_clients_panel.hide()
+	var heading := _row(_clients_panel)
+	var title := _board_label(heading, 30, TEXT_COLOUR)
+	title.text = "Clients"
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_clients_summary = _board_label(heading, 16, BOARD_MUTED)
+	_clients_summary.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_clients_summary.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	var scroll := ScrollContainer.new()
+	scroll.horizontal_scroll_mode = ScrollContainer.SCROLL_MODE_DISABLED
+	scroll.size_flags_vertical = Control.SIZE_EXPAND_FILL
+	_clients_panel.add_child(scroll)
+	var content := _row(scroll)
+	content.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	content.add_theme_constant_override("separation", 14)
+	_client_rows = _column(content)
+	_client_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_client_rows.size_flags_stretch_ratio = 1.1
+	_client_rows.add_theme_constant_override("separation", 5)
+	# The rival operator's record goes at the end of this column.
+	var history := _panel(content, BOARD_CARD)
+	history.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	history.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	var log_column := _column(history)
+	log_column.add_theme_constant_override("separation", 6)
+	_board_label(log_column, 18, TEXT_COLOUR).text = "Messages"
+	_message_rows = _column(log_column)
+	_message_rows.add_theme_constant_override("separation", 8)
+
+
+func _show_clients(career: Career) -> void:
+	_clients_summary.text = "Day %d   ·   Cash %s" % [career.day(), _money(career.cash())]
+	for rows: VBoxContainer in [_client_rows, _message_rows]:
+		for child: Node in rows.get_children():
+			rows.remove_child(child)
+			child.queue_free()
+	for customer: String in career.clients():
+		var card := _panel(_client_rows, BOARD_CARD)
+		var lines := _column(card)
+		lines.add_theme_constant_override("separation", 2)
+		var top := _row(lines)
+		top.add_theme_constant_override("separation", 8)
+		var title := _board_label(top, 16, TEXT_COLOUR)
+		title.text = customer
+		title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+		var level := career.standing(customer)
+		var pips := StandingPips.new(11.0)
+		pips.level = level
+		pips.accessibility_name = "Standing %d of %d" % [level, Clients.TOP]
+		top.add_child(pips)
+		var next := _board_label(lines, 13, BOARD_MUTED)
+		next.text = Clients.next_step(level)
+		if career.quiet(customer):
+			next.text += "   ·   Quiet for now"
+			next.add_theme_color_override("font_color", NOTICE_COLOURS[1])
+	var newest_first := career.messages().duplicate()
+	newest_first.reverse()
+	for message: Dictionary in newest_first:
+		var entry := _column(_message_rows)
+		entry.add_theme_constant_override("separation", 1)
+		_board_label(entry, 13, BOARD_MUTED).text = "Day %d   ·   %s" % [message.day, message.from]
+		_board_label(entry, 15, TEXT_COLOUR).text = message.text
+	if newest_first.is_empty():
+		_board_label(_message_rows, 15, BOARD_MUTED).text = "No messages yet."
 
 
 func _build_orientation_card(parent: Control) -> void:
@@ -791,11 +937,14 @@ func _update_margins() -> void:
 	var lobby := _office.visible and _career_page == CareerPage.LOBBY
 	var left := (roundi(viewport_size.x * 0.073) if lobby else 12) + ceili(_safe_insets.x)
 	var right := 12 + ceili(_safe_insets.z)
-	var board := _office.visible and _career_page == CareerPage.JOB_BOARD
+	var board := _office.visible and _career_page in [CareerPage.JOB_BOARD, CareerPage.CLIENTS]
 	var top := roundi(viewport_size.y * 0.31) if lobby else (18 if board else 12)
 	_header.add_theme_constant_override("margin_left", left)
 	_header.add_theme_constant_override("margin_right", right)
 	_header.add_theme_constant_override("margin_top", top + ceili(_safe_insets.y))
+	_message_card.position = Vector2(left + LOBBY_WIDTH + 18, top + ceili(_safe_insets.y))
+	_message_card.custom_minimum_size.x = clampf(viewport_size.x - _message_card.position.x - right - 24, 200, 300)
+	_message_card.size = Vector2.ZERO
 	if board:
 		_dispatch_panel.custom_minimum_size.x = minf(900, viewport_size.x - left - right)
 		_header.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
@@ -976,8 +1125,13 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	if status == Status.RESULTS:
 		if saved:
 			_clock.text += "\nCash  " + _money(career.cash())
-			if career.pending_invoice().get("standing_earned", false):
-				_clock.text += "\nStanding contract earned · Cedar Wholesale"
+			var receipt := career.pending_invoice()
+			var moved: Array = receipt.get("standing_moved", [])
+			if receipt.get("standing_earned", false):
+				_clock.text += "\nStanding contract earned · " + str(receipt.customer)
+			elif moved.size() == 2 and moved[0] != moved[1]:
+				_clock.text += "\n%s standing %s to %d" % [Clients.short_name(receipt.customer),
+					"up" if moved[1] > moved[0] else "down", moved[1]]
 		if not notice.is_empty():
 			_clock.text += "\n" + notice
 		_dispatch_exit.text = "Next day" if notice.is_empty() else "Try again"
@@ -1002,6 +1156,8 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	if not booked and not _action.disabled and quote.get("rental", 0) > 0:
 		_action.text = "Rent & start · " + _money(quote.rental)
 	_dealer_allowed = career.can_change_truck()
+	_show_messages(career)
+	_show_clients(career)
 	_show_dispatch_page()
 	_lobby_summary.text = "Day %d   ·   Cash %s" % [career.day(), _money(career.cash())]
 	if career.wallet_adjustment() != 0:
@@ -1012,9 +1168,6 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	if can_pass:
 		_action.text = "Next day"
 		_action.disabled = false
-	_standing_progress.visible = not _offer_ids.is_empty()
-	_standing_progress.text = "Cedar route   ·   %d / %d clean shifts" % [
-		career.cedar_progress(), Career.CEDAR_CLEAN_SHIFTS]
 	for slot: int in _contract_buttons.size():
 		var offer := _contract_buttons[slot]
 		offer.visible = slot < _offer_ids.size()
@@ -1028,8 +1181,10 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 			pay += " · Locked"
 		elif offer_quote.get("rental", 0) > 0:
 			pay += " · Rental"
-		if available.get("standing", available.id == Contracts.CEDAR_ROUTE.id):
+		if available.get("standing", available.id == Contracts.CEDAR_ROUTE.id) or available.get("regular", false):
 			pay += " · Regular"
+		elif available.get("priority", false):
+			pay += " · Priority"
 		if available.id == booking:
 			pay += " · Booked"
 		_set_board_offer(offer, available.name, pay, available.id == contract.id)
@@ -1037,6 +1192,12 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	var total: int = contract.pickups.size()
 	_job_title.text = contract.name
 	_job_customer.text = str(contract.customer) if contract.customer == contract.site else "%s   ·   %s" % [contract.customer, contract.site]
+	_job_standing.level = career.standing(contract.customer)
+	_job_standing.tooltip_text = "Standing %d of %d" % [_job_standing.level, Clients.TOP]
+	_job_standing.accessibility_name = _job_standing.tooltip_text
+	var regular: bool = contract.get("standing", false) or contract.get("regular", false)
+	_job_priority.visible = regular or contract.get("priority", false)
+	_job_priority.text = "Regular" if regular else "Priority"
 	var units := "containers" if contract.get("cargo_kind") == "container" else "loads"
 	_job_load.text = "%d %s   ·   %s   ·   %d kg/load   ·   %s" % [
 		total, units, contract.freight, roundi(contract.mass), _minutes(contract.deadline)]

@@ -9,6 +9,7 @@ const Fixture := preload("res://tests/authored_shift_fixture.gd")
 const Delivery := preload("res://scripts/delivery.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
 const Hints := preload("res://scripts/shift_hints.gd")
+const Clients := preload("res://scripts/clients.gd")
 
 const AUTHORED_WEEK := [
 	["morning_receiving", "dock_staging", "floor_returns"],
@@ -49,6 +50,7 @@ func _run() -> void:
 			print("Reach career passed: Day 9 offers, equipment gating, Dealer purchase and booked shift restore.")
 		quit(mini(_failures, 1))
 		return
+	_cedar_conversion(_path + ".old")
 	await _orientation_and_hints(_path + ".hints")
 	await _open(_path)
 	var pick := ["morning_receiving", "yard_outbound", "shelf_top_up", "shelf_rotation", "gate_collection"]
@@ -64,6 +66,55 @@ func _run() -> void:
 	if _failures == 0:
 		print("Career week passed: saved invoices, Cedar's standing route, the LPG fleet and expanded freight.")
 	quit(mini(_failures, 1))
+
+
+## A save from before client standing converts Cedar's clean shifts, keeps its booking and
+## still gets the standing route after three clean Cedar shifts.
+func _cedar_conversion(path: String) -> void:
+	var cedar := Contracts.CEDAR_ROUTE.customer as String
+	for case: Array in [[3, 5], [2, 4]]:
+		var career := Career.new(path)
+		var booked: String = career.offers()[0]
+		_expect(career.accept(booked, true) == OK, "Book a shift in the old save")
+		var quote := career.quote(booked)
+		var save := ConfigFile.new()
+		save.load(path)
+		var state: Dictionary = save.get_value("career", "state")
+		for field: String in ["save_version", "clients", "messages"]:
+			state.erase(field)
+		var receipts := []
+		var clean: int = case[0]
+		for index: int in clean + 1:
+			var write_off := index == 1
+			var id: String = "dock_staging" if write_off else "floor_returns"
+			receipts.append({"day": index + 1, "contract": id, "customer": Contracts.BOOK[id].customer,
+				"reason": "Delivered", "delivered": 3, "total": 3, "labour": 240, "bonus": 0,
+				"charges": 90 if write_off else 0, "net": 150 if write_off else 240, "losses": []})
+		if clean == 2:
+			# A Cedar write-off between the clean shifts.
+			receipts[1].contract = "shelf_rotation"
+			receipts[1].customer = cedar
+		state.receipts = receipts
+		state.day = receipts.size() + 1
+		save.set_value("career", "state", state)
+		_expect(save.save(path) == OK, "Write a save from before client standing")
+		career = Career.new(path)
+		save.load(path)
+		var converted: Dictionary = save.get_value("career", "state")
+		_expect(career.error == OK and career.standing(cedar) == case[1] and converted.get("save_version") == Career.SAVE_VERSION
+			and converted.clients.has(cedar) and converted.messages == [],
+			"%d clean Cedar shifts convert to standing %d, got %d" % [clean, case[1], career.standing(cedar)])
+		_expect(career.accepted() == booked and career.quote(booked) == quote, "The booked shift keeps its terms")
+		if clean == 3:
+			_expect(career.standing(Contracts.DOCK.customer) == 1, "Other clients replay their receipts")
+		career._state.accepted = ""
+		career._state.erase("booking")
+		career._state.offers = []
+		career._state.board = {}
+		_expect(career.pass_day() == OK, "Open the next board")
+		_expect(career.offers().any(func(id: String) -> bool: return career.contract_for(id).get("standing", false))
+			== (clean == 3), "Only a converted standing 5 brings Cedar's route")
+		DirAccess.remove_absolute(path)
 
 
 ## Existing saves never see Orientation. A first-time hint shows once per slot and never with hints off.
@@ -173,7 +224,7 @@ func _week(path: String, picks: Array, loss_week: bool) -> void:
 		var offers := _game.career.offers()
 		_expect(_game.career.day() == day and _game.career.cash() == cash
 			and offers == expected_offers, "Dispatch loads day %d" % day)
-		_expect((_game.career.cedar_progress() == Career.CEDAR_CLEAN_SHIFTS) == (regular in expected_offers),
+		_expect((_game.career.standing(Contracts.CEDAR_ROUTE.customer) == Clients.REGULAR) == (regular in expected_offers),
 			"Cedar's offer appears when earned")
 		_expect(offers.any(func(offer: String) -> bool:
 			return offer in ["morning_receiving", "floor_returns", "dock_staging"]), "Every day has floor work")
@@ -250,7 +301,7 @@ func _week(path: String, picks: Array, loss_week: bool) -> void:
 		if data.customer == Contracts.CEDAR_ROUTE.customer and total == data.pickups.size() and cedar_shifts < Career.CEDAR_CLEAN_SHIFTS:
 			cedar_shifts += 1
 			earned_today = cedar_shifts == Career.CEDAR_CLEAN_SHIFTS
-		_expect(_game.career.cedar_progress() == cedar_shifts and
+		_expect(_game.career.standing(Contracts.CEDAR_ROUTE.customer) == Clients.DEFAULT + cedar_shifts and
 			_game.career.pending_invoice().get("standing_earned", false) == earned_today,
 			"Only completed Cedar shifts count and the invitation is awarded once")
 		_expect(_game.phase == Dispatch.Phase.FINISHED and _game.career.day() == day + 1

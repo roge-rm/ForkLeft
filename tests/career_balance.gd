@@ -205,7 +205,7 @@ func _simulate(strategy: String, seed_value: int) -> void:
 		var cash := game.cash()
 		if game.accept(selected, true) != OK or game.cash() != cash - quote.rental \
 				or game.settle(selected, day, {"delivered": count - lost, "total": count, "charges": charges,
-				"bonus": bonus, "reason": "Clocked out", "losses": []}) != OK \
+				"bonus": bonus, "reason": "Clocked out", "losses": [], "stars": grade}) != OK \
 				or game.cash() != cash + expected.net or game.acknowledge_invoice() != OK:
 			invalid += 1
 			break

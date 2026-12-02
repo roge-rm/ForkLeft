@@ -4,6 +4,7 @@ const Contracts := preload("res://scripts/contracts.gd")
 const Pallet := preload("res://scripts/pallet.gd")
 const Venues := preload("res://scripts/venue_catalogue.gd")
 const Truck := preload("res://scripts/truck.gd")
+const Clients := preload("res://scripts/clients.gd")
 
 const VERSION := 1
 const SIZE := 5
@@ -70,10 +71,14 @@ const SPECIALISTS := [
 ]
 
 
+## Trusted gives Cedar's standing contract. Clients holds standing records by customer (see clients.gd).
 static func generate(day: int, seed_value: int, fleet: Array, trusted: bool, seen: Dictionary,
-		recent: Array, equipped := Truck.STARTER) -> Dictionary:
+		recent: Array, equipped := Truck.STARTER, clients := {}) -> Dictionary:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([seed_value, day, VERSION])
+	# Standing draws use their own stream so boards for clients at the default stay as they were.
+	var picker := RandomNumberGenerator.new()
+	picker.seed = hash([seed_value, day, "clients"])
 	var cedar := ["morning_receiving", "floor_returns", "shelf_top_up", "shelf_rotation", "packing_transfer"]
 	if day >= 3:
 		cedar.append("dock_staging")
@@ -114,13 +119,31 @@ static func generate(day: int, seed_value: int, fleet: Array, trusted: bool, see
 				opening.append(entry[0])
 
 	var owned_profiles := owned.keys()
+	var regular := _regular_client(day, trusted, clients)
+	var regular_pool := []
+	# Light regular work takes the first slot. A client with only specialist work takes the fourth,
+	# so the board keeps its three Mini jobs without pushing out other specialist offers.
+	var regular_index := 0
+	if not regular.is_empty() and regular != Contracts.CEDAR_ROUTE.customer:
+		var is_regular := func(family: String) -> bool: return client_of(family) == regular
+		regular_pool = light.filter(is_regular)
+		if regular_pool.is_empty():
+			regular_index = 3
+			for families: Array in owned.values():
+				regular_pool.append_array(families.filter(is_regular))
+		if regular_pool.is_empty():
+			regular_pool = spotlight.filter(is_regular)
+	var first_regular := regular == Contracts.CEDAR_ROUTE.customer or (regular_index == 0 and not regular_pool.is_empty())
 	var board := {}
 	var board_traits: Array = []
 	var starter_choices := 0
 	for slot: int in SIZE:
 		var pool := light
-		if slot == 0 and trusted:
+		if slot == 0 and regular == Contracts.CEDAR_ROUTE.customer:
 			pool = ["cedar_route"]
+		elif slot == regular_index and not regular_pool.is_empty() \
+				and not (slot == 3 and day in [Contracts.REACH_DAY, Contracts.STAND_UP_DAY]):
+			pool = regular_pool
 		elif slot == 0:
 			pool = ["morning_receiving"] if day == 1 else [
 				"morning_receiving", "floor_returns", "shelf_top_up", "packing_transfer"]
@@ -159,13 +182,28 @@ static func generate(day: int, seed_value: int, fleet: Array, trusted: bool, see
 			offer = _pick(light, day, rng, seen, recent, board_traits)
 			if not offer.is_empty() and slot < 3:
 				offer.reserve = true
-		elif not offer.is_empty() and slot == 0 and day > 1 and not trusted and _novelty(offer.traits, recent, board_traits) < 2:
+		elif not offer.is_empty() and slot == 0 and day > 1 and not first_regular and _novelty(offer.traits, recent, board_traits) < 2:
 			var alternate := _pick(cedar, day, rng, seen, recent, board_traits)
 			if not alternate.is_empty() and _novelty(alternate.traits, recent, board_traits) \
 					> _novelty(offer.traits, recent, board_traits):
 				offer = alternate
+		var regular_slot: bool = slot == regular_index and pool == regular_pool and not offer.is_empty() \
+			and offer.customer == regular
+		if not offer.is_empty() and not regular_slot and Clients.quiet(clients, offer.customer, day) \
+				and picker.randf() < 0.5:
+			var others := light.filter(func(family: String) -> bool:
+				return not Clients.quiet(clients, client_of(family), day))
+			var other := {} if others.is_empty() else _pick(others, day, rng, seen, recent, board_traits)
+			if not other.is_empty():
+				offer = other
 		if offer.is_empty():
 			continue
+		if regular_slot:
+			offer.regular = true
+			offer.priority = true
+		elif not offer.get("standing", false) and Clients.standing(clients, offer.customer) >= Clients.PRIORITY \
+				and picker.randf() < Clients.PRIORITY_CHANCE:
+			offer.priority = true
 		if slot >= 3 and needs_starter:
 			offer.reserve = true
 		if Contracts.equipment_requirement(offer, Truck.STARTER).is_empty():
@@ -178,6 +216,28 @@ static func generate(day: int, seed_value: int, fleet: Array, trusted: bool, see
 	while recent.size() > RECENT:
 		recent.pop_front()
 	return board
+
+
+## The client with today's standing contract slot, or empty. Clients at standing 5 take turns.
+static func _regular_client(day: int, trusted: bool, clients: Dictionary) -> String:
+	var regulars := [Contracts.CEDAR_ROUTE.customer] if trusted else []
+	var others := clients.keys().filter(func(customer: String) -> bool:
+		return customer != Contracts.CEDAR_ROUTE.customer and Clients.standing(clients, customer) >= Clients.REGULAR)
+	others.sort()
+	regulars.append_array(others)
+	return "" if regulars.is_empty() else regulars[day % regulars.size()]
+
+
+static var _family_clients := {}
+
+
+## The customer a job family belongs to.
+static func client_of(family: String) -> String:
+	if not _family_clients.has(family):
+		var rng := RandomNumberGenerator.new()
+		rng.seed = 1
+		_family_clients[family] = str(_candidate(family, 30, rng).get("customer", ""))
+	return _family_clients[family]
 
 
 static func _pick(pool: Array, day: int, rng: RandomNumberGenerator, seen: Dictionary, recent: Array,

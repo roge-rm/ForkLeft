@@ -17,7 +17,11 @@ const TIMBER_NIMBLE_PRICE: int = Economy.STOCK[Truck.ROUGH_NIMBLE][0]
 const TIMBER_HEAVY_PRICE: int = Economy.STOCK[Truck.ROUGH_HEAVY][0]
 const STAND_UP_PRICE: int = Economy.STOCK[Truck.STAND_UP][0]
 const MINI_TRADE := Economy.MINI_TRADE
+# Clean Cedar shifts that earned the standing contract before client standing. Old saves convert from it.
 const CEDAR_CLEAN_SHIFTS := 3
+# Version 2 adds client standing and messages.
+const SAVE_VERSION := 2
+const Clients := preload("res://scripts/clients.gd")
 const ORIENTATION_PENDING := "pending"
 const ORIENTATION_DONE := "done"
 const Hints := preload("res://scripts/shift_hints.gd")
@@ -44,9 +48,13 @@ func _init(path: String, name := "", operator := {}) -> void:
 				var next := _state.duplicate(true)
 				_migrate_wallet(next)
 				error = _commit(next)
+			if error == OK and _state.get("save_version", 1) < SAVE_VERSION:
+				var next := _state.duplicate(true)
+				_migrate_clients(next)
+				error = _commit(next)
 	elif error == ERR_FILE_NOT_FOUND:
 		var state := {"day": 1, "cash": 0, "accepted": "", "receipts": [], "invoice_pending": false,
-			"economy_version": Economy.VERSION}
+			"economy_version": Economy.VERSION, "save_version": SAVE_VERSION, "clients": {}, "messages": []}
 		if not name.is_empty():
 			state.name = name
 			state.operator = operator.duplicate(true)
@@ -54,6 +62,7 @@ func _init(path: String, name := "", operator := {}) -> void:
 			state.orientation = ORIENTATION_PENDING
 		_setup_board(state)
 		_new_board(state)
+		_post_messages(state, {}, {}, [], [])
 		error = _commit(state)
 
 
@@ -117,15 +126,52 @@ func _migrate_board(state: Dictionary) -> Error:
 	return _commit(next)
 
 
-func _new_board(state: Dictionary) -> void:
+## Makes the day's board and returns the customers seen on a board for the first time.
+func _new_board(state: Dictionary) -> Array:
+	if state.get("save_version", 1) < SAVE_VERSION:
+		_migrate_clients(state)
+	var clients: Dictionary = state.clients
 	state.board = JobBoard.generate(state.day, state.board_seed, state.get("fleet", [Truck.STARTER]),
-		_cedar_progress(state.receipts) == CEDAR_CLEAN_SHIFTS, state.seen_jobs, state.recent_jobs,
-		state.get("truck", Truck.STARTER))
+		Clients.standing(clients, Contracts.CEDAR_ROUTE.customer) >= Clients.REGULAR, state.seen_jobs,
+		state.recent_jobs, state.get("truck", Truck.STARTER), clients)
 	state.offers = state.board.keys()
 	if state.has("economy_version"):
 		_price_board(state)
 	if state.offers.size() < 4:
 		push_warning("Only %d fresh job offers on career day %d." % [state.offers.size(), state.day])
+	var met := []
+	for offer: Dictionary in state.board.values():
+		if Clients.meet(clients, offer.customer):
+			met.append(offer.customer)
+	return met
+
+
+## Client standing from the receipts so far. Cedar keeps at least the standing its old
+## clean-shift count gives, so three clean Cedar shifts still mean the standing contract.
+func _migrate_clients(state: Dictionary) -> void:
+	var clients := {}
+	for receipt: Dictionary in state.receipts:
+		Clients.apply(clients, receipt.customer, Clients.change(receipt), int(receipt.day) + 1)
+	var cedar := Contracts.CEDAR_ROUTE.customer as String
+	var progress := _cedar_progress(state.receipts)
+	var floor_level := Clients.REGULAR if progress == CEDAR_CLEAN_SHIFTS else Clients.DEFAULT + progress
+	Clients.meet(clients, cedar)
+	clients[cedar].standing = maxi(clients[cedar].standing, floor_level)
+	for offer: Dictionary in state.get("board", {}).values():
+		Clients.meet(clients, offer.customer)
+	state.clients = clients
+	state.messages = state.get("messages", [])
+	state.save_version = SAVE_VERSION
+
+
+func _post_messages(state: Dictionary, receipt: Dictionary, contract: Dictionary, moved: Array, met: Array) -> void:
+	var trucks := []
+	for profile: int in Economy.STOCK:
+		if Economy.dealer_day(profile) == state.day and state.day > 1 and not profile in state.get("fleet", []):
+			trucks.append(Truck.PROFILES[profile].name)
+	var board: Array = state.offers.map(func(id: String) -> Dictionary: return _contract_for(state, id))
+	state.messages = Clients.post(state.get("messages", []), Clients.compose(state.day, state.get("board_seed", 0),
+		receipt, contract, moved, board, met if state.day > 1 else [], trucks))
 
 
 func _price_board(state: Dictionary) -> void:
@@ -202,6 +248,9 @@ func _valid_generated(value: Variant, id: String) -> bool:
 	for field: String in ["mass", "deadline"]:
 		if not value.get(field) is float or not is_finite(value[field]) or value[field] <= 0.0:
 			return false
+	for flag: String in ["priority", "regular", "standing"]:
+		if not value.get(flag, false) is bool:
+			return false
 	if value.has("terms"):
 		var bonus: Variant = value.get("grade_bonus")
 		if value.terms != Economy.GRADE_TERMS or not value.get("target") is float \
@@ -229,6 +278,8 @@ func _valid(state: Dictionary) -> bool:
 		and _valid_board(state) and _valid_fleet(state) and _valid_economy(state) and _valid_bests(state) \
 		and state.get("orientation", ORIENTATION_DONE) in [ORIENTATION_PENDING, ORIENTATION_DONE] \
 		and state.get("hints_seen", {}) is Dictionary \
+		and state.get("save_version", 1) in [1, SAVE_VERSION] \
+		and Clients.valid(state.get("clients", {}), state.get("messages", [])) \
 		and (not state.invoice_pending or not _contract_for(state, state.receipts.back().contract).is_empty())
 
 
@@ -426,7 +477,8 @@ func pass_day() -> Error:
 		return ERR_UNAVAILABLE
 	var next := _state.duplicate(true)
 	next.day += 1
-	_new_board(next)
+	var met := _new_board(next)
+	_post_messages(next, {}, {}, [], met)
 	return _commit(next)
 
 
@@ -496,11 +548,34 @@ func mark_hint(key: String) -> Error:
 	return _commit(next)
 
 
-func cedar_progress() -> int:
-	return _cedar_progress(_state.receipts)
+## Standing from 0 to 5 for a customer. Clients you haven't worked for yet are at the default.
+func standing(customer: String) -> int:
+	return Clients.standing(_state.get("clients", {}), customer)
 
 
-func _cedar_progress(receipts: Array) -> int:
+func quiet(customer: String) -> bool:
+	return Clients.quiet(_state.get("clients", {}), customer, day())
+
+
+## Customers seen on a board so far, Cedar first, then by name.
+func clients() -> Array:
+	var names: Array = _state.get("clients", {}).keys()
+	names.sort_custom(func(a: String, b: String) -> bool:
+		return a == Contracts.CEDAR_ROUTE.customer or (b != Contracts.CEDAR_ROUTE.customer and a < b))
+	return names
+
+
+## Saved messages, oldest first.
+func messages() -> Array:
+	return _state.get("messages", [])
+
+
+## Messages that arrived with today's board.
+func todays_messages() -> Array:
+	return messages().filter(func(message: Dictionary) -> bool: return message.day == day())
+
+
+static func _cedar_progress(receipts: Array) -> int:
 	var clean := 0
 	for receipt: Dictionary in receipts:
 		if receipt.customer == Contracts.CEDAR_ROUTE.customer and receipt.contract != Contracts.CEDAR_ROUTE.id \
@@ -561,12 +636,17 @@ func settle(id: String, shift_day: int, invoice: Dictionary) -> Error:
 	if Economy.graded(contract) and receipt.get("stars") is int and receipt.get("time") is float:
 		_record_best(next, contract, receipt)
 	next.invoice_shift = contract if next.board.has(id) else {}
+	if next.get("save_version", 1) < SAVE_VERSION:
+		_migrate_clients(next)
 	next.receipts.append(receipt)
 	next.day += 1
 	next.cash += int(receipt.net) + int(booking.get("rental", 0))
-	if cedar_progress() < CEDAR_CLEAN_SHIFTS and _cedar_progress(next.receipts) == CEDAR_CLEAN_SHIFTS:
+	var moved := Clients.apply(next.clients, receipt.customer, Clients.change(receipt), next.day)
+	receipt.standing_moved = moved
+	if moved[0] < Clients.REGULAR and moved[1] == Clients.REGULAR:
 		receipt.standing_earned = true
-	_new_board(next)
+	var met := _new_board(next)
+	_post_messages(next, receipt, contract, moved, met)
 	next.accepted = ""
 	next.invoice_pending = true
 	return _commit(next)

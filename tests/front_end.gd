@@ -271,7 +271,7 @@ func _complete_orientation(game: Dispatch) -> void:
 		"Orientation ends on a C$150 invoice, got %s" % hud._clock.text)
 	_expect(career.cash() == 150 and career.day() == 1 and career._state.board_seed == seed_before
 		and career.offers() == offers_before and career._state.receipts.is_empty() and not career.orientation_pending()
-		and career.cedar_progress() == 0, "Orientation keeps Day 1, its board and seed and adds no receipt")
+		and career.standing("Cedar Wholesale") == 2, "Orientation keeps Day 1, its board and seed and adds no receipt")
 	hud._dispatch_exit.pressed.emit()
 	await _steps(5)
 	_expect(game.phase == Dispatch.Phase.READY and game._orientation == null and hud._career_panel.is_visible_in_tree()
@@ -302,6 +302,23 @@ func _skip_and_clock_out() -> void:
 		odd_minutes += 1 if roundi(deadline) % 60 != 0 else 0
 		_expect(shown in terms, "Day 1 card shows its %.0f s deadline as %s, got %s" % [deadline, shown, terms])
 	print("Day 1 board has %d offers, %d with part minutes." % [hud._offer_ids.size(), odd_minutes])
+	hud._job_board.pressed.emit()
+	await _steps(2)
+	_expect(hud._clients_button.is_visible_in_tree() and hud._message_card.is_visible_in_tree(),
+		"The Dispatch office has a Clients button and today's message")
+	hud._clients_button.pressed.emit()
+	await _steps(3)
+	var viewport := Rect2(Vector2.ZERO, root.get_visible_rect().size)
+	_expect(hud._clients_panel.is_visible_in_tree() and not hud._career_panel.is_visible_in_tree()
+		and hud._client_rows.get_child_count() == game.career.clients().size()
+		and hud._message_rows.get_child_count() == game.career.messages().size()
+		and not hud._message_card.is_visible_in_tree()
+		and viewport.encloses(hud._clients_button.get_global_rect()) and hud._clients_button.text == "Back to Dispatch",
+		"The Clients page lists each client and the messages")
+	game._android_back()
+	await _steps(2)
+	_expect(not hud._clients_panel.is_visible_in_tree() and hud._clients_button.text == "Clients",
+		"Back closes the Clients page")
 	game._android_back()
 	await _return_from_dispatch()
 	_press("Career")

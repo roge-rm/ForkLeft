@@ -61,8 +61,10 @@ func _simulate(seed_value: int, strategy: String) -> void:
 		sites[JobBoard.site_of(offer)] = true
 		if offer.callout == 160 and quote.truck == Truck.STARTER:
 			var bundle_allowance := 110 if offer.get("cargo_kind") == "bundle" else 0
-			_expect(quote.gross >= 600 and quote.gross <= 950 + bundle_allowance \
-				and quote.net >= 550 and quote.net <= 850 + bundle_allowance,
+			# Priority work pays more than the opening band.
+			var top := Economy.PRIORITY_PAY if offer.get("priority", false) else 1.0
+			_expect(quote.gross >= 600 and quote.gross <= (950 + bundle_allowance) * top + 10 \
+				and quote.net >= 550 and quote.net <= (850 + bundle_allowance) * top + 10,
 				"Starter quote in opening band (gross %d net %d)" % [quote.gross, quote.net])
 		var cash := career.cash()
 		_expect(career.accept(selected, true) == OK and career.cash() == cash - quote.rental, "Book and charge once")

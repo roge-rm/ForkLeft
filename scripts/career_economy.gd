@@ -15,6 +15,8 @@ const GRADE_SHARE: Array[float] = [0.0, 0.0, 0.05, 0.15]
 const TARGET_SCALE := 0.85
 # Every target leaves at least this share of the deadline unused.
 const TARGET_DEADLINE_MARGIN := 0.2
+# Priority work from clients at standing 3 or more pays this much more.
+const PRIORITY_PAY := 1.15
 # Purchase price, first dealer day, rental per shift, running cost.
 const STOCK := {
 	Truck.STARTER: [0, 1, 0, 40],
@@ -109,6 +111,8 @@ static func price_offer(offer: Dictionary) -> void:
 	if offer.has("closure"):
 		handling += 35.0
 	var gross := mini(cap, package + per_load * count + roundi(handling / 10.0) * 10)
+	if offer.get("priority", false):
+		gross = roundi(gross * PRIORITY_PAY / 10.0) * 10
 	offer.callout = callout
 	offer.rate = (gross - callout) / count
 	offer.transport = transport
