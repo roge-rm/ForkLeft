@@ -59,6 +59,12 @@ var fork_status := ""
 var cab_view := false
 var fork_cues := PackedVector2Array()
 var sound_enabled := true
+## Control region to outline for Orientation, or empty for none.
+var highlight := "":
+	set(value):
+		if highlight != value:
+			highlight = value
+			queue_redraw()
 var stability_warning := false:
 	set(value):
 		if stability_warning != value:
@@ -143,6 +149,8 @@ func set_race_hud_visible(shown: bool) -> void:
 
 
 func _process(delta: float) -> void:
+	if not highlight.is_empty() and _race_hud_visible:
+		queue_redraw()
 	if not _race_hud_visible or not fork_controls:
 		return
 	if lift != 0.0 or tilt != 0.0 or reach != 0.0:
@@ -355,6 +363,10 @@ func _region_enabled(region: String) -> bool:
 	return fork_controls or region not in MAST_SWITCHES
 
 
+func service_braking() -> bool:
+	return _service_brake
+
+
 func consume_spreader_request() -> bool:
 	var requested := _spreader_request
 	_spreader_request = false
@@ -544,6 +556,28 @@ func _draw() -> void:
 			for point: Vector2 in fork_cues:
 				if not label.has_point(point) and _fork_cue_visible(point):
 					draw_line(point - Vector2(5, 5), point + Vector2(5, -5), TEXT_COLOUR, 2.0)
+	if _regions.has(highlight) and _region_enabled(highlight):
+		_draw_highlight(_regions[highlight])
+
+
+## A pulsing enamel ring around a control, drawn over its plate.
+func _draw_highlight(rect: Rect2) -> void:
+	var unit := _control_scale
+	var pulse := 0.5 + 0.5 * sin(Time.get_ticks_msec() * 0.0055)
+	var ring := StyleBoxFlat.new()
+	ring.draw_center = false
+	ring.set_corner_radius_all(roundi(11 * unit))
+	ring.anti_aliasing = true
+	ring.border_color = Color(ENAMEL, lerpf(0.75, 1.0, pulse))
+	ring.set_border_width_all(maxi(2, roundi(3 * unit)))
+	draw_style_box(ring, rect.grow((3.0 + 2.0 * pulse) * unit))
+	var halo := StyleBoxFlat.new()
+	halo.draw_center = false
+	halo.set_corner_radius_all(roundi(15 * unit))
+	halo.anti_aliasing = true
+	halo.border_color = Color(ENAMEL, 0.45 * (1.0 - pulse))
+	halo.set_border_width_all(maxi(1, roundi(2 * unit)))
+	draw_style_box(halo, rect.grow((8.0 + 7.0 * pulse) * unit))
 
 
 func _fork_cue_visible(point: Vector2) -> bool:

@@ -17,6 +17,9 @@ signal android_back
 signal safe_area_changed
 signal main_menu_pressed
 signal ghost_pressed
+signal hints_pressed
+signal orientation_start_pressed
+signal orientation_skip_pressed
 
 const Contracts := preload("res://scripts/contracts.gd")
 const JobBoard := preload("res://scripts/job_board.gd")
@@ -40,7 +43,8 @@ const TEXT_COLOUR := Color(1.0, 0.97, 0.90)
 const BOARD_MUTED := Color("BECBD3")
 const BOARD_ACCENT := Color("F0C747")
 const BOARD_CARD := Color("273C4C")
-const NOTICE_COLOURS: Array[Color] = [Color("F0C747"), Color("EE9F32"), Color("E2553F")]
+const NOTICE_COLOURS: Array[Color] = [Color("F0C747"), Color("EE9F32"), Color("E2553F"), Color("7FB6E3")]
+const PROMPT_COLOUR := Color("E8B923")
 enum Status { DISPATCH, ACTIVE, PAUSE, RESULTS }
 enum CareerPage { LOBBY, JOB_BOARD, DEALER }
 
@@ -135,6 +139,17 @@ var _tally_total: Label
 var _ghost: Button
 var _pause_ghost: Button
 var _safe_insets := Vector4.ZERO
+var _orientation_card: PanelContainer
+var _orientation_offered := false
+var _start_orientation: Button
+var _skip_orientation: Button
+var _prompt_panel: PanelContainer
+var _prompt_step: Label
+var _prompt_text: Label
+var _pause_hints: Button
+var _hints_option := false
+var _practise: Button
+var _practise_lesson := ""
 
 
 func _ready() -> void:
@@ -157,6 +172,7 @@ func _ready() -> void:
 	var top := _column(_header)
 	_build_dispatch(top)
 	_build_race_header(top)
+	_build_prompt(top)
 	_build_notice(top)
 	_build_modal()
 
@@ -232,6 +248,7 @@ func _build_dispatch(parent: Control) -> void:
 
 	_build_job_board(column)
 	_build_dealer(column)
+	_build_orientation_card(column)
 
 	var actions := _row(column)
 	_truck = _button(actions, "Counterbalance")
@@ -474,7 +491,8 @@ func _show_dispatch_page() -> void:
 	else:
 		_reset_board_action()
 	_lobby_summary.visible = lobby
-	_job_board.visible = not dealer
+	_orientation_card.visible = lobby and _orientation_offered
+	_job_board.visible = not dealer and not (lobby and _orientation_offered)
 	_job_board.text = "Job board" if lobby else "Back to Dispatch"
 	_dealer.visible = not board
 	_dealer.text = "Back to Dispatch" if dealer else "Dealer"
@@ -503,6 +521,32 @@ func close_dispatch_page() -> bool:
 	_career_page = CareerPage.LOBBY
 	_show_dispatch_page()
 	return true
+
+
+func open_job_board() -> void:
+	_career_page = CareerPage.JOB_BOARD
+	_show_dispatch_page()
+
+
+func _build_orientation_card(parent: Control) -> void:
+	_orientation_card = _panel(parent, BOARD_CARD)
+	var card := _column(_orientation_card)
+	card.add_theme_constant_override("separation", 3)
+	_board_label(card, 22, TEXT_COLOUR).text = "Orientation"
+	_board_label(card, 15, TEXT_COLOUR).text = "Learn the controls with one pallet at Cedar"
+	_board_label(card, 17, BOARD_ACCENT).text = "Untimed   ·   %s" % _money(150)
+	var choices := _row(card)
+	_start_orientation = _button(choices, "Start orientation")
+	_start_orientation.size_flags_stretch_ratio = 2.0
+	_start_orientation.add_theme_stylebox_override("normal", _panel_style(BOARD_ACCENT))
+	_start_orientation.add_theme_stylebox_override("hover", _panel_style(BOARD_ACCENT.lightened(0.1)))
+	_start_orientation.add_theme_stylebox_override("pressed", _panel_style(BOARD_ACCENT.darkened(0.17)))
+	for colour: String in ["font_color", "font_hover_color", "font_pressed_color"]:
+		_start_orientation.add_theme_color_override(colour, MENU_COLOUR)
+	_start_orientation.pressed.connect(func() -> void: orientation_start_pressed.emit())
+	_skip_orientation = _button(choices, "Skip")
+	_skip_orientation.pressed.connect(func() -> void: orientation_skip_pressed.emit())
+	_orientation_card.hide()
 
 
 func _toggle_job_board() -> void:
@@ -561,6 +605,66 @@ func _build_notice(parent: Control) -> void:
 		label.autowrap_mode = TextServer.AUTOWRAP_OFF
 
 
+func _build_prompt(parent: Control) -> void:
+	var row := _row(parent)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_prompt_panel = _panel(row, PANEL_COLOUR)
+	var style := _panel_style(PANEL_COLOUR)
+	style.border_color = PROMPT_COLOUR
+	style.set_border_width_all(2)
+	style.border_width_left = 5
+	style.content_margin_left = 8
+	style.content_margin_right = 14
+	_prompt_panel.add_theme_stylebox_override("panel", style)
+	_prompt_panel.hide()
+	var line := _row(_prompt_panel)
+	line.add_theme_constant_override("separation", 10)
+	_prompt_step = _board_label(line, 14, MENU_COLOUR)
+	_prompt_step.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_prompt_step.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	var badge := _panel_style(PROMPT_COLOUR)
+	badge.set_corner_radius_all(11)
+	badge.content_margin_left = 8
+	badge.content_margin_right = 8
+	badge.content_margin_top = 1
+	badge.content_margin_bottom = 2
+	_prompt_step.add_theme_stylebox_override("normal", badge)
+	_prompt_text = _board_label(line, 19, TEXT_COLOUR)
+	_prompt_text.autowrap_mode = TextServer.AUTOWRAP_OFF
+
+
+## Orientation step line at the top, with its number. An empty text hides it.
+func show_orientation(text: String, step: int, total: int) -> void:
+	_prompt_panel.visible = not text.is_empty() and _status == Status.ACTIVE
+	if text.is_empty():
+		return
+	_prompt_step.text = "%d / %d" % [mini(step + 1, total), total]
+	_prompt_text.text = text
+	if _status == Status.ACTIVE or _status == Status.PAUSE:
+		_clock.text = "Step %d of %d   ·   Untimed" % [mini(step + 1, total), total]
+
+
+func show_orientation_result(cash: int, notice: String) -> void:
+	_prompt_panel.hide()
+	_clock.text += "\nCash  " + _money(cash)
+	if not notice.is_empty():
+		_clock.text += "\n" + notice
+	_dispatch_exit.text = "Dispatch" if notice.is_empty() else "Try again"
+
+
+## The pause menu's Hints switch, shown in career shifts.
+func show_hints(available: bool, enabled: bool) -> void:
+	_hints_option = available
+	_pause_hints.text = "Hints on" if enabled else "Hints off"
+
+
+## Names the Practice lesson for a recent hint in the pause menu, or clears it.
+func show_practise(lesson: String) -> void:
+	if lesson != _practise_lesson:
+		_practise_lesson = lesson
+		_practise.text = "Practise: " + lesson
+
+
 ## Shows the front shift notice, or hides it for an empty one.
 func show_notice(notice: Dictionary) -> void:
 	_notice_panel.visible = not notice.is_empty() and _status == Status.ACTIVE
@@ -597,6 +701,11 @@ func _draw_notice_icon() -> void:
 				c + Vector2(-10.5, 8.5)]), colour)
 			_notice_icon.draw_line(c + Vector2(0, -4.2), c + Vector2(0, 2.4), ink, 2.4, true)
 			_notice_icon.draw_circle(c + Vector2(0, 5.4), 1.4, ink)
+		PaidShift.Notice.INFO:
+			# A blue roundel with an ivory i.
+			_notice_icon.draw_circle(c, 10.5, colour)
+			_notice_icon.draw_circle(c + Vector2(0, -5.0), 1.7, TEXT_COLOUR)
+			_notice_icon.draw_line(c + Vector2(0, -1.6), c + Vector2(0, 6.0), TEXT_COLOUR, 2.6, true)
 		PaidShift.Notice.LOSS:
 			_notice_icon.draw_circle(c, 10.5, colour)
 			for direction: Vector2 in [Vector2(1, 1), Vector2(1, -1)]:
@@ -644,11 +753,19 @@ func _build_modal() -> void:
 	_pause_ghost.hide()
 	_pause_ghost.pressed.connect(func() -> void: ghost_pressed.emit())
 	_pause_music.pressed.connect(func() -> void: music_pressed.emit())
+	_pause_hints = _button(column, "Hints on")
+	_pause_hints.hide()
+	_pause_hints.pressed.connect(func() -> void: hints_pressed.emit())
+	_practise = _button(column, "Practise")
+	_practise.hide()
+	_practise.pressed.connect(func() -> void:
+		_practise.text = "Main menu › Practice › " + _practise_lesson)
 	_race_again = _button(column, "Race again")
 	_race_again.pressed.connect(func() -> void: action_pressed.emit())
 	_dispatch_exit = _button(column, "Dispatch")
 	_dispatch_exit.pressed.connect(func() -> void: dispatch_pressed.emit())
-	for button: Button in [_pause, _restart, _clock_out, _camera, _race_again, _dispatch_exit, _pause_ghost]:
+	for button: Button in [_pause, _restart, _clock_out, _camera, _race_again, _dispatch_exit, _pause_ghost,
+			_pause_hints, _practise]:
 		button.focus_mode = Control.FOCUS_ALL
 
 
@@ -736,6 +853,9 @@ func show_job(index: int, elapsed: float, best: float, objective: String, action
 	_race_again.visible = status == Status.RESULTS
 	_race_again.text = action
 	_pause_ghost.visible = status == Status.PAUSE and not training
+	_pause_hints.hide()
+	_practise.hide()
+	_prompt_panel.hide()
 
 
 ## Medal targets for the selected course and truck, the medal for a finished run (-1 before
@@ -782,7 +902,10 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 	_modal.visible = status == Status.PAUSE or status == Status.RESULTS
 	_objective.text = objective
 	var graded := Economy.graded(contract)
+	var orientation: bool = contract.get("orientation", false)
 	_invoice_stars.visible = status == Status.RESULTS and invoice.has("stars")
+	if not orientation or status != Status.ACTIVE:
+		_prompt_panel.hide()
 	_medal_targets.hide()
 	_medal_result.hide()
 	_pause_ghost.hide()
@@ -801,6 +924,11 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 			else:
 				_clock.text = "%d pallets · %d min · $%d per accepted load\nClean finish $%d/min up to $%d · $%d per write-off" % [
 					total, int(contract.deadline) / 60, contract.rate, contract.bonus_rate, contract.bonus_cap, contract.loss]
+		Status.ACTIVE, Status.PAUSE when orientation:
+			_clock.text = "Untimed"
+		Status.RESULTS when orientation:
+			_objective.text = "Orientation invoice"
+			_clock.text = "%s\nFlat pay  %s\nNet pay  %s" % [invoice.reason, _money(invoice.labour), _money(invoice.net)]
 		Status.ACTIVE, Status.PAUSE:
 			var seconds := ceili(remaining)
 			_clock.text = "%d / %d delivered · %d:%02d left" % [delivered, total, seconds / 60, seconds % 60]
@@ -831,7 +959,11 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 			_clock.text = "\n".join(lines)
 	_pause.visible = status == Status.PAUSE
 	_pause_music.visible = _music_available and status == Status.PAUSE
-	_restart.hide()
+	_restart.visible = orientation and status == Status.PAUSE
+	_pause_hints.visible = _hints_option and not orientation and status == Status.PAUSE
+	_practise.visible = not _practise_lesson.is_empty() and not orientation and status == Status.PAUSE
+	if status != Status.PAUSE and not _practise_lesson.is_empty():
+		_practise.text = "Practise: " + _practise_lesson
 	_clock_out.visible = status == Status.PAUSE
 	_camera.visible = status == Status.PAUSE
 	_camera.text = "Camera · " + ("Cab" if cab else "Chase")
@@ -853,7 +985,8 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	if status != Status.DISPATCH:
 		return
 	_office.show()
-	_job_board.disabled = career.error != OK
+	_orientation_offered = career.orientation_pending()
+	_job_board.disabled = career.error != OK or _orientation_offered
 	if career.error != OK:
 		_lobby_summary.text = notice
 		_dealer_allowed = false

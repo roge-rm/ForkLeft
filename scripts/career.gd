@@ -18,10 +18,14 @@ const TIMBER_HEAVY_PRICE: int = Economy.STOCK[Truck.ROUGH_HEAVY][0]
 const STAND_UP_PRICE: int = Economy.STOCK[Truck.STAND_UP][0]
 const MINI_TRADE := Economy.MINI_TRADE
 const CEDAR_CLEAN_SHIFTS := 3
+const ORIENTATION_PENDING := "pending"
+const ORIENTATION_DONE := "done"
+const Hints := preload("res://scripts/shift_hints.gd")
 
 var error: Error = OK
 var _path: String
 var _state: Dictionary
+var _met_mechanics := {}
 
 
 func _init(path: String, name := "", operator := {}) -> void:
@@ -46,6 +50,8 @@ func _init(path: String, name := "", operator := {}) -> void:
 		if not name.is_empty():
 			state.name = name
 			state.operator = operator.duplicate(true)
+			# Only careers made from the menu offer Orientation. Older saves have no field.
+			state.orientation = ORIENTATION_PENDING
 		_setup_board(state)
 		_new_board(state)
 		error = _commit(state)
@@ -221,6 +227,8 @@ func _valid(state: Dictionary) -> bool:
 		and state.get("invoice_pending") is bool \
 		and (not state.invoice_pending or not state.receipts.is_empty()) \
 		and _valid_board(state) and _valid_fleet(state) and _valid_economy(state) and _valid_bests(state) \
+		and state.get("orientation", ORIENTATION_DONE) in [ORIENTATION_PENDING, ORIENTATION_DONE] \
+		and state.get("hints_seen", {}) is Dictionary \
 		and (not state.invoice_pending or not _contract_for(state, state.receipts.back().contract).is_empty())
 
 
@@ -450,6 +458,42 @@ func _record_best(state: Dictionary, contract: Dictionary, receipt: Dictionary) 
 		record.time = minf(record.get("time", INF), float(receipt.time))
 	bests[key] = record
 	state.bests = bests
+
+
+func orientation_pending() -> bool:
+	return error == OK and _state.get("orientation", ORIENTATION_DONE) == ORIENTATION_PENDING
+
+
+## Marks Orientation done and pays for it, without touching the day, board or receipts.
+func finish_orientation(pay: int) -> Error:
+	if not orientation_pending():
+		return ERR_INVALID_PARAMETER
+	var next := _state.duplicate(true)
+	next.orientation = ORIENTATION_DONE
+	next.cash += maxi(0, pay)
+	return _commit(next)
+
+
+## True once a first-time hint has shown, or when an earlier shift already used the mechanic.
+func hint_seen(key: String) -> bool:
+	if _state.get("hints_seen", {}).has(key):
+		return true
+	if _met_mechanics.is_empty():
+		_met_mechanics[""] = true
+		for receipt: Dictionary in _state.receipts:
+			for met: String in Hints.mechanics(contract_for(receipt.contract)):
+				_met_mechanics[met] = true
+	return _met_mechanics.has(key)
+
+
+func mark_hint(key: String) -> Error:
+	if error != OK or _state.get("hints_seen", {}).has(key):
+		return OK
+	var next := _state.duplicate(true)
+	var seen: Dictionary = next.get("hints_seen", {})
+	seen[key] = true
+	next.hints_seen = seen
+	return _commit(next)
 
 
 func cedar_progress() -> int:

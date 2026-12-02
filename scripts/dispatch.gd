@@ -24,6 +24,8 @@ const PaidShift := preload("res://scripts/paid_shift.gd")
 const RackFrame := preload("res://scripts/rack_frame.gd")
 const MedalArt := preload("res://scripts/medal_art.gd")
 const TrialGhost := preload("res://scripts/trial_ghost.gd")
+const OrientationSteps := preload("res://scripts/orientation.gd")
+const Hints := preload("res://scripts/shift_hints.gd")
 const Sound := preload("res://scripts/work_audio_clips.gd").Sound
 const DOCK_STAMP_STAND_UP := 2.2
 const DOCK_STAMP_SEATED := 6.0
@@ -153,6 +155,12 @@ var ghost_enabled := true
 var _recording := PackedFloat32Array()
 var _next_sample := 0.0
 var _run_medal := MedalArt.NONE
+## Step tracker while Orientation runs, otherwise null.
+var _orientation: OrientationSteps
+var hints_enabled := true
+var _shift_mechanics: Array[String] = []
+var _drive_held := 0.0
+var _hints_shown := {}
 
 
 func _ready() -> void:
@@ -164,6 +172,7 @@ func _ready() -> void:
 	_seed_medals()
 	_options.load(options_path)
 	ghost_enabled = bool(_options.get_value("play", "ghost", true))
+	hints_enabled = bool(_options.get_value("play", "hints", true))
 	ghost = TrialGhost.new()
 	add_child(ghost)
 	AudioMix.apply(_options)
@@ -207,6 +216,10 @@ func _ready() -> void:
 		hud.contract_selected.connect(select_contract)
 		hud.dealer_purchase.connect(_buy_career_truck)
 		hud.dealer_truck_selected.connect(_select_career_truck)
+		hud.orientation_start_pressed.connect(_start_orientation)
+		hud.orientation_skip_pressed.connect(_skip_orientation)
+		hud.hints_pressed.connect(_toggle_hints)
+		hud.show_hints(true, hints_enabled)
 		if career.error == OK:
 			receipt = career.pending_invoice()
 			_pick_contract(receipt.get("contract", _dispatch_contract()))
@@ -261,6 +274,18 @@ func _change_camera_from_pause() -> void:
 func _return_to_dispatch() -> void:
 	if shift != null and phase == Phase.RUNNING:
 		return
+	if _orientation != null and phase == Phase.FINISHED:
+		if not _settlement_saved:
+			_settlement_saved = career.finish_orientation(int(shift.invoice.net)) == OK
+			_save_notice = "" if _settlement_saved else "Could not save this invoice. Try again."
+			if not _settlement_saved:
+				_update_hud()
+				return
+		_end_orientation()
+		_pending_job = job_index
+		_pending_start = false
+		_set_paused(false)
+		return
 	if career != null and phase == Phase.FINISHED:
 		if not _save_settlement():
 			_update_hud()
@@ -274,6 +299,52 @@ func _return_to_dispatch() -> void:
 	_pending_job = job_index
 	_pending_start = false
 	_set_paused(false)
+
+
+func _start_orientation() -> void:
+	if career == null or career.error != OK or phase != Phase.READY or _pending_start \
+			or not career.orientation_pending():
+		return
+	_orientation = OrientationSteps.new()
+	_contract = Contracts.ORIENTATION
+	_contract_id = Contracts.ORIENTATION.id
+	_save_notice = ""
+	_pending_job = JobHUD.PAID_SHIFT
+	_pending_start = true
+	_set_paused(false)
+
+
+func _skip_orientation() -> void:
+	if career == null or phase != Phase.READY or _pending_start or not career.orientation_pending():
+		return
+	_save_notice = "" if career.finish_orientation(0) == OK else "Could not save. Try again."
+	if _save_notice.is_empty():
+		hud.open_job_board()
+	_update_hud()
+
+
+func _restart_orientation() -> void:
+	_pending_job = JobHUD.PAID_SHIFT
+	_pending_start = true
+	_set_paused(false)
+
+
+func _end_orientation() -> void:
+	_orientation = null
+	controls.highlight = ""
+	_save_notice = ""
+	_pick_contract(_dispatch_contract())
+	hud.open_job_board()
+
+
+func _finish_orientation() -> void:
+	controls.highlight = ""
+	shift.settle("Orientation complete", elapsed, mast)
+	_settlement_saved = career.finish_orientation(int(shift.invoice.net)) == OK
+	_save_notice = "" if _settlement_saved else "Could not save this invoice. Try again."
+	phase = Phase.FINISHED
+	_set_paused(false)
+	_stop_driving()
 
 
 func _dispatch_contract() -> String:
@@ -367,12 +438,20 @@ func _toggle_ghost() -> void:
 	_save_options()
 
 
+func _toggle_hints() -> void:
+	hints_enabled = not hints_enabled
+	hud.show_hints(career != null, hints_enabled)
+	_save_options()
+	_update_hud()
+
+
 func _save_options() -> void:
 	_options.set_value("play", "truck", _selected_profile)
 	_options.set_value("play", "sound", controls.sound_enabled)
 	_options.set_value("play", "cab", camera_rig.in_cab)
 	_options.set_value("play", "music", _radio.enabled)
 	_options.set_value("play", "ghost", ghost_enabled)
+	_options.set_value("play", "hints", hints_enabled)
 	if _options.save(options_path) != OK:
 		push_warning("Could not save ForkLeft options.")
 
@@ -427,6 +506,8 @@ func start_or_restart() -> void:
 	if shift != null and phase != Phase.READY:
 		if phase == Phase.FINISHED:
 			_return_to_dispatch()
+		elif _orientation != null and get_tree().paused:
+			_restart_orientation()
 		return
 	if _pending_job < 0:
 		if career != null:
@@ -505,7 +586,9 @@ func _physics_process(delta: float) -> void:
 	var unstable: bool = truck.is_tipped()
 	_unstable_for = _unstable_for + delta if unstable else 0.0
 	if _unstable_for > 0.65 or truck.position.y < -1.0:
-		if shift != null:
+		if _orientation != null:
+			_restart_orientation()
+		elif shift != null:
 			_finish_shift("Truck tipped")
 		else:
 			_recover("Truck tipped")
@@ -514,6 +597,18 @@ func _physics_process(delta: float) -> void:
 		if _dock_stamp >= 0 and elapsed < shift.contract.deadline:
 			_advance_dock_stamp(shift_delta)
 		var reason := shift.advance(mast, shift_delta, elapsed)
+		if _orientation != null:
+			if _orientation.advance(shift_delta, controls, truck, mast, shift.loads[0], _contract.drops[0], shift.delivered):
+				controls.highlight = _orientation.control()
+			if _orientation.done():
+				_finish_orientation()
+			elif reason in ["No freight remaining", "Time is up"]:
+				_restart_orientation()
+			else:
+				_update_hud()
+			return
+		if career != null:
+			_check_hints(shift_delta)
 		if reason.is_empty():
 			_update_hud()
 		else:
@@ -542,6 +637,34 @@ func _physics_process(delta: float) -> void:
 		return
 
 	_check_finish(collected and _ready_to_deliver(job.bay), delta)
+
+
+## Shows each first-time hint once per career slot, the first time its mechanic comes up.
+func _check_hints(delta: float) -> void:
+	if not hints_enabled or not controls.driving_enabled:
+		return
+	if elapsed >= Hints.START_DELAY:
+		for key: String in Hints.AT_START:
+			if key in _shift_mechanics:
+				_show_hint(key)
+	if _crossing_wait or (_is_paid_yard() and yard.crossing.contract_warning_at(truck.position, truck.linear_velocity)):
+		_show_hint("traffic")
+	if shift.next_stamp() >= 0:
+		_show_hint("stamp")
+	var cruising := absf(controls.drive) > 0.5 and truck.linear_velocity.length() > 1.0
+	_drive_held = _drive_held + delta if cruising else 0.0
+	if _drive_held >= Hints.DRIVE_LOCK_AFTER:
+		_show_hint("drive_lock")
+
+
+func _show_hint(key: String) -> void:
+	if _hints_shown.has(key) or career.hint_seen(key):
+		return
+	_hints_shown[key] = true
+	career.mark_hint(key)
+	shift.hint(Hints.text(key))
+	if not Hints.lesson(key).is_empty():
+		hud.show_practise(Hints.lesson(key))
 
 
 func _can_stamp() -> bool:
@@ -648,6 +771,8 @@ func _reset_job(index: int, start_now: bool) -> void:
 		profile = career.truck()
 		if career.accepted() == _contract_id and not _contract_id.is_empty():
 			profile = career.quote(_contract_id).get("truck", profile)
+		if _orientation != null:
+			profile = Truck.STARTER
 	truck.apply_profile(profile)
 	_reset_layout(start_now)
 	if shift != null:
@@ -673,6 +798,9 @@ func _reset_job(index: int, start_now: bool) -> void:
 	controls.fork_controls = has_load
 	controls.clear_held()
 	mast.reset()
+	if _orientation != null:
+		mast.height = OrientationSteps.START_HEIGHT
+		mast._update_shapes()
 	var start: Vector3 = _contract.get("start", START) if shift != null else job.get("start", START)
 	start.y = Truck.PROFILES[profile].get("ride_height", start.y)
 	Delivery.reset_body(truck, start, not start_now, _contract.get("heading", 0.0) if shift != null else 0.0)
@@ -688,6 +816,17 @@ func _reset_job(index: int, start_now: bool) -> void:
 	pallet.tine_contact = false
 	pallet.tine_truck = null
 	feedback.set_loads(shift.loads if shift != null else [pallet])
+	if _orientation != null:
+		_orientation.begin(truck)
+	controls.highlight = _orientation.control() if _orientation != null and start_now else ""
+	_shift_mechanics.clear()
+	if shift != null:
+		_shift_mechanics = Hints.mechanics(_contract)
+	if shift != null and Truck.PROFILES[profile].get("reach", 0.0) > 0.0 and "reach" not in _shift_mechanics:
+		_shift_mechanics.append("reach")
+	_drive_held = 0.0
+	_hints_shown.clear()
+	hud.show_practise("")
 	var scenery: Array[Node] = []
 	if work_venue != null:
 		scenery = work_venue.equipment.get_children()
@@ -950,6 +1089,14 @@ func _medal_tally() -> Array[int]:
 
 
 func _clock_out_shift() -> void:
+	if _orientation != null and phase == Phase.RUNNING:
+		if career.finish_orientation(0) != OK:
+			return
+		_end_orientation()
+		_pending_job = JobHUD.PAID_SHIFT
+		_pending_start = false
+		_set_paused(false)
+		return
 	if shift != null and phase == Phase.RUNNING:
 		_finish_shift("Clocked out")
 
@@ -1012,6 +1159,8 @@ func _update_hud() -> void:
 					shift_objective = "Set parking brake"
 				elif _dock_parked():
 					shift_objective = "Manifest ready"
+		if _orientation != null and phase == Phase.RUNNING:
+			shift_objective = "Orientation"
 		if _crossing_wait and phase == Phase.RUNNING:
 			shift_objective = "Pedestrian crossing · Wait"
 		if _is_paid_yard() and phase == Phase.RUNNING \
@@ -1019,7 +1168,14 @@ func _update_hud() -> void:
 			shift_objective = "Cross traffic · Wait"
 		hud.show_shift(maxf(0.0, shift.contract.deadline - elapsed), shift_objective, shift.delivered,
 			shift.load_count(), status, camera_rig.in_cab, shift.invoice, _contract, shift.earned())
+		if _orientation != null:
+			hud.show_orientation(_orientation.prompt(mast) if phase == Phase.RUNNING else "",
+				_orientation.step, OrientationSteps.STEPS.size())
 		hud.show_notice(shift.notice() if status == JobHUD.Status.ACTIVE else {})
+		if _orientation != null and status != JobHUD.Status.DISPATCH:
+			if status == JobHUD.Status.RESULTS:
+				hud.show_orientation_result(career.cash(), _save_notice)
+			return
 		if career != null:
 			hud.show_career(career, _contract, status, _save_notice, _settlement_saved)
 		return

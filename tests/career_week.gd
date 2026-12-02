@@ -7,6 +7,8 @@ const Contracts := preload("res://scripts/contracts.gd")
 const Truck := preload("res://scripts/truck.gd")
 const Fixture := preload("res://tests/authored_shift_fixture.gd")
 const Delivery := preload("res://scripts/delivery.gd")
+const PaidShift := preload("res://scripts/paid_shift.gd")
+const Hints := preload("res://scripts/shift_hints.gd")
 
 const AUTHORED_WEEK := [
 	["morning_receiving", "dock_staging", "floor_returns"],
@@ -47,6 +49,7 @@ func _run() -> void:
 			print("Reach career passed: Day 9 offers, equipment gating, Dealer purchase and booked shift restore.")
 		quit(mini(_failures, 1))
 		return
+	await _orientation_and_hints(_path + ".hints")
 	await _open(_path)
 	var pick := ["morning_receiving", "yard_outbound", "shelf_top_up", "shelf_rotation", "gate_collection"]
 	await _week(_path, pick, false)
@@ -61,6 +64,99 @@ func _run() -> void:
 	if _failures == 0:
 		print("Career week passed: saved invoices, Cedar's standing route, the LPG fleet and expanded freight.")
 	quit(mini(_failures, 1))
+
+
+## Existing saves never see Orientation. A first-time hint shows once per slot and never with hints off.
+func _orientation_and_hints(path: String) -> void:
+	var named := Career.new(path, "Old Yard", {})
+	_expect(named.orientation_pending(), "A career made from the menu has Orientation pending")
+	var save := ConfigFile.new()
+	save.load(path)
+	var state: Dictionary = save.get_value("career", "state")
+	state.erase("orientation")
+	save.set_value("career", "state", state)
+	save.save(path)
+	for legacy: String in [path, path + ".plain"]:
+		await _open(legacy)
+		_expect(_game.career.error == OK and _game.career.day() == 1 and not _game.career.orientation_pending()
+			and not _game.hud._orientation_card.visible and _game.hud._job_board.visible
+			and not _game.hud._job_board.disabled, "An existing Day 1 save opens without Orientation: " + legacy)
+		_game._start_orientation()
+		await _steps(4)
+		_expect(_game._orientation == null and _game.phase == Dispatch.Phase.READY, "Orientation cannot start on an old save")
+		await _close()
+	DirAccess.remove_absolute(path + ".plain")
+
+	var receipt := {"day": 1, "delivered": 3, "total": 3, "labour": 405, "bonus": 0, "charges": 0, "net": 405,
+		"contract": Contracts.SHELF.id, "customer": Contracts.SHELF.customer, "reason": "Order complete", "losses": []}
+	state.receipts = [receipt]
+	save.set_value("career", "state", state)
+	save.save(path)
+	var veteran := Career.new(path)
+	_expect(veteran.hint_seen("raised") and not veteran.hint_seen("fragile"),
+		"A mechanic already done in an older shift skips its hint")
+	state.receipts = []
+	_expect(Fixture.write(path, state, ["shelf_rotation", "floor_returns", "dock_staging"]) == OK, "Prepare the hint fixture")
+	await _open(path)
+	await _start_offer("shelf_rotation")
+	var hint := {}
+	for frame: int in 150:
+		if _game.shift.notice().get("kind", -1) == PaidShift.Notice.INFO:
+			hint = _game.shift.notice()
+			break
+		await physics_frame
+	_expect(hint.get("text", "") == Hints.text("raised") and _game.hud._notice_panel.visible
+		and _game.hud._notice_text.text == hint.get("text", ""), "The raised stand hint shows as an info notice")
+	_expect(Career.new(path).hint_seen("raised"), "The hint is saved as seen")
+	_game.hud.pause_pressed.emit()
+	_expect(_game.hud._practise.visible and _game.hud._practise.text == "Practise: Shelf lift"
+		and _game.hud._pause_hints.visible and _game.hud._pause_hints.text == "Hints on",
+		"Pause names the Shelf lift lesson and the Hints switch")
+	_game.hud._practise.pressed.emit()
+	_expect("Practice › Shelf lift" in _game.hud._practise.text and paused, "Practise says where the lesson is and ends nothing")
+	_game.hud.pause_pressed.emit()
+	await _reopen(path)
+	await _start_offer("shelf_rotation")
+	_expect(await _no_hint(150), "The hint does not show again after reopening")
+	await _close()
+
+	var options := ConfigFile.new()
+	options.load(_path + ".options")
+	options.set_value("play", "hints", false)
+	options.save(_path + ".options")
+	_expect(Fixture.write(path + ".off", state, ["shelf_rotation", "floor_returns", "dock_staging"]) == OK,
+		"Prepare a fresh slot with hints off")
+	await _open(path + ".off")
+	await _start_offer("shelf_rotation")
+	_expect(await _no_hint(150) and not _game.career.hint_seen("raised"), "Hints off shows none and marks none")
+	_game.hud.pause_pressed.emit()
+	_expect(_game.hud._pause_hints.text == "Hints off", "Pause shows Hints off")
+	_game.hud._pause_hints.pressed.emit()
+	options.load(_path + ".options")
+	_expect(options.get_value("play", "hints") == true, "The Hints switch is saved with the other options")
+	options.set_value("play", "hints", true)
+	options.save(_path + ".options")
+	_game.hud.pause_pressed.emit()
+	await _close()
+	for leftover: String in [path, path + ".off"]:
+		DirAccess.remove_absolute(leftover)
+
+
+func _start_offer(id: String) -> void:
+	var offers := _game.career.offers()
+	_game.hud._contract_buttons[offers.find(id)].pressed.emit()
+	await _steps(3)
+	_game.hud._action.pressed.emit()
+	await _steps(10)
+	_expect(_game.phase == Dispatch.Phase.RUNNING and _game.shift.contract.id == id, "Start " + id)
+
+
+func _no_hint(frames: int) -> bool:
+	for frame: int in frames:
+		if _game.shift.notice().get("kind", -1) == PaidShift.Notice.INFO:
+			return false
+		await physics_frame
+	return true
 
 
 func _week(path: String, picks: Array, loss_week: bool) -> void:

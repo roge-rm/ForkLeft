@@ -21,10 +21,11 @@ func _initialize() -> void:
 func _run() -> void:
 	_check_boards()
 	_check_legacy()
+	_check_easy_days()
 	await _play()
 	await _old_terms()
 	await _ordered_dock()
-	for path: String in [_path, _path + ".legacy", _path + ".options", _path + ".record"]:
+	for path: String in [_path, _path + ".legacy", _path + ".options", _path + ".record", _path + ".easy"]:
 		DirAccess.remove_absolute(path)
 	if _failures == 0:
 		print("Generated career passed: diverse saved boards, old bookings, Dispatch, shift restart and invoice.")
@@ -117,6 +118,53 @@ func _check_legacy() -> void:
 	_expect(career.can_pass_day() and career.pass_day() == OK and career.day() == 5
 		and career.cash() == 2120 and not career.offers().is_empty(),
 		"An empty board can advance without an invoice or cash change")
+
+
+## New offers on Days 1 to 3 get 20% more deadline. Saved boards keep theirs and targets stay inside.
+func _check_easy_days() -> void:
+	var families := ["morning_receiving", "floor_returns", "shelf_top_up", "packing_transfer", "dock_staging",
+		"yard_outbound", "gate_collection", "yard_sort"]
+	for entry: Array in JobBoard.OPENING_VENUES:
+		families.append_array(entry)
+	var checked := 0
+	for family: String in families:
+		var early := RandomNumberGenerator.new()
+		var later := RandomNumberGenerator.new()
+		early.seed = hash(family)
+		later.seed = early.seed
+		var easy := JobBoard._candidate(family, 3, early)
+		var normal := JobBoard._candidate(family, 4, later)
+		if easy.is_empty() or normal.is_empty():
+			continue
+		checked += 1
+		_expect(easy.deadline == roundf(normal.deadline * 1.2 / 30.0) * 30.0 and fmod(easy.deadline, 30.0) == 0.0,
+			"Day 3 %s gets 20%% more deadline, got %s against %s" % [family, easy.deadline, normal.deadline])
+	_expect(checked >= 10, "Day 1 to 3 deadlines checked across %d families" % checked)
+	var path := _path + ".easy"
+	var career := Career.new(path)
+	var deadlines := {}
+	for day: int in range(1, 5):
+		for id: String in career.offers():
+			var offer := career.contract_for(id)
+			_expect(offer.target < offer.deadline and offer.target <= offer.deadline * 0.8,
+				"Day %d target %s stays under the deadline %s" % [day, offer.target, offer.deadline])
+			if day == 1:
+				deadlines[id] = offer.deadline
+		if day == 1:
+			var save := ConfigFile.new()
+			save.load(path)
+			var state: Dictionary = save.get_value("career", "state")
+			var first: String = state.offers[0]
+			state.board[first].deadline += 30.0
+			deadlines[first] = state.board[first].deadline
+			save.set_value("career", "state", state)
+			save.save(path)
+			career = Career.new(path)
+			for saved: String in career.offers():
+				_expect(career.contract_for(saved).deadline == deadlines[saved], "A saved board keeps its deadlines")
+		career._state.offers = []
+		career._state.board = {}
+		_expect(career.pass_day() == OK, "Open day %d" % (day + 1))
 
 
 func _play() -> void:

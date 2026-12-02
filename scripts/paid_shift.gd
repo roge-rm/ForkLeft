@@ -17,9 +17,9 @@ const DEADLINE := Contracts.RECEIVING.deadline
 const DROPS := Contracts.RECEIVING.drops
 
 enum LoadStatus { WAITING, ACCEPTED, LOST }
-enum Notice { GOOD, WARNING, LOSS }
+enum Notice { GOOD, WARNING, LOSS, INFO }
 
-const NOTICE_TIME: Array[float] = [2.6, 1.6, 3.0]
+const NOTICE_TIME: Array[float] = [2.6, 1.6, 3.0, 6.0]
 # Warnings wait this long after the last one, so a scrape along a rack shows one notice.
 const WARNING_GAP := 4.0
 const WARNINGS := {"rack": "Watch the rack", "post": "Watch the post", "traffic": "Watch the traffic"}
@@ -192,6 +192,11 @@ func warn(kind: String) -> void:
 			contacts += 1
 			_last_contact = _clock
 		_post(Notice.WARNING, WARNINGS[kind])
+
+
+## A first-time hint, queued behind any other notice.
+func hint(text: String) -> void:
+	_post(Notice.INFO, text)
 
 
 func _post(kind: Notice, text: String, tag := "") -> void:

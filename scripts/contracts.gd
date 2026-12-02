@@ -105,6 +105,17 @@ const CEDAR_ROUTE := {
 	"drops": [Vector3(-6.60, 0, 3.65), Vector3(0, 0, 7.20), Vector3(6.65, 0, 7.45)],
 	"numbers": ["61", "62", "63"],
 }
+## Untimed first shift for a new career. It is never on the board or in the receipts.
+const ORIENTATION := {
+	"id": "orientation", "name": "Orientation", "customer": "Cedar Wholesale", "orientation": true,
+	"freight": "Cartons", "brief": "Learn the controls with one pallet. Take your time.",
+	"site": "Receiving warehouse", "deadline": 86400.0, "rate": 150, "bonus_rate": 0,
+	"bonus_cap": 0, "loss": 0, "mass": 400.0, "damage_speed": 6.0, "cargo_colour": Color("b1a18a"),
+	"start": Vector3(0, 0.407, 5.6),
+	"pickups": [Vector3(0, 0, 1.0)],
+	"drops": [Vector3(0, 0, -5.0)],
+	"numbers": ["1"],
+}
 const MACHINE_SHOP := {
 	"id": "line_changeover", "name": "Line Changeover", "customer": "Alder Machine Works",
 	"freight": "Steel stillages", "brief": "Clear both press stands for the next batch. The fork pockets sit off centre.",

@@ -7,6 +7,7 @@ const HUD := preload("res://scripts/job_hud.gd")
 const Dispatch := preload("res://scripts/dispatch.gd")
 const Operator := preload("res://art/kit/operator_art.gd")
 const AudioMix := preload("res://scripts/audio_mix.gd")
+const Truck := preload("res://scripts/truck.gd")
 
 var _front: FrontEnd
 var _failures := 0
@@ -128,8 +129,10 @@ func _run() -> void:
 	_press("Continue")
 	var game := _front._game
 	var hud: HUD = game.hud
+	await _complete_orientation(game)
+	game._android_back()
 	_expect(hud._office.is_visible_in_tree() and hud._job_board.is_visible_in_tree()
-		and hud._lobby_summary.text == "Day 1   ·   Cash C$0" and not hud._career_panel.is_visible_in_tree()
+		and hud._lobby_summary.text == "Day 1   ·   Cash C$150" and not hud._career_panel.is_visible_in_tree()
 		and not hud._clock.is_visible_in_tree() and not hud._action.is_visible_in_tree(),
 		"Dispatch opens on the office, with the job offers hidden")
 	hud._dealer.pressed.emit()
@@ -199,6 +202,7 @@ func _run() -> void:
 		_expect(game.job_index == expected, "The selected mode owns its course picker")
 		await _return_from_dispatch()
 	_expect(_front._radio == radio and radio.enabled, "Music settings remain applied across modes")
+	await _skip_and_clock_out()
 	radio.set_process(false)
 	for audio: AudioStreamPlayer in radio._players:
 		audio.stop()
@@ -217,6 +221,147 @@ func _run() -> void:
 	if _failures == 0:
 		print("Front end passed: launch, all modes, settings, shared radio and saved seated operator.")
 	quit(mini(_failures, 1))
+
+
+## A new career offers Orientation as its only card. Every step waits for scripted keyboard input.
+func _complete_orientation(game: Dispatch) -> void:
+	var hud: HUD = game.hud
+	var career: Career = game.career
+	_expect(career.orientation_pending() and hud._orientation_card.is_visible_in_tree()
+		and not hud._job_board.is_visible_in_tree(), "A new career opens on the Orientation card")
+	var seed_before: int = career._state.board_seed
+	var offers_before := career.offers().duplicate()
+	hud._start_orientation.pressed.emit()
+	await _steps(6)
+	_expect(game.phase == Dispatch.Phase.RUNNING and game._orientation != null
+		and game.truck.profile_index == Truck.STARTER and hud._prompt_panel.is_visible_in_tree()
+		and hud._prompt_text.text == "Steer left and right" and game.controls.highlight == "steer",
+		"Orientation starts in the Mini Electric with the first step and its control outlined")
+	var steps := game._orientation
+	await _hold(KEY_A, 8)
+	await _hold(KEY_D, 8)
+	_expect(steps.step == 1 and game.controls.highlight == "drive", "Steering both ways passes step 1")
+	await _hold_until(KEY_W, func() -> bool: return steps.step == 2, 300)
+	await _hold_until(KEY_S, func() -> bool: return steps.step == 3, 300)
+	_expect(game.controls.highlight == "brake", "Brake is outlined to stop")
+	await _hold_until(KEY_SPACE, func() -> bool: return steps.step == 4, 300)
+	await _hold(KEY_P, 2)
+	await _steps(10)
+	_expect(steps.step == 4 and game.controls.parking_brake, "Parking alone does not pass the park step")
+	await _hold(KEY_P, 2)
+	await _steps(2)
+	_expect(steps.step == 5 and game.controls.highlight == "lift", "Park and release passes step 5")
+	await _hold_until(KEY_Q, func() -> bool: return steps.step == 6, 120)
+	_expect(game.controls.highlight == "tilt", "Tilt is outlined next")
+	await _hold_until(KEY_F, func() -> bool: return steps.step == 7, 60)
+	await _approach(game, func() -> bool: return steps.step == 8, 1.0, 900)
+	await _hold(KEY_SPACE, 30)
+	await _hold_until(KEY_E, func() -> bool: return steps.step == 9, 120)
+	await _hold(KEY_E, 10)
+	_expect(game.shift.loads[0].tine_truck == game.truck, "The pallet rides on the forks")
+	await _approach(game, func() -> bool: return steps.step == 10, 1.2, 900)
+	await _hold(KEY_SPACE, 40)
+	_expect(steps.step == 10 and hud._prompt_text.text == "Lower it and back away", "The pallet reaches the bay")
+	await _hold(KEY_Q, 50)
+	await _hold_until(KEY_S, func() -> bool: return game.phase == Dispatch.Phase.FINISHED, 400)
+	await _steps(4)
+	_expect(game.phase == Dispatch.Phase.FINISHED and steps.done() and game.shift.invoice.net == 150
+		and hud._objective.text == "Orientation invoice" and "Flat pay  C$150" in hud._clock.text
+		and "Cash  C$150" in hud._clock.text and hud._dispatch_exit.text == "Dispatch",
+		"Orientation ends on a C$150 invoice, got %s" % hud._clock.text)
+	_expect(career.cash() == 150 and career.day() == 1 and career._state.board_seed == seed_before
+		and career.offers() == offers_before and career._state.receipts.is_empty() and not career.orientation_pending()
+		and career.cedar_progress() == 0, "Orientation keeps Day 1, its board and seed and adds no receipt")
+	hud._dispatch_exit.pressed.emit()
+	await _steps(5)
+	_expect(game.phase == Dispatch.Phase.READY and game._orientation == null and hud._career_panel.is_visible_in_tree()
+		and game._contract_id in offers_before and not hud._orientation_card.is_visible_in_tree(),
+		"Dispatch returns to the normal Day 1 board, phase %d, page %d, contract %s" % [game.phase,
+			hud._career_page, game._contract_id])
+
+
+## Skip shows the normal board, and clocking out of a started Orientation ends it with no pay.
+func _skip_and_clock_out() -> void:
+	_press("Career")
+	_press("Slot 3   North Yard  ·  Day 1")
+	_press("Continue")
+	var game := _front._game
+	var hud: HUD = game.hud
+	_expect(hud._orientation_card.is_visible_in_tree(), "Another new career offers Orientation")
+	hud._skip_orientation.pressed.emit()
+	await _steps(3)
+	_expect(not game.career.orientation_pending() and hud._career_panel.is_visible_in_tree()
+		and not hud._orientation_card.is_visible_in_tree() and game.career.cash() == 0 and game.career.day() == 1
+		and hud._contract_buttons[0].visible, "Skip marks Orientation done and shows the Day 1 board")
+	game._android_back()
+	await _return_from_dispatch()
+	_press("Career")
+	_press("Slot 3   North Yard  ·  Day 1")
+	_press("Delete career")
+	_press("Delete permanently")
+	_press("Slot 3   Empty slot")
+	_set_career_name("South Yard")
+	_press("Continue")
+	game = _front._game
+	hud = game.hud
+	hud._start_orientation.pressed.emit()
+	await _steps(6)
+	await _hold(KEY_A, 8)
+	await _hold(KEY_D, 8)
+	_expect(game._orientation.step == 1, "The second Orientation moves to step 2")
+	hud.pause_pressed.emit()
+	_expect(paused and hud._restart.visible and hud._clock_out.visible, "Pause offers Restart and Clock out")
+	hud._restart.pressed.emit()
+	await _steps(4)
+	_expect(not paused and game.phase == Dispatch.Phase.RUNNING and game._orientation.step == 0
+		and hud._prompt_text.text == "Steer left and right", "Restart goes back to step 1")
+	hud.pause_pressed.emit()
+	hud.clock_out_pressed.emit()
+	await _steps(5)
+	_expect(not paused and game.phase == Dispatch.Phase.READY and game._orientation == null
+		and not game.career.orientation_pending() and game.career.cash() == 0 and game.career.day() == 1
+		and hud._career_panel.is_visible_in_tree(), "Clocking out ends Orientation with no pay on the Day 1 board")
+	game._android_back()
+	await _return_from_dispatch()
+
+
+func _hold(key: Key, frames: int) -> void:
+	_send_key(key, true)
+	await _steps(frames)
+	_send_key(key, false)
+
+
+func _hold_until(key: Key, reached: Callable, limit: int) -> void:
+	_send_key(key, true)
+	for frame: int in limit:
+		if reached.call():
+			break
+		await physics_frame
+	_send_key(key, false)
+	_expect(reached.call(), "Held key %s until the step passed" % OS.get_keycode_string(key))
+
+
+## Drives forward on W, letting go above the speed cap, until the step passes.
+func _approach(game: Dispatch, reached: Callable, cap: float, limit: int) -> void:
+	var held := false
+	for frame: int in limit:
+		if reached.call():
+			break
+		var want := game.truck.linear_velocity.length() < cap
+		if want != held:
+			_send_key(KEY_W, want)
+			held = want
+		await physics_frame
+	_send_key(KEY_W, false)
+	_expect(reached.call(), "Drove on to step %d, truck at %s, load at %s" % [
+		game._orientation.step + 1, game.truck.position, game.shift.loads[0].position])
+
+
+func _send_key(key: Key, pressed: bool) -> void:
+	var event := InputEventKey.new()
+	event.physical_keycode = key
+	event.pressed = pressed
+	root.push_input(event)
 
 
 func _check_career_slots() -> void:

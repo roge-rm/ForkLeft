@@ -8,6 +8,9 @@ const Truck := preload("res://scripts/truck.gd")
 const VERSION := 1
 const SIZE := 5
 const RECENT := 20
+# New offers on the first days get this much more time, rounded to the nearest half minute.
+const EASY_DAYS := 3
+const EASY_DEADLINE := 1.2
 const SAMPLES := 320
 const NOVELTY_SAMPLES := 48
 const CEDAR := "cedar"
@@ -289,6 +292,8 @@ static func _candidate(family: String, day: int, rng: RandomNumberGenerator) -> 
 		offer.heading = PI if family in ["packing_transfer", "outbound_resort"] else 0.0
 	if day <= 2 and offer.get("yard", false):
 		offer.deadline = maxf(offer.deadline, 600.0)
+	if day <= EASY_DAYS:
+		offer.deadline = roundf(offer.deadline * EASY_DEADLINE / 30.0) * 30.0
 	offer.family = family
 	return offer
 

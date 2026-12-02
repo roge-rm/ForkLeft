@@ -275,6 +275,8 @@ func _show_settings() -> void:
 	_volume_slider(column, "Effects", "sound")
 	_select(column, "Camera", ["Chase", "Cab"], int(_play_option("cab", false)),
 		func(index: int) -> void: _set_play_option("cab", index == 1))
+	_select(column, "Hints", ["On", "Off"], int(not _play_option("hints", true)),
+		func(index: int) -> void: _set_play_option("hints", index == 0))
 	_button(column, "Back", _show_home)
 
 
