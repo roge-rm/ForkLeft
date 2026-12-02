@@ -3,11 +3,17 @@ extends Node3D
 ## Visual only: no collision, physics, shadows or sound.
 
 const Mast := preload("res://scripts/mast.gd")
+const Operator := preload("res://art/kit/operator_art.gd")
 const INTERVAL := 0.1
-const VERSION := 1
+const VERSION := 2
 const MAGIC := 0x47464c46
-## Time, truck position and rotation, lift, tilt, side shift, half spacing, pallet position and rotation.
-const STRIDE := 19
+## Time, truck position and rotation, lift, tilt, side shift, half spacing, pallet position and rotation,
+## then the left and right rear wheel steer angles in radians.
+const STRIDE := 21
+const STEER := 19
+## Floats per sample for each file version. Version 1 files have no steering and play with straight wheels.
+const STRIDES := {1: 19, 2: 21}
+const STEERED := [&"RearLeft", &"RearRight"]
 const CAB_HIDE_DISTANCE := 2.0
 const COLOUR := Color(0.58, 0.80, 1.0, 0.38)
 # Mast stage travel, matching mast._update_shapes for trucks without a reach or heavy kit.
@@ -30,6 +36,17 @@ var _backrest: Node3D
 var _mount := Transform3D.IDENTITY
 var _tine_length := 1.04
 var _cursor := 0
+## Wheel pivots with their rest basis, tire pivots with their rest basis and radius, and which steer value
+## each wheel takes (-1 for none).
+var _wheels: Array[Node3D] = []
+var _wheel_rest: Array[Basis] = []
+var _tires: Array[Node3D] = []
+var _tire_rest: Array[Basis] = []
+var _radii: Array[float] = []
+var _steer_index: Array[int] = []
+## Distance the truck has travelled forward at each sample, for the wheel spin.
+var _travel := PackedFloat32Array()
+var _operator: Operator
 
 
 static func material() -> StandardMaterial3D:
@@ -53,7 +70,16 @@ static func capture(time: float, truck: Node3D, mast: Node3D, pallet: Node3D) ->
 	var load_at := pallet.global_position
 	return PackedFloat32Array([time, at.x, at.y, at.z, quat.x, quat.y, quat.z, quat.w,
 		mast.height, mast.tilt, mast.side_shift, mast.half_spacing,
-		load_at.x, load_at.y, load_at.z, load_quat.x, load_quat.y, load_quat.z, load_quat.w])
+		load_at.x, load_at.y, load_at.z, load_quat.x, load_quat.y, load_quat.z, load_quat.w,
+		steer_angle(truck.get_node_or_null("Wheels/RearLeft")), steer_angle(truck.get_node_or_null("Wheels/RearRight"))])
+
+
+## Turn of a wheel about its upright, ignoring the small rear axle roll.
+static func steer_angle(wheel: Node3D) -> float:
+	if wheel == null:
+		return 0.0
+	var forward := wheel.basis * Vector3.FORWARD
+	return atan2(-forward.x, -forward.z)
 
 
 static func save_run(path: String, run: PackedFloat32Array) -> Error:
@@ -74,11 +100,26 @@ static func load_run(path: String) -> PackedFloat32Array:
 	if not FileAccess.file_exists(path):
 		return PackedFloat32Array()
 	var file := FileAccess.open_compressed(path, FileAccess.READ, FileAccess.COMPRESSION_ZSTD)
-	if file == null or file.get_32() != MAGIC or file.get_16() != VERSION or file.get_16() != STRIDE:
+	if file == null or file.get_32() != MAGIC:
+		return PackedFloat32Array()
+	var version := file.get_16()
+	var stride := file.get_16()
+	if STRIDES.get(version, -1) != stride:
 		return PackedFloat32Array()
 	var count := file.get_32()
-	var run := file.get_buffer(count * STRIDE * 4).to_float32_array()
-	return run if run.size() == count * STRIDE else PackedFloat32Array()
+	var run := file.get_buffer(count * stride * 4).to_float32_array()
+	if run.size() != count * stride:
+		return PackedFloat32Array()
+	if stride == STRIDE:
+		return run
+	# Older samples get zeros for the values they lack.
+	var padded := PackedFloat32Array()
+	padded.resize(count * STRIDE)
+	padded.fill(0.0)
+	for index: int in count:
+		for value: int in stride:
+			padded[index * STRIDE + value] = run[index * stride + value]
+	return padded
 
 
 func _init() -> void:
@@ -87,24 +128,43 @@ func _init() -> void:
 	visible = false
 
 
-## Copies the meshes the player's truck and pallet show right now.
-func build(truck: Node3D, mast: Node3D, pallet: Node3D) -> void:
+## Copies the meshes the player's truck and pallet show right now, and seats an operator
+## dressed from `profile` when it isn't empty.
+func build(truck: Node3D, mast: Node3D, pallet: Node3D, profile: Dictionary = {}) -> void:
 	for child: Node in get_children():
 		remove_child(child)
 		child.queue_free()
 	_chains.clear()
 	_chain_spots.clear()
 	_tines.clear()
+	_wheels.clear()
+	_wheel_rest.clear()
+	_tires.clear()
+	_tire_rest.clear()
+	_radii.clear()
+	_steer_index.clear()
+	_travel = PackedFloat32Array()
+	_operator = null
 	_truck = _holder(self, "Truck")
 	_pallet = _holder(self, "Pallet")
 	_mount = mast.transform
 	_tine_length = mast._tine_size.z
 	var moving: Array[Node] = [mast, mast._backrest]
 	moving.append_array(mast._tines)
-	var operator := truck.get_node_or_null("TruckArt/Operator")
+	var art: Node3D = truck.get_node("TruckArt")
+	var operator := art.get_node_or_null("Operator")
 	if operator != null:
 		moving.append(operator)
+	var wheels: Array[Node3D] = []
+	for wheel: Node3D in truck.get_node("Wheels").get_children():
+		moving.append(wheel.get_child(0))
+		if wheel.visible:
+			wheels.append(wheel)
 	_copy(truck, truck, _truck, moving)
+	for wheel: Node3D in wheels:
+		_add_wheel(truck, wheel)
+	if not profile.is_empty():
+		_add_operator(truck, art, operator, profile)
 	_rails = _part(mast._rails, [mast._inner_rails])
 	_inner = _part(mast._inner_rails, mast._chains)
 	for chain: Node3D in mast._chains:
@@ -116,6 +176,18 @@ func build(truck: Node3D, mast: Node3D, pallet: Node3D) -> void:
 	_backrest = _part(mast._backrest, [])
 	_copy(pallet, pallet, _pallet, [])
 	_cursor = 0
+
+
+func operator() -> Operator:
+	return _operator
+
+
+func wheel_pivots() -> Array[Node3D]:
+	return _wheels
+
+
+func tire_pivots() -> Array[Node3D]:
+	return _tires
 
 
 func has_run() -> bool:
@@ -141,9 +213,14 @@ func pose_at(time: float) -> Dictionary:
 	var mast: Array[float] = []
 	for index: int in 4:
 		mast.append(lerpf(samples[a + 8 + index], samples[b + 8 + index], weight))
+	if _travel.size() != count:
+		_measure_travel()
 	return {
 		"truck": _transform_at(a + 1, b + 1, weight), "pallet": _transform_at(a + 12, b + 12, weight),
 		"height": mast[0], "tilt": mast[1], "shift": mast[2], "spacing": mast[3],
+		"steer": [lerpf(samples[a + STEER], samples[b + STEER], weight),
+			lerpf(samples[a + STEER + 1], samples[b + STEER + 1], weight)],
+		"travel": lerpf(_travel[_cursor], _travel[_cursor + 1], weight),
 	}
 
 
@@ -154,6 +231,16 @@ func show_at(time: float) -> void:
 	_truck.transform = pose.truck
 	_pallet.transform = pose.pallet
 	pose_mast(pose.height, pose.tilt, pose.shift, pose.spacing)
+	pose_wheels(pose.steer, pose.travel)
+
+
+## Steers the rear wheels and rolls every tire by `travel` metres over its radius.
+func pose_wheels(steer: Array, travel: float) -> void:
+	for index: int in _wheels.size():
+		var turn: float = steer[_steer_index[index]] if _steer_index[index] >= 0 else 0.0
+		_wheels[index].basis = _wheel_rest[index] * Basis(Vector3.UP, turn)
+		# The tire's own Y is the axle, pointing out of the left side.
+		_tires[index].basis = _tire_rest[index] * Basis(Vector3.UP, travel / _radii[index])
 
 
 ## Puts the mast stages, chains, tines and backrest where the real mast would.
@@ -190,6 +277,53 @@ func mast_pivots() -> Array[Node3D]:
 	pivots.append_array(_tines)
 	pivots.append(_backrest)
 	return pivots
+
+
+## Running forward distance at each sample, signed so reversing rolls the tires back.
+func _measure_travel() -> void:
+	var count := samples.size() / STRIDE
+	_travel.resize(count)
+	var total := 0.0
+	for index: int in count:
+		if index > 0:
+			var a := (index - 1) * STRIDE
+			var b := index * STRIDE
+			var step := Vector3(samples[b + 1] - samples[a + 1], samples[b + 2] - samples[a + 2], samples[b + 3] - samples[a + 3])
+			var facing := Quaternion(samples[a + 4], samples[a + 5], samples[a + 6], samples[a + 7]).normalized()
+			total += step.dot(facing * Vector3.FORWARD)
+		_travel[index] = total
+
+
+func _add_wheel(truck: Node3D, wheel: Node3D) -> void:
+	var tire: Node3D = wheel.get_child(0)
+	var pivot := _holder(_truck, wheel.name)
+	var mount := Transform3D(wheel.get_parent().global_basis, wheel.get_parent().global_transform * wheel.position)
+	pivot.transform = truck.global_transform.affine_inverse() * mount
+	var hub := _holder(pivot, tire.name)
+	hub.transform = wheel.global_transform.affine_inverse() * tire.global_transform
+	_copy(tire, tire, hub, [])
+	_wheels.append(pivot)
+	_wheel_rest.append(pivot.basis)
+	_tires.append(hub)
+	_tire_rest.append(hub.basis)
+	_radii.append(maxf(truck._wheel_radius(wheel.position.z > 0.0, wheel), 0.05))
+	_steer_index.append(STEERED.find(wheel.name))
+
+
+## The player's operator, seated for this truck and drawn in the ghost material. Posed once here.
+func _add_operator(truck: Node3D, art: Node3D, source: Node3D, profile: Dictionary) -> void:
+	_operator = Operator.new()
+	_operator.name = "Operator"
+	_operator.seat(truck.profile_index)
+	_operator.dress(profile)
+	var seat := source.transform if source != null and source.get_parent() == art else Transform3D.IDENTITY
+	_operator.transform = truck.global_transform.affine_inverse() * art.global_transform * seat
+	_truck.add_child(_operator)
+	for part: Node in _operator.find_children("*", "MeshInstance3D", true, false):
+		var mesh := part as MeshInstance3D
+		mesh.material_override = material()
+		mesh.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		mesh.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
 
 
 func _transform_at(a: int, b: int, weight: float) -> Transform3D:

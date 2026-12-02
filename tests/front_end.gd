@@ -293,6 +293,15 @@ func _skip_and_clock_out() -> void:
 	_expect(not game.career.orientation_pending() and hud._career_panel.is_visible_in_tree()
 		and not hud._orientation_card.is_visible_in_tree() and game.career.cash() == 0 and game.career.day() == 1
 		and hud._contract_buttons[0].visible, "Skip marks Orientation done and shows the Day 1 board")
+	var odd_minutes := 0
+	for slot: int in hud._offer_ids.size():
+		var deadline := float(game.career.contract_for(hud._offer_ids[slot]).deadline)
+		var terms: String = (hud._contract_buttons[slot].get_node("Lines/Terms") as Label).text
+		var shown := "%d:%02d min" % [roundi(deadline) / 60, roundi(deadline) % 60] if roundi(deadline) % 60 != 0 \
+			else "%d min" % (roundi(deadline) / 60)
+		odd_minutes += 1 if roundi(deadline) % 60 != 0 else 0
+		_expect(shown in terms, "Day 1 card shows its %.0f s deadline as %s, got %s" % [deadline, shown, terms])
+	print("Day 1 board has %d offers, %d with part minutes." % [hud._offer_ids.size(), odd_minutes])
 	game._android_back()
 	await _return_from_dispatch()
 	_press("Career")

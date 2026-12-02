@@ -4,6 +4,7 @@ const MAIN := preload("res://scenes/main.tscn")
 const Dispatch := preload("res://scripts/dispatch.gd")
 const TrialGhost := preload("res://scripts/trial_ghost.gd")
 const MedalArt := preload("res://scripts/medal_art.gd")
+const Yard := preload("res://scripts/workyard.gd")
 
 var _race: Dispatch
 var _truck: RigidBody3D
@@ -36,6 +37,12 @@ func _run() -> void:
 		_clean_up()
 		quit(mini(_failures, 1))
 		return
+	if "--yard" in OS.get_cmdline_user_args():
+		for profile in 2:
+			await _drive_yard(profile)
+		_clean_up()
+		quit(mini(_failures, 1))
+		return
 	_expect(_race.phase == Dispatch.Phase.READY and not _controls.driving_enabled, "Job waits for Start")
 	_send_pedal_touch(0.40, true)
 	_expect(is_zero_approx(_controls.drive), "Throttle is held before Start")
@@ -48,6 +55,11 @@ func _run() -> void:
 	for cab: bool in [false, true]:
 		for index in Dispatch.JOBS.size():
 			await _drive_job(index, cab)
+	for profile in 2:
+		await _drive_yard(profile)
+	_race.hud.dispatch_pressed.emit()
+	await _steps(3)
+	_race.select_truck(0)
 	await _check_delivery_rules()
 	await _check_recovery()
 	_check_medal_table()
@@ -55,7 +67,7 @@ func _run() -> void:
 	await _check_old_best_file()
 	_clean_up()
 	if _failures == 0:
-		print("Timed jobs passed: both courses in both cameras, keyboard shortcuts, cab cues, delivery, recovery, medals and ghost.")
+		print("Timed jobs passed: both courses in both cameras, the yard with both trucks, keyboard shortcuts, cab cues, delivery, recovery, medals and ghost.")
 	quit(mini(_failures, 1))
 
 
@@ -216,6 +228,63 @@ func _drive_switchback(profile: int) -> void:
 		print("Delivered Switchback with profile %d in %.2f s." % [profile, run_time])
 
 
+## The Workyard race from workyard_race.gd's player drive, yielding at the crossing.
+func _drive_yard(profile: int) -> void:
+	if _race.phase != Dispatch.Phase.READY:
+		_race.hud.dispatch_pressed.emit()
+		await _steps(3)
+	_race.select_truck(profile)
+	_race.select_job(2)
+	await _steps(3)
+	_camera.set_cab_view(false)
+	_race.start_or_restart()
+	_trace.clear()
+	var pallet: RigidBody3D = _race.pallet
+	for step: int in 25 * 60:
+		var distance := _truck.position.z - pallet.position.z
+		if distance <= 1.53:
+			break
+		_yard_move(0.25 if distance < 3.5 else 0.58, _yard_yielding(-1.0))
+		await physics_frame
+	_yard_move(0.0, true)
+	await _steps(39)
+	await _lift(1.0, 39)
+	await _steps(25)
+	_expect(_race.collected and pallet.position.y > 0.20, "Yard pallet is lifted with profile %d" % profile)
+	for step: int in 30 * 60:
+		if pallet.position.z >= Yard.PLAYER_BAY.z - 0.15:
+			break
+		_yard_move(-0.53, _yard_yielding(1.0))
+		await physics_frame
+	_yard_move(0.0, true)
+	await _steps(36)
+	await _lift(-1.0, 50)
+	_yard_move(-0.52, false)
+	await _steps(85)
+	_yard_move(0.0, true)
+	await _steps(45)
+	_controls.brake = false
+	_expect(_race.phase == Dispatch.Phase.FINISHED, "Completed the yard with profile %d, pallet at %s" % [
+		profile, pallet.position])
+	if _race.phase != Dispatch.Phase.FINISHED:
+		return
+	print("Delivered yard with profile %d in %.2f s." % [profile, _race.elapsed])
+	var saved := ConfigFile.new()
+	saved.load(_race.best_path)
+	_check_run_medal(saved, "yard", _race.elapsed)
+
+
+func _yard_yielding(direction: float) -> bool:
+	var distance := (Yard.Crossing.CROSS_Z - _truck.position.z) * direction
+	var edge := 1.4 if direction > 0.0 else 1.75
+	return distance > edge and distance < edge + 1.40 and _race.yard.crossing.blocks(_truck.position.x)
+
+
+func _yard_move(pedal: float, brakes: bool) -> void:
+	_controls.brake = brakes
+	_controls.drive = 0.0 if brakes else pedal
+
+
 func _check_delivery_rules() -> void:
 	_race.select_job(0)
 	await _steps(2)
@@ -334,7 +403,8 @@ func _expect(condition: bool, message: String) -> void:
 func _watch() -> void:
 	if _race.phase == Dispatch.Phase.RUNNING and _race.is_trial() and not paused:
 		_trace.append({"time": _race.elapsed, "truck": _truck.global_transform, "height": _race.mast.height,
-			"tilt": _race.mast.tilt, "pallet": _pallet.global_position})
+			"tilt": _race.mast.tilt, "pallet": _pallet.global_position,
+			"steer": TrialGhost.steer_angle(_truck.get_node("Wheels/RearLeft"))})
 
 
 func _check_run_medal(saved: ConfigFile, id: String, time: float) -> void:
@@ -384,12 +454,22 @@ func _check_ghost() -> void:
 		var turn: float = (pose.truck as Transform3D).basis.get_rotation_quaternion().angle_to(
 			(point.truck as Transform3D).basis.get_rotation_quaternion())
 		var load_gap: float = (pose.pallet as Transform3D).origin.distance_to(point.pallet)
+		var steer_gap: float = absf(pose.steer[0] - point.steer)
 		worst = maxf(worst, gap)
 		_expect(gap < 0.04 and turn < 0.02 and load_gap < 0.04 and absf(pose.height - point.height) < 0.02
-			and absf(pose.tilt - point.tilt) < 0.01,
-			"Ghost follows the saved run at %.2f s: %.3f m, %.3f rad, pallet %.3f m" % [point.time, gap, turn, load_gap])
+			and absf(pose.tilt - point.tilt) < 0.01 and steer_gap < 0.05,
+			"Ghost follows the saved run at %.2f s: %.3f m, %.3f rad, pallet %.3f m, steer %.3f rad" % [
+				point.time, gap, turn, load_gap, steer_gap])
+	var widest := 0.0
+	for point: Dictionary in trace:
+		widest = maxf(widest, absf(replay.pose_at(point.time + 1.0 / 60.0).steer[0] - point.steer))
+	var lock := 0.0
+	for index: int in range(TrialGhost.STEER, run.size(), TrialGhost.STRIDE):
+		lock = maxf(lock, absf(run[index]))
+	_expect(lock > 0.5 and widest < 0.25, "Ghost records the steering: lock %.2f rad, widest gap %.3f rad" % [lock, widest])
 	replay.free()
-	print("Ghost playback is within %.4f m of the recorded run." % worst)
+	print("Ghost playback is within %.4f m of the recorded run, steer within %.3f rad." % [worst, widest])
+	_check_old_ghost(path, run)
 
 	_race.select_job(0)
 	await _steps(3)
@@ -420,10 +500,34 @@ func _check_ghost() -> void:
 		matched = matched and pivots[index].transform.is_equal_approx(real[index])
 	_expect(matched, "Ghost mast pose matches the truck's mast")
 	_expect(ghost.get_child_count() > 0 and ghost.truck_pivot().get_child_count() > 10, "Ghost is built from the truck art")
+	# Wheels steer and roll with the recording.
+	var turned := 0
+	for index: int in range(0, ghost.samples.size(), TrialGhost.STRIDE):
+		if absf(ghost.samples[index + TrialGhost.STEER]) > absf(ghost.samples[turned + TrialGhost.STEER]):
+			turned = index
+	var turn_time: float = ghost.samples[turned]
+	ghost.show_at(turn_time)
+	var rear: Node3D = ghost.truck_pivot().get_node("RearLeft")
+	var front: Node3D = ghost.truck_pivot().get_node("FrontLeft")
+	var recorded: float = ghost.samples[turned + TrialGhost.STEER]
+	_expect(ghost.wheel_pivots().size() == 4 and absf(TrialGhost.steer_angle(rear) - recorded) < 0.001
+		and absf(recorded) > 0.5 and absf(TrialGhost.steer_angle(front)) < 0.001,
+		"Ghost rear wheels follow the recorded steer, %.3f against %.3f rad" % [TrialGhost.steer_angle(rear), recorded])
+	var tire: Node3D = rear.get_child(0)
+	var rolled := tire.basis
+	ghost.show_at(turn_time + 0.5)
+	_expect(tire.get_child_count() > 0 and not tire.basis.is_equal_approx(rolled), "Ghost tires roll as the run moves")
+	var driver := ghost.operator()
+	var driver_meshes := driver.find_children("*", "MeshInstance3D", true, false) if driver != null else []
+	_expect(driver != null and driver.get_parent() == ghost.truck_pivot() and driver_meshes.size() >= 5
+		and driver.body_index() == _race._operator.body_index(),
+		"Ghost has the player's operator in the cab")
 	var shadows := true
 	for part: Node in ghost.find_children("*", "MeshInstance3D", true, false):
 		shadows = shadows and (part as MeshInstance3D).cast_shadow == GeometryInstance3D.SHADOW_CASTING_SETTING_OFF \
 			and (part as MeshInstance3D).material_override == TrialGhost.material()
+	for part: Node in driver_meshes:
+		shadows = shadows and (part as MeshInstance3D).material_override == TrialGhost.material()
 	_expect(shadows and ghost.find_children("*", "CollisionObject3D", true, false).is_empty(),
 		"Ghost has no shadows or collision and shares one material")
 
@@ -452,11 +556,39 @@ func _check_ghost() -> void:
 	await _steps(3)
 
 
+## A version 1 ghost file, from before steering was recorded, still plays with straight wheels.
+func _check_old_ghost(path: String, run: PackedFloat32Array) -> void:
+	var count := run.size() / TrialGhost.STRIDE
+	var old := PackedFloat32Array()
+	for index: int in count:
+		old.append_array(run.slice(index * TrialGhost.STRIDE, index * TrialGhost.STRIDE + 19))
+	var old_path := path.get_basename() + "-v1.ghost"
+	var file := FileAccess.open_compressed(old_path, FileAccess.WRITE, FileAccess.COMPRESSION_ZSTD)
+	file.store_32(TrialGhost.MAGIC)
+	file.store_16(1)
+	file.store_16(19)
+	file.store_32(count)
+	file.store_buffer(old.to_byte_array())
+	file.close()
+	var loaded := TrialGhost.load_run(old_path)
+	DirAccess.remove_absolute(old_path)
+	var straight := loaded.size() == run.size()
+	for index: int in range(0, loaded.size(), TrialGhost.STRIDE):
+		straight = straight and loaded[index + TrialGhost.STEER] == 0.0 and loaded[index + TrialGhost.STEER + 1] == 0.0 \
+			and loaded[index + 1] == run[index + 1] and loaded[index + 18] == run[index + 18]
+	var replay := TrialGhost.new()
+	replay.samples = loaded
+	var pose := replay.pose_at(replay.duration() * 0.5)
+	_expect(straight and replay.has_run() and pose.steer == [0.0, 0.0],
+		"Version 1 ghost file loads with %d samples and straight wheels" % (loaded.size() / TrialGhost.STRIDE))
+	replay.free()
+
+
 func _check_old_best_file() -> void:
 	var path := "user://test-old-best-%d.cfg" % Time.get_ticks_usec()
 	var old := ConfigFile.new()
 	old.set_value("times", "floor", 21.0)
-	old.set_value("times", "raised", 30.0)
+	old.set_value("times", "raised", 35.0)
 	old.set_value("times", "yard", 50.0)
 	old.save(path)
 	var game := MAIN.instantiate()
@@ -467,11 +599,29 @@ func _check_old_best_file() -> void:
 		and game.best_medal("raised", 0) == MedalArt.SILVER and game.best_medal("yard", 1) == MedalArt.NONE
 		and game.best_medal("switchback", 0) == MedalArt.NONE,
 		"Old best times file loads and earns medals from its times")
-	_expect(is_equal_approx(game.best_time("raised", 1), 30.0), "Old course time counts for each truck")
+	_expect(is_equal_approx(game.best_time("raised", 1), 35.0), "Old course time counts for each truck")
 	var saved := ConfigFile.new()
 	saved.load(path)
 	_expect(saved.get_value("medals", "raised_0", 0) == MedalArt.SILVER and saved.get_value("times", "floor") == 21.0,
 		"Medals from old times are saved next to them")
+	game.queue_free()
+	await _steps(2)
+	DirAccess.remove_absolute(path)
+	# Medals saved under the first table move up when the new table grades their time higher.
+	var first := ConfigFile.new()
+	first.set_value("file", "medals", 1)
+	first.set_value("truck_times", "floor_0", 30.0)
+	first.set_value("medals", "floor_0", MedalArt.BRONZE)
+	first.set_value("truck_times", "yard_1", 90.0)
+	first.save(path)
+	game = MAIN.instantiate()
+	game.best_path = path
+	game.options_path = _race.options_path
+	root.add_child(game)
+	saved.load(path)
+	_expect(game.best_medal("floor", 0) == MedalArt.SILVER and game.best_medal("yard", 1) == MedalArt.NONE
+		and saved.get_value("medals", "floor_0", 0) == MedalArt.SILVER and saved.get_value("file", "medals", 0) == Dispatch.MEDAL_TABLE,
+		"Medals from an older table are worked out again from the saved times")
 	game.queue_free()
 	await _steps(2)
 	DirAccess.remove_absolute(path)

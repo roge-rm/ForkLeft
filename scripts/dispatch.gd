@@ -89,13 +89,16 @@ const LESSONS: Array[Dictionary] = [
 ]
 const RECEIVING_JOB := {"id": "morning_receiving", "truck": Truck.STARTER}
 ## Gold, silver and bronze times in seconds per course, for the Counterbalance then the Compact.
-## Provisional until a phone run: gold is about a scripted clean run, silver 1.3x and bronze 1.7x.
+## Provisional until a phone run: gold is about 1.2x a scripted run in timed_jobs.gd, silver 1.6x
+## and bronze 2.2x. Floor and Raised only have Counterbalance runs, so the Compact shares them.
 const MEDAL_TIMES := {
-	"floor": [[22.5, 29.5, 38.0], [22.0, 28.5, 37.5]],
-	"raised": [[25.0, 32.5, 42.5], [25.0, 32.5, 42.5]],
-	"yard": [[18.5, 24.0, 31.5], [18.5, 24.0, 31.5]],
-	"switchback": [[35.5, 46.0, 60.5], [35.5, 46.0, 60.5]],
+	"floor": [[27.5, 36.5, 50.0], [27.5, 36.5, 50.0]],
+	"raised": [[30.5, 41.0, 56.0], [30.5, 41.0, 56.0]],
+	"yard": [[20.0, 26.5, 36.5], [19.5, 26.0, 35.5]],
+	"switchback": [[43.0, 57.0, 78.5], [43.0, 57.5, 79.0]],
 }
+## Bump when MEDAL_TIMES changes, so saved medals are worked out again from the saved best times.
+const MEDAL_TABLE := 2
 
 enum Phase { READY, RUNNING, FINISHED, RECOVERY }
 
@@ -150,6 +153,7 @@ var _dock_stamp := -1
 var _dock_stamp_left := 0.0
 var _operator: Operator
 var _operator_onboard := Transform3D.IDENTITY
+var _operator_profile := {}
 var ghost: TrialGhost
 var ghost_enabled := true
 var _recording := PackedFloat32Array()
@@ -229,6 +233,7 @@ func _ready() -> void:
 	if career != null and career.error == OK:
 		profile = Operator.normalise_profile(career.operator_profile(profile))
 	_operator.dress(profile)
+	_operator_profile = profile
 	_reset_job(entry_job, false)
 	if not receipt.is_empty():
 		shift.invoice = receipt
@@ -879,7 +884,7 @@ func _reset_job(index: int, start_now: bool) -> void:
 	if is_trial():
 		ghost.samples = TrialGhost.load_run(ghost_path(job.id, profile))
 		if ghost.has_run():
-			ghost.build(truck, mast, pallet)
+			ghost.build(truck, mast, pallet, _operator_profile)
 			ghost.show_at(0.0)
 	_update_ghost()
 	_update_hud()
@@ -1054,19 +1059,21 @@ func _slot(id: String, profile: int) -> String:
 
 
 ## Files from before medals only hold one time per course. It counts for both trucks.
+## Files from an older medal table get their medals worked out again from the best times.
 func _seed_medals() -> void:
-	if int(_best.get_value("file", "medals", 0)) >= 1:
+	var table := int(_best.get_value("file", "medals", 0))
+	if table >= MEDAL_TABLE:
 		return
 	for id: String in MEDAL_TIMES:
 		var time := float(_best.get_value("times", id, 0.0))
-		if time <= 0.0:
-			continue
 		for profile: int in Truck.STARTER:
 			var slot := _slot(id, profile)
-			if best_time(id, profile) <= 0.0:
+			if table < 1 and time > 0.0 and best_time(id, profile) <= 0.0:
 				_best.set_value("truck_times", slot, time)
-			_best.set_value("medals", slot, maxi(best_medal(id, profile), medal_for(id, profile, time)))
-	_best.set_value("file", "medals", 1)
+			var best := best_time(id, profile)
+			if best > 0.0:
+				_best.set_value("medals", slot, maxi(best_medal(id, profile), medal_for(id, profile, best)))
+	_best.set_value("file", "medals", MEDAL_TABLE)
 	if FileAccess.file_exists(best_path) and _best.save(best_path) != OK:
 		push_warning("Could not save ForkLeft medals.")
 

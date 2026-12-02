@@ -918,12 +918,12 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 			_clock.show()
 			_action.text = "Start shift"
 			if graded:
-				_clock.text = "%d pallets · %d min · target %s · $%d per accepted load\n3 stars pay $%d · $%d per write-off" % [
-					total, int(contract.deadline) / 60, _short_time(contract.target), contract.rate,
+				_clock.text = "%d pallets · %s · target %s · $%d per accepted load\n3 stars pay $%d · $%d per write-off" % [
+					total, _minutes(contract.deadline), _short_time(contract.target), contract.rate,
 					contract.grade_bonus[3], contract.loss]
 			else:
-				_clock.text = "%d pallets · %d min · $%d per accepted load\nClean finish $%d/min up to $%d · $%d per write-off" % [
-					total, int(contract.deadline) / 60, contract.rate, contract.bonus_rate, contract.bonus_cap, contract.loss]
+				_clock.text = "%d pallets · %s · $%d per accepted load\nClean finish $%d/min up to $%d · $%d per write-off" % [
+					total, _minutes(contract.deadline), contract.rate, contract.bonus_rate, contract.bonus_cap, contract.loss]
 		Status.ACTIVE, Status.PAUSE when orientation:
 			_clock.text = "Untimed"
 		Status.RESULTS when orientation:
@@ -1022,8 +1022,8 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 			continue
 		var available := career.contract_for(_offer_ids[slot])
 		var offer_quote := career.quote(available.id, true)
-		var pay := "%s   ·   %d min" % [_money(offer_quote.get("net", available.rate * available.pickups.size()
-			+ int(available.get("callout", 0)))), int(available.deadline) / 60]
+		var pay := "%s   ·   %s" % [_money(offer_quote.get("net", available.rate * available.pickups.size()
+			+ int(available.get("callout", 0)))), _minutes(available.deadline)]
 		if not career.can_book(available.id):
 			pay += " · Locked"
 		elif offer_quote.get("rental", 0) > 0:
@@ -1038,8 +1038,8 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	_job_title.text = contract.name
 	_job_customer.text = str(contract.customer) if contract.customer == contract.site else "%s   ·   %s" % [contract.customer, contract.site]
 	var units := "containers" if contract.get("cargo_kind") == "container" else "loads"
-	_job_load.text = "%d %s   ·   %s   ·   %d kg/load   ·   %d min" % [
-		total, units, contract.freight, roundi(contract.mass), int(contract.deadline) / 60]
+	_job_load.text = "%d %s   ·   %s   ·   %d kg/load   ·   %s" % [
+		total, units, contract.freight, roundi(contract.mass), _minutes(contract.deadline)]
 	if contract.has("load_centre"):
 		_job_load.text += "   ·   %.2f m load centre" % contract.load_centre
 	if not quote.is_empty():
@@ -1261,6 +1261,12 @@ func _job_button(parent: Control, caption: String, group: ButtonGroup, index: in
 	button.button_group = group
 	button.pressed.connect(func() -> void: job_selected.emit(index))
 	return button
+
+
+## Shift length on the cards, as "9 min" or "9:30 min".
+func _minutes(seconds: float) -> String:
+	var whole := roundi(seconds)
+	return "%d min" % (whole / 60) if whole % 60 == 0 else "%s min" % _short_time(whole)
 
 
 func _short_time(seconds: float) -> String:
