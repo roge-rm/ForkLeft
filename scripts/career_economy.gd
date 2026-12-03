@@ -191,13 +191,13 @@ static func equipment_quote(offer: Dictionary, profile: int, rented: bool) -> Di
 	}
 
 
-## Crew bonus is the two-crew win line, frozen with the offer.
+## Crew bonus is the two-crew win line, frozen with the offer. Event pay is overtime from a shift event.
 static func settlement(offer: Dictionary, quote: Dictionary, delivered: int, bonus: int, dock_credit: int, charges: int,
-		crew_bonus := 0) -> Dictionary:
+		crew_bonus := 0, event_pay := 0) -> Dictionary:
 	var labour := delivered * int(offer.rate)
 	var callout: int = offer.callout if delivered > 0 or charges > 0 else 0
 	return {
 		"labour": labour, "callout": callout, "running": quote.running,
 		"transport": quote.transport, "rental": quote.rental,
-		"net": callout + labour + bonus + dock_credit + crew_bonus - charges - quote.running - quote.transport - quote.rental,
+		"net": callout + labour + bonus + dock_credit + crew_bonus + event_pay - charges - quote.running - quote.transport - quote.rental,
 	}

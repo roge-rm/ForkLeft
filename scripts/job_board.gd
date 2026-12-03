@@ -20,6 +20,19 @@ const JUNIPER := "juniper"
 const ALDER := "alder"
 const WILLOW := "willow"
 
+# Shift events. About one shift in three gets one, rolled from its own stream so boards
+# without events stay as they were. "pays" is true when the event can add pay, and the card says so.
+# A new type needs a row here and a case in _event_for that returns {} where it can't apply.
+const EVENT_CHANCE := 0.38
+const EVENTS := [
+	{"id": "rush", "weight": 3, "pays": true},
+	{"id": "fragile", "weight": 2, "pays": false},
+]
+const RUSH_FAMILIES := ["morning_receiving", "floor_returns", "packing_transfer", "dock_staging",
+	"outbound_resort", "yard_outbound", "gate_collection", "yard_sort", "shed_resort"]
+const FRAGILE_DAMAGE_SPEED := 1.7
+const FRAGILE_BLOCKED := ["container", "glass"]
+
 # Floor positions are grouped by work area. The first row is Cedar's inbound door.
 const CEDAR_NORTH := [
 	Vector3(-1.48, 0, -12.65), Vector3(0, 0, -12.65), Vector3(1.48, 0, -12.65),
@@ -218,6 +231,9 @@ static func generate(day: int, seed_value: int, fleet: Array, trusted: bool, see
 				offer = crew
 		elif slot == quote_slot and not offer.get("regular", false) and not offer.get("standing", false):
 			offer.holt_quote = true
+		var event := _roll_event(offer, seed_value, day, slot)
+		if not event.is_empty():
+			offer.event = event
 		if Contracts.equipment_requirement(offer, Truck.STARTER).is_empty():
 			starter_choices += 1
 		offer.id = "shift_" + offer.signature
@@ -228,6 +244,99 @@ static func generate(day: int, seed_value: int, fleet: Array, trusted: bool, see
 	while recent.size() > RECENT:
 		recent.pop_front()
 	return board
+
+
+static func _roll_event(offer: Dictionary, seed_value: int, day: int, slot: int) -> Dictionary:
+	var picker := RandomNumberGenerator.new()
+	picker.seed = hash([seed_value, day, slot, "event"])
+	var chance := picker.randf()
+	var pick := picker.randf()
+	var detail := RandomNumberGenerator.new()
+	detail.seed = hash([seed_value, day, slot, "event detail"])
+	if chance >= EVENT_CHANCE or offer.get("two_crew", false):
+		return {}
+	var open := []
+	for entry: Dictionary in EVENTS:
+		var event := _event_for(entry.id, offer, detail)
+		if not event.is_empty():
+			open.append([entry, event])
+	var total := 0
+	for choice: Array in open:
+		total += int(choice[0].weight)
+	var at := pick * total
+	for choice: Array in open:
+		at -= int(choice[0].weight)
+		if at < 0.0:
+			return choice[1]
+	return {}
+
+
+## The event of this type for the offer, or {} where it can't apply.
+static func _event_for(id: String, offer: Dictionary, picker: RandomNumberGenerator) -> Dictionary:
+	match id:
+		"rush":
+			return _rush_event(offer, picker)
+		"fragile":
+			if offer.has("damage_speed") or offer.get("steel", false) or offer.get("shop", false) \
+					or offer.get("timber", false) or offer.get("cargo_kind", "") in FRAGILE_BLOCKED \
+					or offer.get("cargo_kind", "") in Pallet.INDUSTRIAL:
+				return {}
+			return {"id": id, "load": picker.randi_range(0, offer.pickups.size() - 1)}
+	return {}
+
+
+## An extra load on the same floor: a free pickup and bay from the rows the offer already uses.
+static func _rush_event(offer: Dictionary, picker: RandomNumberGenerator) -> Dictionary:
+	var count: int = offer.pickups.size()
+	if offer.get("family", "") not in RUSH_FAMILIES or count < 2 or count >= 5:
+		return {}
+	if not (offer.pickups + offer.drops).all(func(at: Vector3) -> bool: return at.y == 0.0):
+		return {}
+	var pickups := _spare(offer.pickups, offer, true)
+	if pickups.is_empty():
+		return {}
+	var pickup: Vector3 = pickups[picker.randi_range(0, pickups.size() - 1)]
+	var test := offer.duplicate()
+	test.pickups = offer.pickups + [pickup]
+	var drops := _spare(offer.drops, test, false)
+	if drops.is_empty():
+		return {}
+	var drop: Vector3 = drops[picker.randi_range(0, drops.size() - 1)]
+	return {"id": "rush", "pickup": pickup, "drop": drop, "number": "%02d" % (count + 1)}
+
+
+## Positions in the same row as the given ones that nothing else uses and that keep the bays clear.
+static func _spare(used: Array, offer: Dictionary, pickups: bool) -> Array:
+	var row := []
+	for group: Array in [CEDAR_NORTH, CEDAR_SOUTH, JUNIPER_NORTH, JUNIPER_SOUTH]:
+		if used[0] in group:
+			row = group
+	if row == CEDAR_NORTH and pickups:
+		row = CEDAR_NORTH.slice(0, 3) if used[0] in CEDAR_NORTH.slice(0, 3) else CEDAR_NORTH.slice(3)
+	var taken: Array = offer.pickups + offer.drops
+	return row.filter(func(at: Vector3) -> bool:
+		if at in taken:
+			return false
+		var test := offer.duplicate()
+		if pickups:
+			test.pickups = offer.pickups + [at]
+		else:
+			test.drops = offer.drops + [at]
+		return _clear_positions(test))
+
+
+static func event_of(offer: Dictionary) -> Dictionary:
+	var event: Variant = offer.get("event", {})
+	return event if event is Dictionary else {}
+
+
+## True when the offer's event can add pay.
+static func event_pays(offer: Dictionary) -> bool:
+	var id: Variant = event_of(offer).get("id", "")
+	for entry: Dictionary in EVENTS:
+		if entry.id == id:
+			return entry.pays
+	return false
 
 
 ## The client with today's standing contract slot, or empty. Clients at standing 5 take turns.

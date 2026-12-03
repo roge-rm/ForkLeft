@@ -272,6 +272,8 @@ func _valid_generated(value: Variant, id: String) -> bool:
 	for flag: String in ["priority", "regular", "standing", "holt_quote", "two_crew"]:
 		if not value.get(flag, false) is bool:
 			return false
+	if value.has("event") and not _valid_event(value):
+		return false
 	if value.has("terms"):
 		var bonus: Variant = value.get("grade_bonus")
 		if value.terms != Economy.GRADE_TERMS or not value.get("target") is float \
@@ -285,6 +287,20 @@ func _valid_generated(value: Variant, id: String) -> bool:
 	return count > 0 and count <= 5 and value.drops.size() == count and value.numbers.size() == count \
 		and (value.pickups + value.drops).all(func(at: Variant) -> bool: return at is Vector3 and at.is_finite()) \
 		and value.numbers.all(func(number: Variant) -> bool: return number is String)
+
+
+func _valid_event(offer: Dictionary) -> bool:
+	var event: Variant = offer.event
+	if not event is Dictionary or not event.get("id") is String:
+		return false
+	var count: int = offer.get("pickups", []).size()
+	match event.id:
+		"rush":
+			return event.get("pickup") is Vector3 and event.pickup.is_finite() and event.get("drop") is Vector3 \
+				and event.drop.is_finite() and event.get("number") is String and count < 5
+		"fragile":
+			return event.get("load") is int and event.load >= 0 and event.load < count
+	return false
 
 
 func _valid(state: Dictionary) -> bool:
@@ -358,7 +374,8 @@ func _valid_receipt(value: Variant) -> bool:
 	var id: Variant = value.get("contract")
 	return id is String and (Contracts.BOOK.has(id) or (id.begins_with("shift_") and id.length() == 38)) \
 		and value.get("customer") is String \
-		and value.get("reason") is String and value.get("losses") is Array and value.get("turn_credit", 0) is int
+		and value.get("reason") is String and value.get("losses") is Array and value.get("turn_credit", 0) is int \
+		and value.get("event_pay", 0) is int and value.get("event_note", "") is String
 
 
 func day() -> int:
@@ -659,7 +676,8 @@ func settle(id: String, shift_day: int, invoice: Dictionary) -> Error:
 	var booking: Dictionary = next.get("booking", {})
 	if not booking.is_empty():
 		receipt.merge(Economy.settlement(contract, booking, receipt.delivered, receipt.bonus,
-			receipt.get("turn_credit", 0), receipt.charges, receipt.get("crew_bonus", 0)), true)
+			receipt.get("turn_credit", 0), receipt.charges, receipt.get("crew_bonus", 0),
+			receipt.get("event_pay", 0)), true)
 	next.erase("booking")
 	if Economy.graded(contract) and receipt.get("stars") is int and receipt.get("time") is float:
 		_record_best(next, contract, receipt)

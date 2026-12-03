@@ -13,6 +13,7 @@ signal camera_pressed
 signal dispatch_pressed
 signal clock_out_pressed
 signal dock_stamp_pressed
+signal rush_answered(accept: bool)
 signal android_back
 signal safe_area_changed
 signal main_menu_pressed
@@ -76,6 +77,8 @@ var _music_available := false
 var _main_menu: Button
 var _race_pause: Button
 var _dock_stamp: Button
+var _rush_panel: PanelContainer
+var _rush_text: Label
 var _pause: Button
 var _restart: Button
 var _clock_out: Button
@@ -107,6 +110,7 @@ var _job_board: Button
 var _job_standing: StandingPips
 var _job_priority: Label
 var _job_holt: Label
+var _job_event: Label
 var _clients_button: Button
 var _clients_panel: VBoxContainer
 var _clients_summary: Label
@@ -194,6 +198,7 @@ func _ready() -> void:
 	_build_race_header(top)
 	_build_prompt(top)
 	_build_notice(top)
+	_build_rush(top)
 	_build_modal()
 
 	_objective = Label.new()
@@ -356,6 +361,9 @@ func _build_job_board(parent: Control) -> void:
 	_job_best.hide()
 	_job_holt = _board_label(details, 15, HOLT_TEXT)
 	_job_holt.hide()
+	_job_event = _board_label(details, 15, BOARD_ACCENT)
+	_job_event.text = "Possible extra work"
+	_job_event.hide()
 	_job_load = _board_label(details, 16, TEXT_COLOUR)
 	var preview := _row(details)
 	preview.add_theme_constant_override("separation", 10)
@@ -781,6 +789,29 @@ func _build_notice(parent: Control) -> void:
 		label.autowrap_mode = TextServer.AUTOWRAP_OFF
 
 
+func _build_rush(parent: Control) -> void:
+	var row := _row(parent)
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	_rush_panel = _panel(row, PANEL_COLOUR)
+	_rush_panel.hide()
+	var column := _column(_rush_panel)
+	column.add_theme_constant_override("separation", 6)
+	_rush_text = _board_label(column, 17, TEXT_COLOUR)
+	_rush_text.autowrap_mode = TextServer.AUTOWRAP_OFF
+	var buttons := _row(column)
+	buttons.add_theme_constant_override("separation", 10)
+	var accept := _button(buttons, "Accept (Y)")
+	accept.pressed.connect(func() -> void: rush_answered.emit(true))
+	var decline := _button(buttons, "Decline (N)")
+	decline.pressed.connect(func() -> void: rush_answered.emit(false))
+
+
+## The dispatcher's extra-load question, with buttons for touch and keys on desktop.
+func show_rush(pending: bool, rate: int) -> void:
+	_rush_panel.visible = pending
+	_rush_text.text = "Dispatch: one more pallet came in. Take it for overtime, %s?" % _money(rate)
+
+
 func _build_prompt(parent: Control) -> void:
 	var row := _row(parent)
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
@@ -1129,6 +1160,9 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 				lines.append("Running  %s    Transport  %s" % [_money(-invoice.running), _money(-invoice.transport)])
 				if invoice.rental > 0:
 					lines.append("Rental paid at booking  " + _money(-invoice.rental))
+			if invoice.has("event_label"):
+				lines.append("%s  %s" % [invoice.event_label,
+					_money(invoice.event_pay) if invoice.event_pay > 0 else invoice.event_note])
 			if invoice.get("turn_credit", 0) > 0:
 				lines.append("Dock turn credit  " + _money(invoice.turn_credit))
 			if invoice.has("crew"):
@@ -1220,6 +1254,8 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 			pay += " · Regular"
 		elif available.get("priority", false):
 			pay += " · Priority"
+		if JobBoard.event_pays(available):
+			pay += " · Extra work"
 		if available.get("two_crew", false):
 			pay += " · Two crews"
 		elif available.get("holt_quote", false):
@@ -1237,6 +1273,7 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	var regular: bool = contract.get("standing", false) or contract.get("regular", false)
 	_job_priority.visible = regular or contract.get("priority", false)
 	_job_priority.text = "Regular" if regular else "Priority"
+	_job_event.visible = JobBoard.event_pays(contract)
 	_job_holt.visible = contract.get("two_crew", false) or contract.get("holt_quote", false)
 	_job_holt.text = "Two crews · Holt Lifting works the same site" if contract.get("two_crew", false) \
 		else "Holt Lifting is also quoting"

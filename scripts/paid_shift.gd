@@ -1,6 +1,7 @@
 extends Node3D
 
 signal notice_posted(kind: Notice)
+signal load_added(index: int)
 
 const Truck := preload("res://scripts/truck.gd")
 const Delivery := preload("res://scripts/delivery.gd")
@@ -14,6 +15,7 @@ const TransferApron := preload("res://art/kit/transfer_apron.gd")
 const Yard := preload("res://scripts/workyard.gd")
 const Economy := preload("res://scripts/career_economy.gd")
 const Holt := preload("res://scripts/holt.gd")
+const JobBoard := preload("res://scripts/job_board.gd")
 const DEADLINE := Contracts.RECEIVING.deadline
 const DROPS := Contracts.RECEIVING.drops
 
@@ -21,6 +23,11 @@ enum LoadStatus { WAITING, ACCEPTED, LOST }
 enum Notice { GOOD, WARNING, LOSS, INFO }
 
 const NOTICE_TIME: Array[float] = [2.6, 1.6, 3.0, 6.0]
+# Rush add-on: offered once about half the loads are delivered. Overtime pays a quarter over the load rate.
+const RUSH_TIME := 180.0
+const RUSH_WAIT := 40.0
+const RUSH_PAY := 1.25
+const FRAGILE_DELAY := 1.0
 # Warnings wait this long after the last one, so a scrape along a rack shows one notice.
 const WARNING_GAP := 4.0
 const WARNINGS := {"rack": "Watch the rack", "post": "Watch the post", "traffic": "Watch the traffic"}
@@ -40,6 +47,12 @@ var invoice: Dictionary = {}
 var contacts := 0
 ## Loads that left the forks and touched down outside their bay, even if picked up again.
 var drops := 0
+## The offer as quoted. The shift's contract gets a copy with the rush load once it is taken.
+var base_contract: Dictionary
+var rush_index := -1
+var _rush_state := ""
+var _rush_left := 0.0
+var _fragile_told := false
 var _status: Array[LoadStatus] = []
 var _settled: Array[float] = []
 var _stamped: Array[bool] = []
@@ -58,30 +71,92 @@ func load_count() -> int:
 	return contract.pickups.size()
 
 
+func event() -> Dictionary:
+	return JobBoard.event_of(base_contract if not base_contract.is_empty() else contract)
+
+
+## The load marked fragile on arrival, or -1.
+func fragile_load() -> int:
+	var found := event()
+	return int(found.load) if found.get("id") == "fragile" else -1
+
+
+## A rush load is waiting for an answer.
+func rush_pending() -> bool:
+	return _rush_state == "offered"
+
+
+func rush_seconds() -> float:
+	return _rush_left
+
+
+func rush_rate() -> int:
+	return maxi(int(contract.rate) + 10, roundi(contract.rate * RUSH_PAY / 10.0) * 10)
+
+
+## Takes or turns down the waiting rush load. Declining costs nothing.
+func answer_rush(accept: bool) -> bool:
+	if not rush_pending():
+		return false
+	if not accept:
+		_rush_state = "declined"
+		_post(Notice.INFO, "Dispatch: no problem, another crew has it.")
+		return true
+	var rush := event()
+	contract = base_contract.duplicate(true)
+	contract.pickups.append(rush.pickup)
+	contract.drops.append(rush.drop)
+	contract.numbers.append(rush.number)
+	contract.deadline += RUSH_TIME
+	if contract.has("target"):
+		var extra := Economy.estimated_seconds(contract) - Economy.estimated_seconds(base_contract)
+		contract.target = minf(contract.target + ceilf(extra * Economy.TARGET_SCALE / 5.0) * 5.0,
+			floorf(contract.deadline * (1.0 - Economy.TARGET_DEADLINE_MARGIN) / 5.0) * 5.0)
+	rush_index = load_count() - 1
+	_rush_state = "accepted"
+	_spawn_load(rush_index, true)
+	_post(Notice.INFO, "Dispatch: Load %d added, %d more minutes." % [rush_index + 1, roundi(RUSH_TIME / 60.0)])
+	load_added.emit(rush_index)
+	return true
+
+
+func _pay_for(index: int) -> int:
+	return rush_rate() if index == rush_index else int(contract.rate)
+
+
 func prepare(active: bool) -> void:
+	base_contract = contract
 	for index: int in load_count():
-		var load := PALLET_SCENE.instantiate() as Pallet
-		load.name = "Load%d" % (index + 1)
-		load.contract_stock = true
-		load.steel_stillage = contract.get("steel", contract.get("shop", false))
-		load.timber_bundle = contract.get("timber", false)
-		load.cargo_kind = contract.get("cargo_kind", "")
-		load.load_centre = contract.get("load_centre", 0.80)
-		load.narrow_slots = contract.has("fork_fit")
-		load.damage_speed = contract.get("damage_speed", load.damage_speed)
-		load.freeze = true
-		load.mass = contract.mass
-		load.cargo_colour = contract.get("cargo_colour", Kit.INK_LIGHT if load.steel_stillage else Kit.CARTON)
-		add_child(load)
-		Delivery.reset_body(load, contract.pickups[index] + Vector3.UP * 0.002, not active)
-		_label_load(load, index)
-		loads.append(load)
-		_status.append(LoadStatus.WAITING)
-		_settled.append(0.0)
-		_stamped.append(false)
-		_carried.append(false)
-		_on_forks.append(false)
-		_dropped.append(false)
+		_spawn_load(index, active)
+
+
+func _spawn_load(index: int, active: bool) -> void:
+	var load := PALLET_SCENE.instantiate() as Pallet
+	load.name = "Load%d" % (index + 1)
+	load.contract_stock = true
+	load.steel_stillage = contract.get("steel", contract.get("shop", false))
+	load.timber_bundle = contract.get("timber", false)
+	load.cargo_kind = contract.get("cargo_kind", "")
+	load.load_centre = contract.get("load_centre", 0.80)
+	load.narrow_slots = contract.has("fork_fit")
+	load.damage_speed = contract.get("damage_speed", load.damage_speed)
+	if fragile_load() == index:
+		load.damage_speed = minf(load.damage_speed, JobBoard.FRAGILE_DAMAGE_SPEED)
+	load.freeze = true
+	load.mass = contract.mass
+	load.cargo_colour = contract.get("cargo_colour", Kit.INK_LIGHT if load.steel_stillage else Kit.CARTON)
+	if fragile_load() == index:
+		load.cargo_colour = load.cargo_colour.lerp(Color("8ea7a8"), 0.55)
+	add_child(load)
+	Delivery.reset_body(load, contract.pickups[index] + Vector3.UP * 0.002, not active)
+	_label_load(load, index)
+	loads.append(load)
+	_status.append(LoadStatus.WAITING)
+	_settled.append(0.0)
+	_stamped.append(false)
+	_carried.append(false)
+	_on_forks.append(false)
+	_dropped.append(false)
 
 
 func _label_load(load: Pallet, index: int) -> void:
@@ -107,6 +182,7 @@ func wake_near(at: Vector3) -> void:
 func advance(mast: Node3D, delta: float, elapsed: float) -> String:
 	_clock += delta
 	_tick_notices(delta)
+	_tick_events(delta)
 	_record_losses(elapsed)
 	_update_deliveries(mast, delta)
 	if delivered == load_count():
@@ -114,6 +190,23 @@ func advance(mast: Node3D, delta: float, elapsed: float) -> String:
 	if delivered + _written_off.size() == load_count():
 		return "No freight remaining"
 	return "Time is up" if elapsed >= contract.deadline else ""
+
+
+func _tick_events(delta: float) -> void:
+	if fragile_load() >= 0 and not _fragile_told and _clock >= FRAGILE_DELAY:
+		_fragile_told = true
+		_post(Notice.INFO, "Dispatch: Load %d is fragile. Go easy on it." % (fragile_load() + 1))
+	var rush := event()
+	if rush.get("id") != "rush":
+		return
+	if _rush_state.is_empty() and delivered >= ceili(load_count() * 0.5) and delivered < load_count():
+		_rush_state = "offered"
+		_rush_left = RUSH_WAIT
+		notice_posted.emit(Notice.INFO)
+	elif rush_pending():
+		_rush_left -= delta
+		if _rush_left <= 0.0:
+			answer_rush(false)
 
 
 func bay_half() -> Vector2:
@@ -142,7 +235,7 @@ func _update_deliveries(mast: Node3D, delta: float) -> void:
 			if _settled[index] >= Delivery.SETTLE_TIME and (not needs_stamp or _stamped[index]):
 				_status[index] = LoadStatus.ACCEPTED
 				delivered += 1
-				_post(Notice.GOOD, "Load %d accepted · +%s" % [index + 1, Economy.money(int(contract.rate))],
+				_post(Notice.GOOD, "Load %d accepted · +%s" % [index + 1, Economy.money(_pay_for(index))],
 					_quality_tag(index))
 		previous_complete = _status[index] == LoadStatus.ACCEPTED
 
@@ -180,7 +273,14 @@ func stamp(index: int) -> void:
 
 
 func earned() -> int:
-	return delivered * int(contract.rate)
+	return delivered * int(contract.rate) + overtime()
+
+
+## Pay above the load rate for the rush load, once it is delivered.
+func overtime() -> int:
+	if rush_index < 0 or _status[rush_index] != LoadStatus.ACCEPTED:
+		return 0
+	return rush_rate() - int(contract.rate)
 
 
 func notice() -> Dictionary:
@@ -332,8 +432,16 @@ func settle(reason: String, elapsed: float, mast: Node3D, holt := {}) -> void:
 	_record_losses(elapsed)
 	_update_deliveries(mast, 0.0)
 	var labour := delivered * int(contract.rate)
-	var stars := Economy.grade(contract, delivered, drops, elapsed, contacts)
-	var bonus := Economy.shift_bonus(contract, stars, elapsed)
+	# A rush load that wasn't delivered doesn't count against the grade or the client.
+	var terms := contract
+	var total := load_count()
+	if rush_index >= 0 and _status[rush_index] != LoadStatus.ACCEPTED:
+		terms = base_contract
+		total -= 1
+	var stars := Economy.grade(terms, delivered, drops, elapsed, contacts)
+	var bonus := Economy.shift_bonus(terms, stars, elapsed)
+	var extra := _event_invoice()
+	var event_pay: int = extra.get("event_pay", 0)
 	var turn_credit := 0
 	if delivered == load_count() and _written_off.is_empty():
 		if contract.get("dock_check_in", false) and mast.get_parent().profile_index == Truck.STAND_UP:
@@ -345,17 +453,41 @@ func settle(reason: String, elapsed: float, mast: Node3D, holt := {}) -> void:
 		crew = Holt.result(delivered, elapsed, int(holt.get("loads", 0)), float(holt.get("time", 0.0)))
 		crew_bonus = int(contract.get("crew_bonus", 0)) if crew == Holt.WON else 0
 	invoice = {
-		"reason": reason, "delivered": delivered, "total": load_count(), "labour": labour,
-		"bonus": bonus, "charges": charges, "net": labour + bonus + turn_credit + crew_bonus - charges,
+		"reason": reason, "delivered": delivered, "total": total, "labour": labour,
+		"bonus": bonus, "charges": charges, "net": labour + bonus + turn_credit + crew_bonus + event_pay - charges,
 		"losses": _written_off.duplicate(),
 	}
 	if not crew.is_empty():
 		invoice.merge({"crew": crew, "crew_bonus": crew_bonus, "holt_loads": int(holt.get("loads", 0))})
-	if Economy.graded(contract):
-		invoice.merge({"stars": stars, "time": elapsed, "target": contract.target})
+	invoice.merge(extra)
+	if Economy.graded(terms):
+		invoice.merge({"stars": stars, "time": elapsed, "target": terms.target})
 	if not quote.is_empty():
-		invoice.merge(Economy.settlement(contract, quote, delivered, bonus, turn_credit, charges, crew_bonus), true)
+		invoice.merge(Economy.settlement(terms, quote, delivered, bonus, turn_credit, charges, crew_bonus, event_pay), true)
 	if turn_credit > 0:
 		invoice["turn_credit"] = turn_credit
 	for load: Pallet in loads:
 		load.freeze = true
+
+
+## The shift event's own invoice line: a label, pay added and a note. Empty when it never came up.
+func _event_invoice() -> Dictionary:
+	var found := event()
+	match found.get("id", ""):
+		"rush":
+			if rush_index >= 0:
+				if _status[rush_index] == LoadStatus.ACCEPTED:
+					return {"event_label": "Rush load overtime", "event_pay": overtime(), "event_note": ""}
+				return {"event_label": "Rush load", "event_pay": 0, "event_note": "Not delivered"}
+			if _rush_state == "declined":
+				return {"event_label": "Rush load", "event_pay": 0, "event_note": "Declined"}
+		"fragile":
+			if _fragile_told:
+				var index := fragile_load()
+				var note := "Load %d not delivered" % (index + 1)
+				if _status[index] == LoadStatus.ACCEPTED:
+					note = "Load %d delivered intact" % (index + 1)
+				elif _status[index] == LoadStatus.LOST:
+					note = "Load %d written off" % (index + 1)
+				return {"event_label": "Fragile load", "event_pay": 0, "event_note": note}
+	return {}

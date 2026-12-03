@@ -213,6 +213,7 @@ func _ready() -> void:
 	hud.dispatch_pressed.connect(_return_to_dispatch)
 	hud.clock_out_pressed.connect(_clock_out_shift)
 	hud.dock_stamp_pressed.connect(_start_dock_stamp)
+	hud.rush_answered.connect(_answer_rush)
 	hud.android_back.connect(_android_back)
 	hud.safe_area_changed.connect(controls.update_layout)
 	if from_main_menu:
@@ -465,8 +466,25 @@ func _save_options() -> void:
 		push_warning("Could not save ForkLeft options.")
 
 
+func _answer_rush(accept: bool) -> void:
+	if shift != null and phase == Phase.RUNNING and shift.answer_rush(accept):
+		_update_hud()
+
+
+func _show_added_load(index: int) -> void:
+	feedback.set_loads(shift.loads)
+	var paint := Kit.Builder.new()
+	_mark_load(paint, index)
+	paint.build(_markers, "Paint", false, true)
+
+
 func _unhandled_key_input(event: InputEvent) -> void:
 	if not event.pressed or event.echo:
+		return
+	if shift != null and phase == Phase.RUNNING and shift.rush_pending() \
+			and event.physical_keycode in [KEY_Y, KEY_N]:
+		_answer_rush(event.physical_keycode == KEY_Y)
+		get_viewport().set_input_as_handled()
 		return
 	if phase != Phase.READY and event.physical_keycode not in [KEY_ENTER, KEY_KP_ENTER]:
 		return
@@ -796,6 +814,7 @@ func _reset_job(index: int, start_now: bool) -> void:
 			shift.quote = career.quote(_contract_id)
 		add_child(shift)
 		shift.notice_posted.connect(_play_notice)
+		shift.load_added.connect(_show_added_load)
 		shift.prepare(start_now)
 	if changed:
 		_build_markers(job)
@@ -1215,6 +1234,7 @@ func _update_hud() -> void:
 			hud.show_orientation(_orientation.prompt(mast) if phase == Phase.RUNNING else "",
 				_orientation.step, OrientationSteps.STEPS.size())
 		hud.show_notice(shift.notice() if status == JobHUD.Status.ACTIVE else {})
+		hud.show_rush(shift.rush_pending() and status == JobHUD.Status.ACTIVE, shift.rush_rate())
 		if _orientation != null and status != JobHUD.Status.DISPATCH:
 			if status == JobHUD.Status.RESULTS:
 				hud.show_orientation_result(career.cash(), _save_notice)
@@ -1322,46 +1342,12 @@ func _build_contract_markers() -> void:
 	var paint := Kit.Builder.new()
 	var timber_contract := _is_timber_yard()
 	var warehouse_contract := not (_is_paid_yard() or timber_contract)
-	var on_apron: bool = _contract.get("rough_yard", false)
 	var trailer: bool = _contract.get("dock_check_in", false)
 	var grouped := _contract_id == Contracts.RECEIVING.id
 	if grouped:
 		ReceivingShell.mark_inbound(paint, _markers, _contract.pickups)
 	for index: int in shift.load_count():
-		var pickup: Vector3 = _contract.pickups[index]
-		var bay: Vector3 = _contract.drops[index]
-		var number: String = _contract.numbers[index]
-		var pickup_floor := pickup * Vector3(1, 0, 1)
-		var wide_stock: bool = shift.loads[index].cargo_kind == "container" or shift.loads[index].cargo_kind in Pallet.INDUSTRIAL
-		if not warehouse_contract:
-			_pickup_circle(paint, pickup_floor, Vector3.BACK, str(index + 1))
-		elif not grouped or index >= 3:
-			var footprint := shift.loads[index].load_footprint() * 0.5 + Vector2(0.16, 0.14) if wide_stock else Vector2(0.71, 0.59)
-			_warehouse_slot(paint, pickup_floor, footprint, Vector3.FORWARD, "")
-		if pickup.y > 0.0 and not (_contract.get("high_bay", false) or _contract.get("venue_shelves", false)):
-			_contract_stand(pickup)
-			var tag := Kit.label(str(index + 1), 0.27, Kit.IVORY, false, false, false)
-			tag.position = pickup + Vector3(0, -0.12, 0.49)
-			_markers.add_child(tag)
-		var approach := Vector3.LEFT if bay.x < -4.0 else Vector3.BACK
-		if work_venue != null:
-			approach = Vector3.FORWARD if bay.z < 0.0 else Vector3.BACK
-		elif trailer:
-			approach = Vector3.BACK
-		elif timber_contract or (not warehouse_contract and bay.z < 0.0):
-			approach = Vector3.FORWARD
-		var floor_bay := bay if on_apron else bay * Vector3(1, 0, 1)
-		if warehouse_contract:
-			_warehouse_slot(paint, floor_bay, shift.bay_half(), approach, number)
-		else:
-			_bay_outline(paint, floor_bay, BAY_HALF, approach, number)
-			_sign("BAY " + number, bay + approach * 1.45 + Vector3.UP * 1.30, Kit.INK)
-		if _contract.get("stack", false):
-			var tag := Kit.label(number, 0.31, Kit.IVORY, false, true, false)
-			tag.position = bay + Vector3(0, -0.40, 1.27)
-			_markers.add_child(tag)
-		if bay.y > 0.0 and not on_apron and not wide_stock:
-			_contract_stand(bay)
+		_mark_load(paint, index)
 	if warehouse_contract and not _is_shop() and work_venue == null:
 		_contract_props = Node3D.new()
 		_contract_props.name = "ShiftEquipment"
@@ -1373,6 +1359,48 @@ func _build_contract_markers() -> void:
 		ReceivingShell.mark_check_in(paint, _markers, Venues.check_in(_contract), Venues.check_in_desk(_contract),
 			work_venue == null)
 	paint.build(_markers, "Paint", false, true)
+
+
+func _mark_load(paint: Kit.Builder, index: int) -> void:
+	var timber_contract := _is_timber_yard()
+	var warehouse_contract := not (_is_paid_yard() or timber_contract)
+	var on_apron: bool = _contract.get("rough_yard", false)
+	var trailer: bool = _contract.get("dock_check_in", false)
+	var grouped := _contract_id == Contracts.RECEIVING.id
+	var pickup: Vector3 = shift.contract.pickups[index]
+	var bay: Vector3 = shift.contract.drops[index]
+	var number: String = shift.contract.numbers[index]
+	var pickup_floor := pickup * Vector3(1, 0, 1)
+	var wide_stock: bool = shift.loads[index].cargo_kind == "container" or shift.loads[index].cargo_kind in Pallet.INDUSTRIAL
+	if not warehouse_contract:
+		_pickup_circle(paint, pickup_floor, Vector3.BACK, str(index + 1))
+	elif not grouped or index >= 3:
+		var footprint := shift.loads[index].load_footprint() * 0.5 + Vector2(0.16, 0.14) if wide_stock else Vector2(0.71, 0.59)
+		_warehouse_slot(paint, pickup_floor, footprint, Vector3.FORWARD, "")
+	if pickup.y > 0.0 and not (_contract.get("high_bay", false) or _contract.get("venue_shelves", false)):
+		_contract_stand(pickup)
+		var tag := Kit.label(str(index + 1), 0.27, Kit.IVORY, false, false, false)
+		tag.position = pickup + Vector3(0, -0.12, 0.49)
+		_markers.add_child(tag)
+	var approach := Vector3.LEFT if bay.x < -4.0 else Vector3.BACK
+	if work_venue != null:
+		approach = Vector3.FORWARD if bay.z < 0.0 else Vector3.BACK
+	elif trailer:
+		approach = Vector3.BACK
+	elif timber_contract or (not warehouse_contract and bay.z < 0.0):
+		approach = Vector3.FORWARD
+	var floor_bay := bay if on_apron else bay * Vector3(1, 0, 1)
+	if warehouse_contract:
+		_warehouse_slot(paint, floor_bay, shift.bay_half(), approach, number)
+	else:
+		_bay_outline(paint, floor_bay, BAY_HALF, approach, number)
+		_sign("BAY " + number, bay + approach * 1.45 + Vector3.UP * 1.30, Kit.INK)
+	if _contract.get("stack", false):
+		var tag := Kit.label(number, 0.31, Kit.IVORY, false, true, false)
+		tag.position = bay + Vector3(0, -0.40, 1.27)
+		_markers.add_child(tag)
+	if bay.y > 0.0 and not on_apron and not wide_stock:
+		_contract_stand(bay)
 
 
 func _warehouse_slot(paint: Kit.Builder, at: Vector3, half: Vector2, approach: Vector3, number: String) -> void:
