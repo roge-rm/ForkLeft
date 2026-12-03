@@ -57,7 +57,17 @@ const FIRST_LESSON := 3
 const SWITCHBACK := 6
 const FORK_FIT := 7
 const PAID_SHIFT := 8
-const LESSON_INDICES := [FIRST_LESSON, FIRST_LESSON + 1, FIRST_LESSON + 2, FORK_FIT]
+const DRIVE_LOCK_LESSON := 13
+const REACH_LESSON := 14
+const STAMP_LESSON := 15
+const LOCKS_LESSON := 16
+const LESSON_INDICES := [FIRST_LESSON, FIRST_LESSON + 1, FIRST_LESSON + 2, FORK_FIT,
+	DRIVE_LOCK_LESSON, REACH_LESSON, STAMP_LESSON, LOCKS_LESSON]
+## Practice menu labels, in LESSON_INDICES order. Shift hints name lessons by these.
+const LESSON_LABELS := ["Reverse", "Floor lift", "Shelf lift", "Fork fit",
+	"Drive lock", "Reach slide", "Trailer stamp", "Container locks"]
+## Lessons that pick their own truck.
+const FIXED_TRUCK_LESSONS := [FORK_FIT, REACH_LESSON, STAMP_LESSON, LOCKS_LESSON]
 const SITE_TRIALS := [9, 10, 11, 12]
 const TRIAL_INDICES := [0, 1, 2, SWITCHBACK, 9, 10, 11, 12]
 ## Short truck names for the Time trials truck row.
@@ -98,7 +108,7 @@ var _site_jobs: HBoxContainer
 var _course_buttons: Dictionary[int, Button] = {}
 var _trial_trucks: HBoxContainer
 var _truck_buttons: Dictionary[int, Button] = {}
-var _lessons: HBoxContainer
+var _lessons: GridContainer
 var _lesson_buttons: Array[Button]
 var _truck: Button
 var _sound: Button
@@ -330,11 +340,15 @@ func _build_dispatch(parent: Control) -> void:
 	_ghost.size_flags_horizontal = Control.SIZE_SHRINK_END
 	_ghost.custom_minimum_size.x = 120
 	_ghost.pressed.connect(func() -> void: ghost_pressed.emit())
-	_lessons = _row(column)
+	_lessons = GridContainer.new()
+	_lessons.columns = 4
+	_lessons.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	column.add_child(_lessons)
 	var lesson_group := ButtonGroup.new()
-	for label: String in ["Reverse", "Floor lift", "Shelf lift", "Fork fit"]:
-		_lesson_buttons.append(_job_button(_lessons, label, lesson_group,
-			LESSON_INDICES[_lesson_buttons.size()]))
+	for label: String in LESSON_LABELS:
+		var lesson := _job_button(_lessons, label, lesson_group, LESSON_INDICES[_lesson_buttons.size()])
+		lesson.add_theme_font_size_override("font_size", 15)
+		_lesson_buttons.append(lesson)
 
 	_build_job_board(column)
 	_build_clients(column)
@@ -1267,7 +1281,7 @@ func show_job(index: int, elapsed: float, best: float, objective: String, action
 		_action.show()
 		_action.disabled = false
 		_truck.visible = index in LESSON_INDICES
-		_truck.disabled = index == FORK_FIT
+		_truck.disabled = index in FIXED_TRUCK_LESSONS
 		_truck.text = "%s (%d kg)" % [truck.name, truck.capacity]
 		_action.text = action
 	_pause.visible = status == Status.PAUSE

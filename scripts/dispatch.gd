@@ -152,6 +152,46 @@ const PORT_JOB := {
 		"pickups": [Vector3(PORT_X - 1.0, 0, 10.0)], "drops": [Vector3(PORT_X - 1.0, Pallet.CONTAINER_SIZE.y, -15.0)]},
 	"cargo": {"default": {"cargo_kind": "container", "cargo_colour": Color("92704a"), "mass": 2250.0}},
 }
+## Practice lessons for career mechanics. "teach" picks the step prompts, "truck" the truck they use.
+## The reach and locks lessons borrow the Northline and Port Mason course layouts.
+const DRIVE_LOCK_LESSON := {
+	"id": "practice_drive_lock", "name": "Drive lock and Park", "lesson": true, "teach": "drive_lock",
+	"no_load": true, "goal": "Lock your speed, brake, then park in Bay 05",
+	"pickup": Vector3.ZERO, "start": Vector3(0, 0.407, 6.4), "bay": Vector3(0, 0, -5.4), "number": "05",
+	"route": [Vector3(0, 0, 4.4), Vector3(0, 0, -5.4)],
+}
+const REACH_LESSON := {
+	"id": "practice_reach", "name": "Reach slide at height", "lesson": true, "teach": "reach",
+	"truck": Truck.REACH, "number": "F2",
+	"goal": "Slide the mast out under the top pallet in F2 and bring it down to the bay",
+	"pickup": Vector3(NORTHLINE_X - 2.3, 4.10, -11.45), "bay": Vector3(NORTHLINE_X - 2.3, 0, -5.6),
+	"start": Vector3(NORTHLINE_X - 2.3, 0.437, -0.4),
+	"route": [Vector3(NORTHLINE_X - 2.3, 0, -9.6), Vector3(NORTHLINE_X - 2.3, 0, -5.6)],
+	"shelf": false,
+	"site": {"id": "trial_northline_high_bay", "venue": "northline",
+		"pickups": [Vector3(NORTHLINE_X - 2.3, 4.10, -11.45)], "drops": [Vector3(NORTHLINE_X - 2.3, 0, -5.6)]},
+	"cargo": {"default": {"cargo_kind": "wrapped", "cargo_colour": Color("789ca9"), "mass": 600.0}},
+}
+const STAMP_LESSON := {
+	"id": "practice_stamp", "name": "Stand-up trailer stamp", "lesson": true, "teach": "stamp",
+	"truck": Truck.STAND_UP, "mass": 510.0, "number": "T1", "heading": PI,
+	"goal": "Load T1 in the trailer, then back into Check-in and stamp the manifest",
+	"pickup": Vector3(-4, 0, 7.9), "start": Vector3(-4, 0.407, 5.15), "bay": Vector3(-4, 0, 17.55),
+	"bay_half": Contracts.TRAILER_BAY_HALF,
+	"route": [Vector3(-4, 0, 8.9), Vector3(-4, 0, 17.55)],
+}
+const LOCKS_LESSON := {
+	"id": "practice_locks", "name": "Container locks", "lesson": true, "teach": "locks",
+	"truck": Truck.HANDLER, "number": "S1",
+	"goal": "Lock on to the empty, stack it on S1 and open the locks",
+	"pickup": Vector3(PORT_X - 1.0, 0, 10.0), "bay": Vector3(PORT_X - 1.0, Pallet.CONTAINER_SIZE.y, -15.0),
+	"start": Vector3(PORT_X - 1.0, 0.8, 17.6),
+	"route": [Vector3(PORT_X - 1.0, 0, 6.0), Vector3(PORT_X - 1.0, 0, -15.0)],
+	"bay_half": Vector2(3.40, 1.59), "shelf": false,
+	"site": {"id": "trial_port_mason_stack", "venue": "port_mason", "stack": true,
+		"pickups": [Vector3(PORT_X - 1.0, 0, 10.0)], "drops": [Vector3(PORT_X - 1.0, Pallet.CONTAINER_SIZE.y, -15.0)]},
+	"cargo": {"default": {"cargo_kind": "container", "cargo_colour": Color("92704a"), "mass": 2250.0}},
+}
 ## Gold, silver and bronze times in seconds per course and truck. The trucks listed are the ones
 ## that fit the course. Gold is about 1.2x a scripted run in timed_jobs.gd, silver 1.6x and
 ## bronze 2.2x. Trucks without a scripted run on a course are scaled from one that has one.
@@ -262,6 +302,11 @@ var _drive_held := 0.0
 var _hints_shown := {}
 ## Upgrades, paint and condition of the truck in use, as Career.truck_kit() gives them.
 var _kit := {"upgrades": [], "paint": 0, "condition": 100}
+## Drive lock lesson: 0 waits for the lock, 1 for the brake to let it go, 2 for parking.
+var _lesson_step := 0
+## Stamp lesson: seconds the load has sat ready at T1, and whether its manifest is stamped.
+var _lesson_settled := 0.0
+var _lesson_stamped := false
 
 
 func _ready() -> void:
@@ -270,6 +315,7 @@ func _ready() -> void:
 	jobs.append(FORK_FIT_JOB)
 	jobs.append(RECEIVING_JOB)
 	jobs.append_array([PINE_JOB, NORTHLINE_JOB, WILLOW_JOB, PORT_JOB])
+	jobs.append_array([DRIVE_LOCK_LESSON, REACH_LESSON, STAMP_LESSON, LOCKS_LESSON])
 	_best.load(best_path)
 	_seed_medals()
 	_options.load(options_path)
@@ -817,6 +863,13 @@ func _physics_process(delta: float) -> void:
 	if job.get("reverse_only", false):
 		_check_finish(_parked_in(job.bay), delta)
 		return
+	if job.get("teach", "") == "drive_lock":
+		if _lesson_step == 0 and controls.drive_locked():
+			_lesson_step = 1
+		elif _lesson_step == 1 and not controls.drive_locked():
+			_lesson_step = 2
+		_check_finish(_lesson_step == 2 and controls.parking_brake and _parked_in(job.bay), delta)
+		return
 	_check_crossing(job)
 	var pickup: Vector3 = job.pickup
 	if not collected and pallet.position.y > pickup.y + 0.10 and (mast.fork_contacts(pallet) or pallet.container_locked):
@@ -837,6 +890,15 @@ func _physics_process(delta: float) -> void:
 		_recover("Load overturned")
 		return
 
+	if job.get("teach", "") == "stamp":
+		var at_bay := collected and _ready_to_deliver(job.bay)
+		_lesson_settled = _lesson_settled + delta if at_bay else 0.0
+		if not at_bay:
+			_lesson_stamped = false
+		if _dock_stamp >= 0:
+			_advance_dock_stamp(delta)
+		_check_finish(at_bay and _lesson_stamped, delta)
+		return
 	_check_finish(collected and _ready_to_deliver(job.bay), delta)
 
 
@@ -869,12 +931,41 @@ func _show_hint(key: String) -> void:
 
 
 func _can_stamp() -> bool:
-	return phase == Phase.RUNNING and not get_tree().paused and _dock_stamp < 0 and shift != null \
-		and shift.next_stamp() >= 0 and _dock_parked()
+	return phase == Phase.RUNNING and not get_tree().paused and _dock_stamp < 0 and _stamp_pending() \
+		and _dock_parked()
+
+
+## A delivered load waits for its manifest stamp: the shift's next one, or the stamp lesson's load.
+func _stamp_pending() -> bool:
+	if shift != null:
+		return shift.next_stamp() >= 0
+	return jobs[job_index].get("teach", "") == "stamp" and _lesson_settled >= SETTLE_TIME and not _lesson_stamped
+
+
+## The contract whose Check-in is in use. Practice uses Cedar's D2.
+func _check_in_site() -> Dictionary:
+	return _contract if shift != null else {}
+
+
+## What the truck still needs at Check-in before it can stamp, or "" while it is elsewhere.
+func _check_in_prompt() -> String:
+	if _dock_stamp >= 0:
+		return "Stamping manifest · %d s" % ceili(_dock_stamp_left)
+	if not Venues.check_in(_check_in_site()).has_point(Vector2(truck.position.x, truck.position.z)):
+		return ""
+	if truck.global_basis.z.z <= 0.94:
+		return "Back into Check-in"
+	if mast.height > 0.14:
+		return "Lower the forks"
+	if not controls.parking_brake:
+		return "Set parking brake"
+	if _dock_parked():
+		return "Manifest ready"
+	return ""
 
 
 func _dock_parked() -> bool:
-	return Venues.check_in(_contract).has_point(Vector2(truck.position.x, truck.position.z)) \
+	return Venues.check_in(_check_in_site()).has_point(Vector2(truck.position.x, truck.position.z)) \
 		and controls.parking_brake and mast.height <= 0.14 and truck.grounded \
 		and truck.global_basis.z.z > 0.94 and truck.global_basis.y.y > 0.97 \
 		and truck.linear_velocity.length() < 0.10 \
@@ -884,27 +975,31 @@ func _dock_parked() -> bool:
 func _start_dock_stamp() -> void:
 	if not _can_stamp():
 		return
-	_dock_stamp = shift.next_stamp()
+	_dock_stamp = shift.next_stamp() if shift != null else 0
 	_dock_stamp_left = DOCK_STAMP_STAND_UP if truck.profile_index == Truck.STAND_UP else DOCK_STAMP_SEATED
 	controls.driving_enabled = false
 	controls.clear_held()
 	_operator_onboard = _operator.transform
 	_operator.reparent(self, false)
-	_operator.global_transform = Transform3D(Basis(Vector3.UP, PI), Venues.check_in_desk(_contract) + Vector3.FORWARD * 0.39)
+	_operator.global_transform = Transform3D(Basis(Vector3.UP, PI), Venues.check_in_desk(_check_in_site()) + Vector3.FORWARD * 0.39)
 	_operator.look_back(false)
 	_operator.stand()
-	camera_rig.check_in_desk = Venues.check_in_desk(_contract)
+	camera_rig.check_in_desk = Venues.check_in_desk(_check_in_site())
 	camera_rig.operator_off_truck = true
 	_update_hud()
 
 
 func _advance_dock_stamp(delta: float) -> void:
-	if not _dock_parked() or not shift.stamp_ready(_dock_stamp):
+	var ready := shift.stamp_ready(_dock_stamp) if shift != null else _stamp_pending()
+	if not _dock_parked() or not ready:
 		_board_after_stamp(true)
 		return
 	_dock_stamp_left -= delta
 	if _dock_stamp_left <= 0.0:
-		shift.stamp(_dock_stamp)
+		if shift != null:
+			shift.stamp(_dock_stamp)
+		else:
+			_lesson_stamped = true
 		_board_after_stamp(true)
 
 
@@ -1054,7 +1149,7 @@ func _reset_job(index: int, start_now: bool) -> void:
 		Props.reset(_contract_props, start_now)
 	controls.driving_enabled = start_now
 	controls.parking_brake = false
-	var has_load: bool = not job.get("reverse_only", false)
+	var has_load := _has_load(job)
 	controls.fork_controls = has_load
 	controls.clear_held()
 	mast.reset()
@@ -1086,6 +1181,9 @@ func _reset_job(index: int, start_now: bool) -> void:
 		_shift_mechanics.append("reach")
 	_drive_held = 0.0
 	_hints_shown.clear()
+	_lesson_step = 0
+	_lesson_settled = 0.0
+	_lesson_stamped = false
 	hud.show_practise("")
 	var scenery: Array[Node] = []
 	if work_venue != null:
@@ -1396,6 +1494,10 @@ func _finish() -> void:
 	_stop_driving()
 
 
+static func _has_load(job: Dictionary) -> bool:
+	return not (job.get("reverse_only", false) or job.get("no_load", false))
+
+
 func is_trial() -> bool:
 	return shift == null and not jobs[job_index].get("lesson", false)
 
@@ -1543,18 +1645,9 @@ func _update_hud() -> void:
 	hud.show_dock_stamp(status == JobHUD.Status.ACTIVE and _can_stamp())
 	if shift != null:
 		var shift_objective := shift.objective(truck, elapsed) if phase == Phase.RUNNING else _contract.name as String
-		if phase == Phase.RUNNING and shift.next_stamp() >= 0:
-			if _dock_stamp >= 0:
-				shift_objective = "Stamping manifest · %d s" % ceili(_dock_stamp_left)
-			elif Venues.check_in(_contract).has_point(Vector2(truck.position.x, truck.position.z)):
-				if truck.global_basis.z.z <= 0.94:
-					shift_objective = "Back into Check-in"
-				elif mast.height > 0.14:
-					shift_objective = "Lower the forks"
-				elif not controls.parking_brake:
-					shift_objective = "Set parking brake"
-				elif _dock_parked():
-					shift_objective = "Manifest ready"
+		var check_in := _check_in_prompt() if phase == Phase.RUNNING and shift.next_stamp() >= 0 else ""
+		if not check_in.is_empty():
+			shift_objective = check_in
 		if _orientation != null and phase == Phase.RUNNING:
 			shift_objective = "Orientation"
 		if _crossing_wait and phase == Phase.RUNNING:
@@ -1587,7 +1680,7 @@ func _update_hud() -> void:
 	match phase:
 		Phase.READY:
 			objective = job.name + "  ·  Bay " + job.number
-			if not job.get("reverse_only", false):
+			if _has_load(job):
 				objective += "  ·  %d kg" % roundi(pallet.mass)
 			if job.has("goal"):
 				objective = job.goal
@@ -1626,6 +1719,10 @@ func _update_hud() -> void:
 			action = "Try again" if job.get("lesson", false) else "Race again"
 		Phase.RECOVERY:
 			objective = _recovery_message
+	var step: Array = _lesson_prompt(job) if phase == Phase.RUNNING and not _crossing_wait else []
+	if not step.is_empty():
+		objective = step[0]
+	controls.highlight = step[1] if not step.is_empty() and status == JobHUD.Status.ACTIVE else ""
 	hud.show_notice({})
 	hud.show_job(job_index, elapsed, best, objective, action, Truck.PROFILES[truck.profile_index],
 		rival_time, status, camera_rig.in_cab)
@@ -1643,6 +1740,82 @@ func _update_hud() -> void:
 	var targets := medal_targets(job.id, truck.profile_index)
 	hud.show_medals(targets, _run_medal if phase == Phase.FINISHED else -1, course_medals,
 		_medal_tally(), medal_slots(), truck_medals, truck.profile_index)
+
+
+## The step prompt for a lesson that teaches a mechanic, and the control to highlight for it,
+## or an empty array to keep the usual objective.
+func _lesson_prompt(job: Dictionary) -> Array:
+	var pickup: Vector3 = job.pickup
+	match job.get("teach", ""):
+		"drive_lock":
+			if _lesson_step == 0:
+				return ["Drive, then slide off the side of the stick", "drive"]
+			if _lesson_step == 1:
+				return ["Speed locked. Tap Brake to let go", "brake"]
+			if not _parked_in(job.bay):
+				return ["Park in Bay " + job.number, "drive"]
+			if not controls.parking_brake:
+				return ["Slide from Brake to the right to park", "brake"]
+			return ["Parked", ""]
+		"reach":
+			var tips: PackedVector3Array = mast.tine_tips()
+			var tip: Vector3 = tips[0] if not tips.is_empty() else truck.global_position
+			var near_rack := truck.global_position.z < pickup.z + 2.85
+			if not collected:
+				if tip.y < pickup.y + 0.04:
+					return ["Lift the forks to %.2f m" % (pickup.y + 0.07), "lift"]
+				if tip.y > pickup.y + 0.17 and tip.z > pickup.z:
+					return ["Lower the forks to %.2f m" % (pickup.y + 0.07), "lift"]
+				if tip.z > pickup.z + 0.9:
+					return ["Drive up to the rack and stop", "drive"]
+				if tip.z > pickup.z + 0.1:
+					return ["Push the fork pad up to slide the mast out", "attachment"]
+				return ["Lift the pallet off the shelf", "lift"]
+			if near_rack and mast.reach_extension > 0.05:
+				return ["Pull the fork pad down to bring the mast back", "attachment"]
+			if near_rack:
+				return ["Back out of the rack", "drive"]
+			if pallet.position.y > 0.6:
+				return ["Lower the load as you go", "lift"]
+		"stamp":
+			if _lesson_stamped:
+				return ["Manifest stamped", ""]
+			if not _stamp_pending():
+				return []
+			var prompt := _check_in_prompt()
+			match prompt:
+				"":
+					return ["Back into Check-in", "drive"]
+				"Lower the forks":
+					return [prompt, "lift"]
+				"Set parking brake":
+					return ["Slide from Brake to the right to park", "brake"]
+				"Manifest ready":
+					return ["Tap Stamp manifest", ""]
+			return [prompt, "drive" if prompt == "Back into Check-in" else ""]
+		"locks":
+			var spreader = mast.spreader
+			if spreader == null:
+				return []
+			var locked: bool = spreader.load_body != null
+			if not locked and not collected:
+				var top := pallet.global_position.y + Pallet.CONTAINER_SIZE.y
+				if spreader.global_position.y < top - 0.12:
+					return ["Lift the spreader to the container top", "lift"]
+				if spreader.global_position.y > top + 0.12:
+					return ["Lower the spreader to the container top", "lift"]
+				if spreader.candidate == null:
+					return ["Line up over the container and stop", "drive"]
+				return ["Tap Locks", "locks"]
+			if locked and not collected:
+				return ["Lift it clear", "lift"]
+			if locked:
+				var offset := pallet.global_position - (job.bay as Vector3)
+				if absf(offset.x) < 0.4 and absf(offset.z) < 0.4:
+					if offset.y > 0.05:
+						return ["Lower it onto " + job.number, "lift"]
+					return ["Tap Locks to let go", "locks"]
+	return []
 
 
 func _build_markers(job: Dictionary) -> void:
@@ -1663,7 +1836,7 @@ func _build_markers(job: Dictionary) -> void:
 	var route: Array = job.route
 	var pickup_floor := Vector3(pickup.x, 0.0, pickup.z)
 	var paint := Kit.Builder.new()
-	var has_load: bool = not job.get("reverse_only", false)
+	var has_load := _has_load(job)
 	if has_load:
 		var toward := ((route[0] as Vector3) - pickup_floor) * Vector3(1, 0, 1)
 		_pickup_circle(paint, pickup_floor, toward.normalized() if toward.length() > 0.01 else Vector3.BACK,
@@ -1680,10 +1853,12 @@ func _build_markers(job: Dictionary) -> void:
 	var line_centre := start * Vector3(1, 0, 1) + Vector3(0, 0.02, -1.20)
 	if job.has("site"):
 		_dress_course(paint, job, line_centre, approach)
-	else:
+	if not job.has("site") or job.get("lesson", false):
 		paint.box(line_centre, Vector3(2.6, 0.013, 0.10), Kit.IVORY)
 		for side: float in [-1.0, 1.0]:
 			paint.box(line_centre + Vector3(side * 1.25, 0.002, 0), Vector3(0.14, 0.013, 0.14), Kit.ENAMEL)
+	if job.get("teach", "") == "stamp":
+		ReceivingShell.mark_check_in(paint, _markers, Venues.check_in({}), Venues.check_in_desk({}))
 	paint.build(_markers, "Paint", false, true)
 	if has_load:
 		_sign("PICKUP", pickup_floor + Vector3(-0.90, pickup.y + 0.78, -0.50), Kit.INK)
@@ -1699,12 +1874,13 @@ func _build_markers(job: Dictionary) -> void:
 ## on the corners of the finish bay at floor level.
 func _dress_course(paint: Kit.Builder, job: Dictionary, line_centre: Vector3, approach: Vector3) -> void:
 	var square := 0.2
-	for column: int in 13:
+	var race: bool = not job.get("lesson", false)
+	for column: int in 13 if race else 0:
 		for row: int in 2:
 			var at := line_centre + Vector3((column - 6) * square, 0, (row - 0.5) * square)
 			paint.box(at, Vector3(square, 0.013, square), Kit.INK if (column + row) % 2 == 0 else Kit.IVORY)
 	var cones := Kit.Builder.new()
-	for side: float in [-1.0, 1.0]:
+	for side: float in [-1.0, 1.0] if race else []:
 		AisleBlock._cone(cones, line_centre * Vector3(1, 0, 1) + Vector3(side * 1.6, 0, 0))
 	var bay: Vector3 = job.bay * Vector3(1, 0, 1)
 	var half: Vector2 = job.get("bay_half", BAY_HALF) + Vector2(0.45, 0.45)
@@ -1723,7 +1899,7 @@ func _dress_course(paint: Kit.Builder, job: Dictionary, line_centre: Vector3, ap
 		tag.position = job.bay + Vector3(0, -0.5, -approach.z * (Pallet.CONTAINER_SIZE.z * 0.5 + 0.03))
 		tag.rotation.y = 0.0 if approach.z < 0.0 else PI
 		_markers.add_child(tag)
-	for column: int in 9:
+	for column: int in 9 if race else 0:
 		paint.box(finish + Vector3((column - 4) * square, 0.02, 0), Vector3(square, 0.013, square),
 			Kit.INK if column % 2 == 0 else Kit.IVORY)
 

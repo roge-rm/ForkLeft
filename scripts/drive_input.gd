@@ -327,6 +327,11 @@ func _toggle_parking_brake() -> void:
 	_cancel_drive_lock()
 
 
+## True while a slide off the drive stick holds the speed.
+func drive_locked() -> bool:
+	return _locked_drive != 0.0
+
+
 func _cancel_drive_lock() -> void:
 	_locked_drive = 0.0
 	for touch: Dictionary in _touches.values():

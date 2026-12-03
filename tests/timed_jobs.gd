@@ -91,6 +91,7 @@ func _run() -> void:
 	await _check_recovery()
 	_check_medal_table()
 	await _check_ghost()
+	await _check_reach_ghost()
 	await _check_old_best_file()
 	_clean_up()
 	if _failures == 0:
@@ -967,6 +968,74 @@ func _check_old_ghost(path: String, run: PackedFloat32Array) -> void:
 	var pose := replay.pose_at(replay.duration() * 0.5)
 	_expect(straight and replay.has_run() and pose.steer == [0.0, 0.0],
 		"Version 1 ghost file loads with %d samples and straight wheels" % (loaded.size() / TrialGhost.STRIDE))
+	replay.free()
+
+
+## The Reach truck's ghost slides its mast out and back with the run, and a version 2 file
+## from before reach was recorded still loads with the mast retracted.
+func _check_reach_ghost() -> void:
+	var path := _race.ghost_path("northline_high_bay", Truck.REACH)
+	var run := TrialGhost.load_run(path)
+	var widest := 0.0
+	var widest_at := 0
+	for index: int in range(0, run.size(), TrialGhost.STRIDE):
+		if run[index + TrialGhost.REACH] > widest:
+			widest = run[index + TrialGhost.REACH]
+			widest_at = index
+	_expect(run.size() >= TrialGhost.STRIDE * 50 and widest > 0.6,
+		"Reach ghost records the mast sliding out, %.2f m at most" % widest)
+	_race.select_job(10)
+	await _steps(3)
+	_camera.set_cab_view(false)
+	_race.start_or_restart()
+	await _steps(10)
+	var ghost := _race.ghost
+	var mast = _race.mast
+	_expect(ghost.has_run() and _truck.profile_index == Truck.REACH, "Northline ghost loads for the Reach truck")
+	ghost.show_at(run[widest_at])
+	var pivots := ghost.mast_pivots()
+	var slide: Node3D = pivots.back()
+	_expect(slide.name == "ReachSlide" and absf(slide.position.z - (mast.position.z - widest)) < 0.001,
+		"Ghost reach slide is out %.2f m at the widest sample (z %.3f)" % [widest, slide.position.z])
+	# Ghost mast parts land where the real mast's parts would with the mast slid out.
+	mast.reach_extension = 0.45
+	mast.height = 2.2
+	mast._sway = 0.0
+	mast._update_shapes()
+	ghost.pose_mast(mast.height, mast.tilt, mast.side_shift, mast.half_spacing, mast.reach_extension)
+	pivots = ghost.mast_pivots()
+	var carriage: Transform3D = mast.transform * mast._carriage.transform
+	_expect(pivots[2].transform.origin.distance_to(carriage.origin) < 0.001
+		and pivots[0].transform.origin.distance_to((mast.transform * mast._rails.transform).origin) < 0.001
+		and slide.position.distance_to(mast._reach_slide.position) < 0.001,
+		"Ghost carriage, rails and slide follow the reach: carriage %s against %s" % [
+			pivots[2].transform.origin, carriage.origin])
+	_race.hud.dispatch_pressed.emit()
+	await _steps(3)
+	# Version 2 file: the same run without the reach value.
+	var count := run.size() / TrialGhost.STRIDE
+	var old := PackedFloat32Array()
+	for index: int in count:
+		old.append_array(run.slice(index * TrialGhost.STRIDE, index * TrialGhost.STRIDE + 21))
+	var old_path := path.get_basename() + "-v2.ghost"
+	var file := FileAccess.open_compressed(old_path, FileAccess.WRITE, FileAccess.COMPRESSION_ZSTD)
+	file.store_32(TrialGhost.MAGIC)
+	file.store_16(2)
+	file.store_16(21)
+	file.store_32(count)
+	file.store_buffer(old.to_byte_array())
+	file.close()
+	var loaded := TrialGhost.load_run(old_path)
+	DirAccess.remove_absolute(old_path)
+	var retracted := loaded.size() == run.size()
+	for index: int in range(0, loaded.size(), TrialGhost.STRIDE):
+		retracted = retracted and loaded[index + TrialGhost.REACH] == 0.0 \
+			and loaded[index + TrialGhost.STEER] == run[index + TrialGhost.STEER]
+	var replay := TrialGhost.new()
+	replay.samples = loaded
+	var pose := replay.pose_at(run[widest_at])
+	_expect(retracted and replay.has_run() and pose.reach == 0.0,
+		"Version 2 ghost file loads with %d samples and the mast retracted" % (loaded.size() / TrialGhost.STRIDE))
 	replay.free()
 
 

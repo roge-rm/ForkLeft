@@ -5,14 +5,16 @@ extends Node3D
 const Mast := preload("res://scripts/mast.gd")
 const Operator := preload("res://art/kit/operator_art.gd")
 const INTERVAL := 0.1
-const VERSION := 2
+const VERSION := 3
 const MAGIC := 0x47464c46
 ## Time, truck position and rotation, lift, tilt, side shift, half spacing, pallet position and rotation,
-## then the left and right rear wheel steer angles in radians.
-const STRIDE := 21
+## then the left and right rear wheel steer angles in radians, then the reach extension in metres.
+const STRIDE := 22
 const STEER := 19
-## Floats per sample for each file version. Version 1 files have no steering and play with straight wheels.
-const STRIDES := {1: 19, 2: 21}
+const REACH := 21
+## Floats per sample for each file version. Version 1 files have no steering and play with straight wheels,
+## versions 1 and 2 have no reach and play with the mast retracted.
+const STRIDES := {1: 19, 2: 21, 3: 22}
 const STEERED := [&"RearLeft", &"RearRight"]
 const CAB_HIDE_DISTANCE := 2.0
 const COLOUR := Color(0.58, 0.80, 1.0, 0.38)
@@ -33,6 +35,9 @@ var _chains: Array[Node3D] = []
 var _chain_spots: Array[Vector3] = []
 var _tines: Array[Node3D] = []
 var _backrest: Node3D
+## The reach truck's sliding carriage, or null. Moves with the mast.
+var _slide: Node3D
+## Mast mount with the reach slide fully back.
 var _mount := Transform3D.IDENTITY
 var _tine_length := 1.04
 var _cursor := 0
@@ -71,7 +76,8 @@ static func capture(time: float, truck: Node3D, mast: Node3D, pallet: Node3D) ->
 	return PackedFloat32Array([time, at.x, at.y, at.z, quat.x, quat.y, quat.z, quat.w,
 		mast.height, mast.tilt, mast.side_shift, mast.half_spacing,
 		load_at.x, load_at.y, load_at.z, load_quat.x, load_quat.y, load_quat.z, load_quat.w,
-		steer_angle(truck.get_node_or_null("Wheels/RearLeft")), steer_angle(truck.get_node_or_null("Wheels/RearRight"))])
+		steer_angle(truck.get_node_or_null("Wheels/RearLeft")), steer_angle(truck.get_node_or_null("Wheels/RearRight")),
+		mast.reach_extension])
 
 
 ## Turn of a wheel about its upright, ignoring the small rear axle roll.
@@ -145,11 +151,14 @@ func build(truck: Node3D, mast: Node3D, pallet: Node3D, profile: Dictionary = {}
 	_steer_index.clear()
 	_travel = PackedFloat32Array()
 	_operator = null
+	_slide = null
 	_truck = _holder(self, "Truck")
 	_pallet = _holder(self, "Pallet")
-	_mount = mast.transform
+	_mount = mast.transform.translated(Vector3.BACK * mast.reach_extension)
 	_tine_length = mast._tine_size.z
 	var moving: Array[Node] = [mast, mast._backrest]
+	if mast._reach_slide != null:
+		moving.append(mast._reach_slide)
 	moving.append_array(mast._tines)
 	var art: Node3D = truck.get_node("TruckArt")
 	var operator := art.get_node_or_null("Operator")
@@ -174,6 +183,8 @@ func build(truck: Node3D, mast: Node3D, pallet: Node3D, profile: Dictionary = {}
 	for tine: Node3D in mast._tines:
 		_tines.append(_part(tine, []))
 	_backrest = _part(mast._backrest, [])
+	if mast._reach_slide != null and mast._reach_slide.visible:
+		_slide = _part(mast._reach_slide, [])
 	_copy(pallet, pallet, _pallet, [])
 	_cursor = 0
 
@@ -213,11 +224,12 @@ func pose_at(time: float) -> Dictionary:
 	var mast: Array[float] = []
 	for index: int in 4:
 		mast.append(lerpf(samples[a + 8 + index], samples[b + 8 + index], weight))
+	mast.append(lerpf(samples[a + REACH], samples[b + REACH], weight))
 	if _travel.size() != count:
 		_measure_travel()
 	return {
 		"truck": _transform_at(a + 1, b + 1, weight), "pallet": _transform_at(a + 12, b + 12, weight),
-		"height": mast[0], "tilt": mast[1], "shift": mast[2], "spacing": mast[3],
+		"height": mast[0], "tilt": mast[1], "shift": mast[2], "spacing": mast[3], "reach": mast[4],
 		"steer": [lerpf(samples[a + STEER], samples[b + STEER], weight),
 			lerpf(samples[a + STEER + 1], samples[b + STEER + 1], weight)],
 		"travel": lerpf(_travel[_cursor], _travel[_cursor + 1], weight),
@@ -230,7 +242,7 @@ func show_at(time: float) -> void:
 	var pose := pose_at(time)
 	_truck.transform = pose.truck
 	_pallet.transform = pose.pallet
-	pose_mast(pose.height, pose.tilt, pose.shift, pose.spacing)
+	pose_mast(pose.height, pose.tilt, pose.shift, pose.spacing, pose.reach)
 	pose_wheels(pose.steer, pose.travel)
 
 
@@ -243,17 +255,21 @@ func pose_wheels(steer: Array, travel: float) -> void:
 		_tires[index].basis = _tire_rest[index] * Basis(Vector3.UP, travel / _radii[index])
 
 
-## Puts the mast stages, chains, tines and backrest where the real mast would.
-func pose_mast(height: float, tilt: float, shift: float, spacing: float) -> void:
+## Puts the mast stages, chains, tines and backrest where the real mast would, with the mast slid
+## `reach` metres forward on a reach truck.
+func pose_mast(height: float, tilt: float, shift: float, spacing: float, reach := 0.0) -> void:
 	var tilted := Basis(Vector3.RIGHT, tilt)
-	_rails.transform = _mount * Transform3D(tilted, Vector3.ZERO)
+	var mount := _mount.translated(Vector3.FORWARD * reach)
+	if _slide != null:
+		_slide.transform = Transform3D(Basis.IDENTITY, mount.origin)
+	_rails.transform = mount * Transform3D(tilted, Vector3.ZERO)
 	var rise := clampf(height - INNER_START, 0.0, INNER_TRAVEL)
 	_inner.transform = _rails.transform.translated_local(Vector3.UP * rise)
 	var chain_length := maxf(rise + Mast.CHAIN_TOP - height - Mast.CHAIN_ANCHOR, 0.05)
 	for index: int in _chains.size():
 		_chains[index].transform = _inner.transform * Transform3D(
 			Basis.from_scale(Vector3(1, chain_length, 1)), _chain_spots[index])
-	_carriage.transform = _mount * Transform3D(tilted, tilted * Vector3.UP * height)
+	_carriage.transform = mount * Transform3D(tilted, tilted * Vector3.UP * height)
 	for index: int in _tines.size():
 		var x := shift + (-spacing if index == 0 else spacing)
 		_tines[index].transform = _carriage.transform.translated_local(Vector3(x, 0, -_tine_length * 0.5))
@@ -276,6 +292,8 @@ func mast_pivots() -> Array[Node3D]:
 	pivots.append_array(_chains)
 	pivots.append_array(_tines)
 	pivots.append(_backrest)
+	if _slide != null:
+		pivots.append(_slide)
 	return pivots
 
 

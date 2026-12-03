@@ -1,13 +1,15 @@
 extends RefCounted
 
-## First-time hints in career shifts, keyed by mechanic. A lesson names the matching Practice course.
+## First-time hints in career shifts, keyed by mechanic. A lesson names the matching Practice course
+## by its label in the Practice menu (JobHUD.LESSON_LABELS).
 const HINTS := {
-	"drive_lock": {"text": "Slide off the side of the drive stick to lock speed. Brake to let go."},
+	"drive_lock": {"text": "Slide off the side of the drive stick to lock speed. Brake to let go.",
+		"lesson": "Drive lock"},
 	"traffic": {"text": "Stop at crossings and wait for the lane to clear."},
 	"side_shift": {"text": "Use the fork pad to shift and space the forks to fit the slots.", "lesson": "Fork fit"},
-	"stamp": {"text": "Back into Check-in, lower the forks, park, then tap Stamp manifest.", "lesson": "Reverse"},
-	"reach": {"text": "Push the fork pad up to slide the mast out, down to bring it back."},
-	"locks": {"text": "Lower the spreader onto the container, then tap Locks."},
+	"stamp": {"text": "Back into Check-in, lower the forks, park, then tap Stamp manifest.", "lesson": "Trailer stamp"},
+	"reach": {"text": "Push the fork pad up to slide the mast out, down to bring it back.", "lesson": "Reach slide"},
+	"locks": {"text": "Lower the spreader onto the container, then tap Locks.", "lesson": "Container locks"},
 	"raised": {"text": "Raised stand. Lift the forks to its height before you drive in.", "lesson": "Shelf lift"},
 	"fragile": {"text": "Fragile load. Set it down gently, a hard knock writes it off."},
 }
