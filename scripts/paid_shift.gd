@@ -2,6 +2,8 @@ extends Node3D
 
 signal notice_posted(kind: Notice)
 signal load_added(index: int)
+## The truck came close enough to the misplaced load to see it.
+signal load_found(index: int)
 
 const Truck := preload("res://scripts/truck.gd")
 const Delivery := preload("res://scripts/delivery.gd")
@@ -31,6 +33,12 @@ const RUSH_TIME := 180.0
 const RUSH_WAIT := 40.0
 const RUSH_PAY := 1.25
 const FRAGILE_DELAY := 1.0
+# Misplaced pallet: the load shows as found within FOUND_NEAR metres of the truck, or within
+# FOUND_SEEN with a clear line of sight.
+const FOUND_NEAR := 5.0
+const FOUND_SEEN := 7.0
+# Bodies that keep a rush load from appearing on its pickup: the truck, loads and loose props.
+const SPAWN_MASK := 30
 # Blocked aisle: the aisle stays open while the truck centre is this close to the block, in metres,
 # so it never closes on the truck or its forks. Loads keep it open within LOAD_CLEAR.
 const TRUCK_CLEAR := 2.8
@@ -61,6 +69,10 @@ var _rush_state := ""
 var _rush_left := 0.0
 var _fragile_told := false
 var _misplaced_told := false
+## The misplaced load has been seen from close up.
+var misplaced_found := false
+## The accepted rush load is held out of the world until its pickup is clear.
+var rush_held := false
 ## The block across the closed aisle once a Blocked aisle event has closed it.
 var aisle_block: StaticBody3D
 ## The inspector's walk in a Safety walk event, or null.
@@ -142,9 +154,44 @@ func answer_rush(accept: bool) -> bool:
 	rush_index = load_count() - 1
 	_rush_state = "accepted"
 	_spawn_load(rush_index, true)
+	if not _spot_clear(rush_index):
+		_hold_load(loads[rush_index], true)
 	_post(Notice.RADIO, "Load %d added, %d more minutes." % [rush_index + 1, roundi(RUSH_TIME / 60.0)])
 	load_added.emit(rush_index)
 	return true
+
+
+## Hides a load and takes it out of collisions, or puts it back.
+func _hold_load(load: Pallet, hold: bool) -> void:
+	rush_held = hold
+	load.visible = not hold
+	load.collision_layer = 0 if hold else 4
+	load.collision_mask = 0 if hold else 31
+	Delivery.reset_body(load, start_at(loads.find(load)) + Vector3.UP * 0.002, hold)
+
+
+## True when nothing but the floor and fixed scenery is where the load would start.
+func _spot_clear(index: int) -> bool:
+	var load := loads[index]
+	var box := BoxShape3D.new()
+	var footprint := load.load_footprint()
+	box.size = Vector3(footprint.x + 0.3, 2.4, footprint.y + 0.3)
+	var query := PhysicsShapeQueryParameters3D.new()
+	query.shape = box
+	query.transform = Transform3D(Basis.IDENTITY, start_at(index) + Vector3.UP * 1.25)
+	query.collision_mask = SPAWN_MASK
+	query.exclude = [load.get_rid()]
+	return get_world_3d().direct_space_state.intersect_shape(query, 1).is_empty()
+
+
+## Loads delivered from the offer as quoted, leaving out the rush load.
+func base_delivered() -> int:
+	return delivered - (1 if rush_index >= 0 and _status[rush_index] == LoadStatus.ACCEPTED else 0)
+
+
+## Every load from the offer as quoted is delivered. A rush load only adds overtime.
+func base_complete() -> bool:
+	return base_delivered() == (base_contract.pickups.size() if rush_index >= 0 else load_count())
 
 
 func _pay_for(index: int) -> int:
@@ -229,6 +276,8 @@ func _tick_events(delta: float, mast: Node3D) -> void:
 	if misplaced_load() >= 0 and not _misplaced_told and _clock >= FRAGILE_DELAY:
 		_misplaced_told = true
 		_post(Notice.RADIO, "Load %d isn't in its bay. Look around %s." % [misplaced_load() + 1, event().area])
+	if misplaced_load() >= 0:
+		_look_for_misplaced(mast.get_parent())
 	if event().get("id") == "blocked" and aisle_block == null and delivered >= 1 and delivered < load_count() \
 			and _block_clear(mast.get_parent().global_position):
 		close_aisle()
@@ -247,6 +296,27 @@ func _tick_events(delta: float, mast: Node3D) -> void:
 		_rush_left -= delta
 		if _rush_left <= 0.0:
 			answer_rush(false)
+	if rush_held and _spot_clear(rush_index):
+		_hold_load(loads[rush_index], false)
+
+
+## Marks the misplaced load found once the truck is near it or can see it from a short way off.
+func _look_for_misplaced(truck: Node3D) -> void:
+	if misplaced_found or not _misplaced_told:
+		return
+	var index := misplaced_load()
+	var load := loads[index]
+	var distance := load.global_position.distance_to(truck.global_position)
+	var found := distance <= FOUND_NEAR or load.tine_contact
+	if not found and distance <= FOUND_SEEN:
+		var eye := truck.global_position + Vector3.UP * 1.6
+		var probe := PhysicsRayQueryParameters3D.create(eye, load.global_position + Vector3.UP * 0.5, 1)
+		probe.exclude = [truck.get_rid(), load.get_rid()]
+		var hit := get_world_3d().direct_space_state.intersect_ray(probe)
+		found = hit.is_empty()
+	if found:
+		misplaced_found = true
+		load_found.emit(index)
 
 
 ## Closes the event's aisle now. The shift only calls this once the truck and loads are clear of it.
@@ -493,18 +563,22 @@ func settle(reason: String, elapsed: float, mast: Node3D, holt := {}) -> void:
 	_record_losses(elapsed)
 	_update_deliveries(mast, 0.0)
 	var labour := delivered * int(contract.rate)
-	# A rush load that wasn't delivered doesn't count against the grade or the client.
+	# Grades and standing go by the offer as quoted, with the time a taken rush load added.
+	# A delivered rush load only adds its load and overtime.
 	var terms := contract
 	var total := load_count()
-	if rush_index >= 0 and _status[rush_index] != LoadStatus.ACCEPTED:
-		terms = base_contract
-		total -= 1
-	var stars := Economy.grade(terms, delivered, drops, elapsed, contacts)
+	if rush_index >= 0:
+		terms = base_contract.duplicate()
+		terms.deadline = contract.deadline
+		if contract.has("target"):
+			terms.target = contract.target
+		total = base_contract.pickups.size() + (1 if _status[rush_index] == LoadStatus.ACCEPTED else 0)
+	var stars := Economy.grade(terms, base_delivered(), drops, elapsed, contacts)
 	var bonus := Economy.shift_bonus(terms, stars, elapsed)
 	var extra := _event_invoice()
 	var event_pay: int = extra.get("event_pay", 0)
 	var turn_credit := 0
-	if delivered == load_count() and _written_off.is_empty():
+	if base_complete() and _written_off.is_empty():
 		if contract.get("dock_check_in", false) and mast.get_parent().profile_index == Truck.STAND_UP:
 			turn_credit = 90 if not quote.is_empty() else Contracts.DOCK_TURN_CREDIT
 	var charges := _written_off.size() * int(contract.loss)

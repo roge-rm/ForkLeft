@@ -147,6 +147,41 @@ func _run() -> void:
 	_expect(receipt.net == offer.callout + (count + 1) * offer.rate + premium + receipt.bonus - quote.running - quote.transport,
 		"Overtime adds to the net pay")
 	_expect(game.hud._clock.text.contains("Rush load overtime"), "The invoice shows the line")
+	_expect(game.hud._clock.text.contains("%d / %d delivered" % [count + 1, count + 1]), "The invoice counts the rush load")
+	_close(game)
+	game = await _reopen("b")
+	_expect(game.phase == Dispatch.Phase.FINISHED and game.hud._clock.text.contains("%d / %d delivered" % [count + 1, count + 1]),
+		"A reopened invoice counts the rush load")
+	_close(game)
+
+	# Rush load on a taken pickup: it waits out of the world until the spot is clear. A restart drops its paint.
+	game = await _start(rush, "r")
+	await _deliver(game, 0, ceili(count * 0.5))
+	await _until(func() -> bool: return game.shift.rush_pending(), 3.0)
+	var painted: int = game._markers.get_child_count()
+	var blocker := StaticBody3D.new()
+	blocker.collision_layer = 2
+	var shape := CollisionShape3D.new()
+	shape.shape = BoxShape3D.new()
+	blocker.add_child(shape)
+	game.add_child(blocker)
+	blocker.global_position = event.pickup + Vector3.UP * 0.6
+	await _steps(2)
+	game.hud.rush_answered.emit(true)
+	await _steps(3)
+	var extra: Pallet = game.shift.loads[count]
+	_expect(game.shift.rush_held and not extra.visible and extra.collision_layer == 0,
+		"The rush load waits while its pickup is taken")
+	_expect(game._markers.has_node("RushMarkers"), "The rush load's pickup and bay are painted")
+	blocker.free()
+	await _steps(3)
+	_expect(not game.shift.rush_held and extra.visible and extra.collision_layer == 4
+		and extra.global_position.distance_to(event.pickup) < 0.1, "It appears once the pickup is clear")
+	game._pending_job = game.job_index
+	game._pending_start = true
+	await _steps(3)
+	_expect(not game._markers.has_node("RushMarkers") and game._markers.get_child_count() == painted
+		and game.shift.load_count() == count, "A restart takes the rush paint away")
 	_close(game)
 
 	# Rush declined with the key: nothing changes.
@@ -179,10 +214,21 @@ func _run() -> void:
 	game.shift.loads[count].global_position = Vector3(-40, 5, 0)
 	game.shift.loads[count].freeze = true
 	await _steps(3)
+	_expect(game.shift.base_complete() and game.shift.delivered < game.shift.load_count(),
+		"The offer's loads count as all delivered for the turn credit")
+	var graded := Economy.graded(offer)
+	if graded:
+		# Past the offer's target but inside the time the rush load added.
+		_expect(game.shift.contract.target > offer.target + 5.0, "Taking the rush load adds to the target")
+		game.elapsed = offer.target + 5.0
+	game.shift.contacts = 0
+	game.shift.drops = 0
 	game._finish_shift("Clocked out")
 	receipt = game.career.pending_invoice()
-	_expect(receipt.total == count and receipt.get("event_note", "") != "" and receipt.get("stars", 0) >= 1,
+	_expect(receipt.total == count and receipt.delivered == count and receipt.get("event_note", "") != ""
+		and receipt.get("stars", 0) >= (3 if graded else 1),
 		"An undelivered rush load isn't graded against you")
+	_expect(game.hud._clock.text.contains("%d / %d delivered" % [count, count]), "The invoice leaves out the undelivered rush load")
 	_close(game)
 
 	# Fragile surprise: told which load, written off on a hard drop, no extra pay.
@@ -262,6 +308,18 @@ func _open(found: Dictionary, suffix: String, start: bool) -> Dispatch:
 		game.start_or_restart()
 		await _steps(3)
 		_expect(game.phase == Dispatch.Phase.RUNNING and game.shift != null, "The shift starts")
+	return game
+
+
+## Opens the career saved under the suffix again, as a restarted game would.
+func _reopen(suffix: String) -> Dispatch:
+	var game := Main.instantiate() as Dispatch
+	game.career_path = _path + suffix
+	game.options_path = _path + suffix + ".options"
+	game.best_path = _path + suffix + ".record"
+	root.add_child(game)
+	game.controls.sound_enabled = false
+	await _steps(3)
 	return game
 
 
@@ -383,8 +441,20 @@ func _misplaced_pallet() -> void:
 	_expect(game.hud._notice_panel.visible and game.hud._notice_text.text == told, "The HUD shows it")
 	var signs := game._markers.find_children("*", "Label3D", true, false).filter(func(label: Label3D) -> bool:
 		return label.text == "LOAD %d?" % (index + 1))
+	var area := JobBoard.area_centre(lost.at)
 	_expect(signs.size() == 1 and Vector2(signs[0].global_position.x, signs[0].global_position.z).distance_to(
-		Vector2(lost.at.x, lost.at.z)) < 0.1, "A sign marks the misplaced load")
+		Vector2(area.x, area.z)) < 0.1, "A sign marks the area Dispatch names")
+	var ring: Node3D = game._markers.get_node_or_null("MisplacedFound")
+	var far: bool = game.truck.global_position.distance_to(lost.at) > PaidShift.FOUND_SEEN
+	_expect(ring != null and (not ring.visible or not far) and game.shift.misplaced_found != far,
+		"The ring on the load stays hidden until the truck is close")
+	var toward: Vector3 = (offer.pickups[index] - lost.at) * Vector3(1, 0, 1)
+	_expect(far, "The truck starts out of sight of the misplaced load")
+	Delivery.reset_body(game.truck, lost.at + toward.normalized() * 3.2 + Vector3.UP * 0.45, false)
+	# Jolt keeps the truck's old place unless the server gets the new one too.
+	PhysicsServer3D.body_set_state(game.truck.get_rid(), PhysicsServer3D.BODY_STATE_TRANSFORM, game.truck.global_transform)
+	await _steps(3)
+	_expect(game.shift.misplaced_found and ring.visible, "The ring shows once the truck is near the load")
 	game.start_or_restart()
 	await _steps(3)
 	_expect(game.shift.loads[index].global_position.distance_to(lost.at) < 0.3, "A restart puts it in the same spot")

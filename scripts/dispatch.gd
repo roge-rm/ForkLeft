@@ -471,11 +471,24 @@ func _answer_rush(accept: bool) -> void:
 		_update_hud()
 
 
+## Paints the rush load's pickup and bay in their own node, so a restart can take them away.
 func _show_added_load(index: int) -> void:
 	feedback.set_loads(shift.loads)
+	var markers := _markers
+	_markers = Node3D.new()
+	_markers.name = "RushMarkers"
+	markers.add_child(_markers)
 	var paint := Kit.Builder.new()
 	_mark_load(paint, index)
 	paint.build(_markers, "Paint", false, true)
+	_markers = markers
+
+
+## Shows the ring and sign on the misplaced load once the truck has found it.
+func _show_found_load(_index: int) -> void:
+	var found := _markers.get_node_or_null("MisplacedFound") as Node3D if _markers != null else null
+	if found != null:
+		found.show()
 
 
 func _unhandled_key_input(event: InputEvent) -> void:
@@ -815,9 +828,19 @@ func _reset_job(index: int, start_now: bool) -> void:
 		add_child(shift)
 		shift.notice_posted.connect(_play_notice)
 		shift.load_added.connect(_show_added_load)
+		shift.load_found.connect(_show_found_load)
 		shift.prepare(start_now)
 	if changed:
 		_build_markers(job)
+	else:
+		# A restart drops the rush load's paint and hides the misplaced load's ring again.
+		var rush := _markers.get_node_or_null("RushMarkers")
+		if rush != null:
+			_markers.remove_child(rush)
+			rush.queue_free()
+		var found := _markers.get_node_or_null("MisplacedFound") as Node3D
+		if found != null:
+			found.hide()
 	if _contract_props != null:
 		Props.reset(_contract_props, start_now)
 	controls.driving_enabled = start_now
@@ -1405,11 +1428,22 @@ func _mark_load(paint: Kit.Builder, index: int) -> void:
 		_contract_stand(bay)
 
 
-## An orange ring and sign where a misplaced load really is.
-func _mark_misplaced(paint: Kit.Builder, index: int) -> void:
+## A sign over the area Dispatch names for a misplaced load, and an orange ring and sign on the
+## load itself that stay hidden until the truck finds it.
+func _mark_misplaced(_paint: Kit.Builder, index: int) -> void:
+	var area := JobBoard.area_centre(shift.event().at)
+	_sign("LOAD %d?" % (index + 1), area + Vector3.UP * 3.0, Kit.TIP)
+	var markers := _markers
+	_markers = Node3D.new()
+	_markers.name = "MisplacedFound"
+	_markers.visible = shift.misplaced_found
+	markers.add_child(_markers)
 	var at := shift.start_at(index) * Vector3(1, 0, 1)
-	paint.ring(at + Vector3.UP * 0.022, 1.0, 0.08, Kit.TIP)
-	_sign("LOAD %d?" % (index + 1), at + Vector3.UP * 1.9, Kit.TIP)
+	var ring := Kit.Builder.new()
+	ring.ring(at + Vector3.UP * 0.022, 1.0, 0.08, Kit.TIP)
+	ring.build(_markers, "Paint", false, true)
+	_sign("LOAD %d" % (index + 1), at + Vector3.UP * 1.9, Kit.TIP)
+	_markers = markers
 
 
 func _warehouse_slot(paint: Kit.Builder, at: Vector3, half: Vector2, approach: Vector3, number: String) -> void:

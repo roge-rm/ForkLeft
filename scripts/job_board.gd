@@ -440,6 +440,23 @@ static func area_name(at: Vector3) -> String:
 	return "the west outbound bays" if at.x < -4.0 else ("the east outbound bays" if at.x > 4.0 else "the middle outbound bays")
 
 
+## The middle of the area area_name() names, for a sign over it: an aisle's middle, or the
+## middle of the floor spots that share the name.
+static func area_centre(at: Vector3) -> Vector3:
+	var aisle := LaneGraph.aisle_of(at)
+	if absf(at.x - 30.0) >= 10.0 and at.z >= -11.0 and at.z < 0.0 and not aisle.is_empty():
+		var span: Vector2 = LaneGraph.CEDAR_AISLES[aisle]
+		return Vector3((span.x + span.y) * 0.5, 0, (LaneGraph.RACK_Z.x + LaneGraph.RACK_Z.y) * 0.5)
+	var name := area_name(at)
+	var total := Vector3.ZERO
+	var count := 0
+	for spot: Vector3 in CEDAR_NORTH + CEDAR_SOUTH + JUNIPER_NORTH + JUNIPER_SOUTH:
+		if area_name(spot) == name:
+			total += spot
+			count += 1
+	return total / count if count > 0 else at * Vector3(1, 0, 1)
+
+
 ## An extra load on the same floor: a free pickup and bay from the rows the offer already uses.
 static func _rush_event(offer: Dictionary, picker: RandomNumberGenerator) -> Dictionary:
 	var count: int = offer.pickups.size()

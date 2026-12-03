@@ -81,6 +81,8 @@ var _race_pause: Button
 var _dock_stamp: Button
 var _rush_panel: PanelContainer
 var _rush_text: Label
+var _rush_accept: Button
+var _rush_decline: Button
 var _pause: Button
 var _restart: Button
 var _clock_out: Button
@@ -201,7 +203,6 @@ func _ready() -> void:
 	_build_race_header(top)
 	_build_prompt(top)
 	_build_notice(top)
-	_build_rush(top)
 	_build_modal()
 
 	_objective = Label.new()
@@ -755,6 +756,9 @@ func _build_race_header(parent: Control) -> void:
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_race_header.add_child(spacer)
+	# The rush question sits up top between the status panel and pause, clear of the truck.
+	_build_rush(_race_header)
+	_race_header.add_child(spacer.duplicate())
 	_dock_stamp = _button(_race_header, "Stamp manifest")
 	_dock_stamp.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_dock_stamp.pressed.connect(func() -> void: dock_stamp_pressed.emit())
@@ -794,10 +798,9 @@ func _build_notice(parent: Control) -> void:
 
 
 func _build_rush(parent: Control) -> void:
-	var row := _row(parent)
-	row.alignment = BoxContainer.ALIGNMENT_CENTER
-	_rush_panel = _panel(row, PANEL_COLOUR)
+	_rush_panel = _panel(parent, PANEL_COLOUR)
 	_rush_panel.add_theme_stylebox_override("panel", _radio_style())
+	_rush_panel.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_rush_panel.hide()
 	var line := _row(_rush_panel)
 	line.add_theme_constant_override("separation", 9)
@@ -812,20 +815,30 @@ func _build_rush(parent: Control) -> void:
 	var words := _column(column)
 	words.add_theme_constant_override("separation", 0)
 	_radio_label(words).show()
-	_rush_text = _board_label(words, 17, TEXT_COLOUR)
+	_rush_text = _board_label(words, 16, TEXT_COLOUR)
 	_rush_text.autowrap_mode = TextServer.AUTOWRAP_OFF
 	var buttons := _row(column)
 	buttons.add_theme_constant_override("separation", 10)
-	var accept := _button(buttons, "Accept (Y)")
-	accept.pressed.connect(func() -> void: rush_answered.emit(true))
-	var decline := _button(buttons, "Decline (N)")
-	decline.pressed.connect(func() -> void: rush_answered.emit(false))
+	var keys := OS.get_name() != "Android" and not DisplayServer.is_touchscreen_available()
+	_rush_accept = _button(buttons, "Accept (Y)" if keys else "Accept")
+	_rush_accept.pressed.connect(func() -> void: rush_answered.emit(true))
+	_rush_decline = _button(buttons, "Decline (N)" if keys else "Decline")
+	_rush_decline.pressed.connect(func() -> void: rush_answered.emit(false))
+	var styles := {_rush_accept: [BOARD_ACCENT, MENU_COLOUR], _rush_decline: [BOARD_CARD, TEXT_COLOUR]}
+	for button: Button in styles:
+		var fill: Color = styles[button][0]
+		var ink: Color = styles[button][1]
+		button.add_theme_stylebox_override("normal", _panel_style(fill))
+		button.add_theme_stylebox_override("hover", _panel_style(fill.lightened(0.1)))
+		button.add_theme_stylebox_override("pressed", _panel_style(fill.darkened(0.17)))
+		for state: String in ["font_color", "font_hover_color", "font_pressed_color"]:
+			button.add_theme_color_override(state, ink)
 
 
-## The dispatcher's extra-load question, with buttons for touch and keys on desktop.
+## The dispatcher's extra-load question. Touch screens get plain buttons, desktops also show the keys.
 func show_rush(pending: bool, rate: int) -> void:
 	_rush_panel.visible = pending
-	_rush_text.text = "One more pallet came in. Take it for overtime, %s?" % _money(rate)
+	_rush_text.text = "One more pallet came in. Overtime pays %s." % _money(rate)
 
 
 ## The small "DISPATCH" caller line over a radio call.
@@ -1191,6 +1204,9 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 			_objective.text = "Shift invoice"
 			if invoice.has("day"):
 				_objective.text = "Day %d invoice · %s" % [invoice.day, invoice.customer]
+			# The invoice's own counts, so a reopened invoice and a rush load read the same as at the end of the shift.
+			delivered = int(invoice.get("delivered", delivered))
+			total = int(invoice.get("total", total))
 			var lines := PackedStringArray(["%s · %d / %d delivered" % [invoice.reason, delivered, total]])
 			if invoice.has("stars"):
 				_invoice_stars.stars = invoice.stars

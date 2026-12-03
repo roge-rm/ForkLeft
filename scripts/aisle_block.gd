@@ -105,7 +105,7 @@ static func _cone(art: Kit.Builder, base: Vector3) -> void:
 ## A glossy puddle across the aisle from a tipped drum, a few spilled cartons and a yellow
 ## wet-floor stand on each side.
 static func _spill_art(block: Node3D, art: Kit.Builder, size: Vector2) -> void:
-	# A lighter rim round a darker middle reads as depth, with a few glints on top.
+	# A lighter rim round a deeper middle reads as depth, with a few glints on top.
 	var centres := [Vector3(0.1, 0, 0.1), Vector3(-1.2, 0, 0.75), Vector3(1.3, 0, -0.55)]
 	var radii := [1.45, 0.75, 0.8]
 	for layer: int in 2:
@@ -115,10 +115,15 @@ static func _spill_art(block: Node3D, art: Kit.Builder, size: Vector2) -> void:
 			Vector2(1.5, 0.95))
 		puddle.position.y = 0.014 + layer * 0.004
 		puddle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		# Coolant green and partly see-through, so the floor shows and it reads as liquid, not shadow.
 		var wet := StandardMaterial3D.new()
-		wet.albedo_color = Color("8A6A3A") if layer == 0 else Color("5A4428")
-		wet.roughness = 0.05
+		wet.albedo_color = Color("5E9E7C", 0.62) if layer == 0 else Color("34805E", 0.8)
+		wet.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		wet.roughness = 0.12
 		wet.metallic_specular = 1.0
+		wet.rim_enabled = true
+		wet.rim = 0.3
+		wet.rim_tint = 0.2
 		wet.cull_mode = BaseMaterial3D.CULL_DISABLED
 		puddle.material_override = wet
 		block.add_child(puddle)
