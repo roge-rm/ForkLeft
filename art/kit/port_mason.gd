@@ -17,7 +17,7 @@ static func build(site: Node3D, art: Kit.Builder, paint: Kit.Builder) -> void:
 	_rail_shed(site, art)
 	_siding(art)
 	_stack_rows(art)
-	_lights(site, art)
+	_lights(art)
 	_apron_wear(paint)
 
 
@@ -208,7 +208,7 @@ static func _west_store(art: Kit.Builder, at: Vector3, length: float, height: fl
 			Vector3(0.11, 2.50, length * 0.13), siding.darkened(0.22), 0.012)
 
 
-static func _lights(site: Node3D, art: Kit.Builder) -> void:
+static func _lights(art: Kit.Builder) -> void:
 	for x: float in [-46.0, 46.0]:
 		var offsets := [-18.0, -7.2, 19.0] if x > 0.0 else [-38.0, -15.35, 12.0]
 		for z: float in offsets:
@@ -220,14 +220,6 @@ static func _lights(site: Node3D, art: Kit.Builder) -> void:
 			var lamp := at + Vector3(arm * 1.88, 9.35, 0)
 			art.box(lamp, Vector3(0.63, 0.155, 0.80), Kit.MAST, Kit.LIGHT)
 			art.box(lamp - Vector3.UP * 0.083, Vector3(0.46, 0.026, 0.65), Kit.IVORY)
-			var fixture := SpotLight3D.new()
-			fixture.position = lamp - Vector3.UP * 0.060
-			fixture.rotation.x = -PI * 0.5
-			fixture.light_color = Color("fff0d5")
-			fixture.light_energy = 0.37
-			fixture.spot_range = 15.8
-			fixture.spot_angle = 47.0
-			site.add_child(fixture)
 
 
 static func _apron_wear(paint: Kit.Builder) -> void:

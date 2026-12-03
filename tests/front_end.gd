@@ -26,7 +26,7 @@ func _run() -> void:
 	root.add_child(_front)
 	await process_frame
 	var version := str(ProjectSettings.get_setting("application/config/version"))
-	_expect(version == "0.16.0" and _has_version(_front._page, version), "Splash shows the build version")
+	_expect(not version.is_empty() and _has_version(_front._page, version), "Splash shows the build version")
 	var key := InputEventKey.new()
 	key.physical_keycode = KEY_ENTER
 	key.pressed = true

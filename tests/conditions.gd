@@ -252,7 +252,9 @@ func _rain_shift() -> void:
 			for at: Vector3 in offer.pickups + offer.drops:
 				_expect(Vector2(puddle.global_position.x, puddle.global_position.z).distance_to(Vector2(at.x, at.z))
 					> RoadPlates.WORK_CLEARANCE, "Puddles and plates stay off the work")
-	_expect(environment.sky == Rain.overcast_sky() and environment.fog_enabled, "Rain has an overcast sky and haze")
+	var sky := environment.sky.sky_material as ShaderMaterial
+	_expect(sky != null and sky.get_shader_parameter("rain") == true and environment.fog_enabled,
+		"Rain has cloud cover and haze")
 	_expect(game.camera_rig.camera.has_node(NodePath(Rain.CAB_NODE)), "Cab view has drops on the guard")
 	_expect(game.feedback.rain and game.feedback._loops[Sound.RAIN].playing, "The rain loop plays")
 	var floor: Node = game.yard.get_node("YardFloor")
