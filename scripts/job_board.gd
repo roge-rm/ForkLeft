@@ -35,6 +35,18 @@ const EVENTS := [
 const RUSH_FAMILIES := ["morning_receiving", "floor_returns", "packing_transfer", "dock_staging",
 	"outbound_resort", "yard_outbound", "gate_collection", "yard_sort", "shed_resort"]
 const FRAGILE_DAMAGE_SPEED := 1.7
+# Conditions, rolled from their own stream so boards and events stay as they were. Night comes
+# from NIGHT_DAY at any site, rain from RAIN_DAY at the outdoor sites. Both can fall on one shift.
+const DAY := "day"
+const NIGHT := "night"
+const RAIN := "rain"
+const NIGHT_RAIN := "night rain"
+const CONDITIONS := [DAY, NIGHT, RAIN, NIGHT_RAIN]
+const NIGHT_DAY := 8
+const NIGHT_CHANCE := 0.2
+const RAIN_DAY := 10
+const RAIN_CHANCE := 0.2
+const RAIN_SITES := [JUNIPER, WILLOW, Venues.GRANITE, Venues.PORT_MASON]
 const FRAGILE_BLOCKED := ["container", "glass"]
 # Blocked aisle: Cedar floor work that crosses the rack block, so another aisle stays open.
 const BLOCKED_FAMILIES := ["morning_receiving", "floor_returns", "packing_transfer", "dock_staging",
@@ -251,6 +263,9 @@ static func generate(day: int, seed_value: int, fleet: Array, trusted: bool, see
 		var event := _roll_event(offer, seed_value, day, slot)
 		if not event.is_empty():
 			offer.event = event
+		var condition := roll_condition(offer, seed_value, day, slot)
+		if condition != DAY:
+			offer.condition = condition
 		if Contracts.equipment_requirement(offer, Truck.STARTER).is_empty():
 			starter_choices += 1
 		offer.id = "shift_" + offer.signature
@@ -509,6 +524,32 @@ static func event_pays(offer: Dictionary) -> bool:
 		if entry.id == id:
 			return entry.pays
 	return false
+
+
+## The shift's condition for a board slot. Offers without one are day shifts.
+static func roll_condition(offer: Dictionary, seed_value: int, day: int, slot: int) -> String:
+	var picker := RandomNumberGenerator.new()
+	picker.seed = hash([seed_value, day, slot, "condition"])
+	var night := picker.randf() < NIGHT_CHANCE and day >= NIGHT_DAY
+	var rain := picker.randf() < RAIN_CHANCE and day >= RAIN_DAY and site_of(offer) in RAIN_SITES
+	if night and rain:
+		return NIGHT_RAIN
+	if night:
+		return NIGHT
+	return RAIN if rain else DAY
+
+
+static func condition_of(offer: Dictionary) -> String:
+	var condition: Variant = offer.get("condition", DAY)
+	return condition if condition is String and condition in CONDITIONS else DAY
+
+
+static func is_night(offer: Dictionary) -> bool:
+	return condition_of(offer) in [NIGHT, NIGHT_RAIN]
+
+
+static func is_rain(offer: Dictionary) -> bool:
+	return condition_of(offer) in [RAIN, NIGHT_RAIN]
 
 
 ## The client with today's standing contract slot, or empty. Clients at standing 5 take turns.

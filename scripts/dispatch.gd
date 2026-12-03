@@ -20,6 +20,8 @@ const WorkRadio := preload("res://scripts/work_radio.gd")
 const AudioMix := preload("res://scripts/audio_mix.gd")
 const Venues := preload("res://scripts/venue_catalogue.gd")
 const WorkVenue := preload("res://scripts/work_venue.gd")
+const NightLighting := preload("res://art/kit/night_lighting.gd")
+const TruckLights := preload("res://art/kit/truck_lights.gd")
 const Contracts := preload("res://scripts/contracts.gd")
 const Career := preload("res://scripts/career.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
@@ -1022,6 +1024,18 @@ func _reset_layout(start_now: bool) -> void:
 		if rival != null:
 			rival.reset(in_yard and start_now)
 	_reset_holt(start_now)
+	_apply_condition()
+
+
+## Night lighting for night shifts: site, sky and truck lights. Everything else is a day shift.
+func _apply_condition() -> void:
+	var night := job_index == JobHUD.PAID_SHIFT and _orientation == null and JobBoard.is_night(_contract)
+	var points: Array = _contract.pickups + _contract.drops if night else []
+	NightLighting.apply($WorldEnvironment.environment, $Sun, _active_layout(), JobBoard.site_of(_contract), points, night)
+	if night or truck.has_node(NodePath(TruckLights.NODE)):
+		TruckLights.of(truck).set_lit(night, true)
+	if holt != null:
+		TruckLights.of(holt.truck).set_lit(night, false)
 
 
 func _reset_holt(start_now: bool) -> void:

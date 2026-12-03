@@ -587,11 +587,14 @@ func settle(reason: String, elapsed: float, mast: Node3D, holt := {}) -> void:
 	if contract.get("two_crew", false):
 		crew = Holt.result(delivered, elapsed, int(holt.get("loads", 0)), float(holt.get("time", 0.0)))
 		crew_bonus = int(contract.get("crew_bonus", 0)) if crew == Holt.WON else 0
+	var premium := Economy.condition_pay(terms, delivered)
 	invoice = {
 		"reason": reason, "delivered": delivered, "total": total, "labour": labour,
-		"bonus": bonus, "charges": charges, "net": labour + bonus + turn_credit + crew_bonus + event_pay - charges,
+		"bonus": bonus, "charges": charges, "net": labour + bonus + turn_credit + crew_bonus + event_pay + premium - charges,
 		"losses": _written_off.duplicate(),
 	}
+	if premium > 0:
+		invoice.condition_pay = premium
 	if not crew.is_empty():
 		invoice.merge({"crew": crew, "crew_bonus": crew_bonus, "holt_loads": int(holt.get("loads", 0))})
 	invoice.merge(extra)

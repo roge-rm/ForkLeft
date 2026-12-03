@@ -19,6 +19,8 @@ const TARGET_DEADLINE_MARGIN := 0.2
 const PRIORITY_PAY := 1.15
 # Share of quoted gross paid for winning a two-crew shift against Holt Lifting.
 const CREW_SHARE := 0.12
+# Share of quoted gross paid as a premium for each shift condition (see JobBoard.CONDITIONS).
+const CONDITION_SHARE := {"night": 0.15, "rain": 0.08, "night rain": 0.23}
 # Purchase price, first dealer day, rental per shift, running cost.
 const STOCK := {
 	Truck.STARTER: [0, 1, 0, 40],
@@ -126,6 +128,8 @@ static func price_offer(offer: Dictionary) -> void:
 	offer.bonus_cap = offer.grade_bonus[3]
 	if offer.get("two_crew", false):
 		offer.crew_bonus = roundi(quoted * CREW_SHARE / 10.0) * 10
+	if CONDITION_SHARE.has(offer.get("condition", "")):
+		offer.condition_pay = roundi(quoted * CONDITION_SHARE[offer.condition] / 10.0) * 10
 	# A write-off loses both labour and stock value. Cap total exposure per shift.
 	offer.loss = mini(roundi(offer.rate * (0.55 if offer.has("damage_speed") else 0.40)),
 		maxi(0, (callout + 400 - transport) / count))
@@ -191,13 +195,25 @@ static func equipment_quote(offer: Dictionary, profile: int, rented: bool) -> Di
 	}
 
 
+## Night or rain premium for the loads delivered, in tens. The full premium is frozen with the offer.
+## A rush load on top of the offer's own loads adds nothing.
+static func condition_pay(offer: Dictionary, delivered: int) -> int:
+	var full: int = offer.get("condition_pay", 0)
+	if full <= 0 or offer.get("pickups", []).is_empty():
+		return 0
+	var count: int = offer.pickups.size()
+	return roundi(full * mini(delivered, count) / float(count) / 10.0) * 10
+
+
 ## Crew bonus is the two-crew win line, frozen with the offer. Event pay is overtime from a shift event.
 static func settlement(offer: Dictionary, quote: Dictionary, delivered: int, bonus: int, dock_credit: int, charges: int,
 		crew_bonus := 0, event_pay := 0) -> Dictionary:
 	var labour := delivered * int(offer.rate)
 	var callout: int = offer.callout if delivered > 0 or charges > 0 else 0
+	var premium := condition_pay(offer, delivered)
 	return {
 		"labour": labour, "callout": callout, "running": quote.running,
-		"transport": quote.transport, "rental": quote.rental,
-		"net": callout + labour + bonus + dock_credit + crew_bonus + event_pay - charges - quote.running - quote.transport - quote.rental,
+		"transport": quote.transport, "rental": quote.rental, "condition_pay": premium,
+		"net": callout + labour + bonus + dock_credit + crew_bonus + event_pay + premium - charges - quote.running
+			- quote.transport - quote.rental,
 	}

@@ -35,6 +35,7 @@ const MedalArt := preload("res://scripts/medal_art.gd")
 const Clients := preload("res://scripts/clients.gd")
 const Holt := preload("res://scripts/holt.gd")
 const StandingPips := preload("res://scripts/standing_pips.gd")
+const ConditionIcon := preload("res://scripts/condition_icon.gd")
 const DISPATCH_ART := preload("res://art/menu/dispatch-office.jpg")
 const FIRST_LESSON := 3
 const SWITCHBACK := 6
@@ -115,6 +116,9 @@ var _job_standing: StandingPips
 var _job_priority: Label
 var _job_holt: Label
 var _job_event: Label
+var _job_condition: HBoxContainer
+var _condition_icon: ConditionIcon
+var _condition_text: Label
 var _clients_button: Button
 var _clients_panel: VBoxContainer
 var _clients_summary: Label
@@ -368,6 +372,14 @@ func _build_job_board(parent: Control) -> void:
 	_job_event = _board_label(details, 15, BOARD_ACCENT)
 	_job_event.text = "Possible extra work"
 	_job_event.hide()
+	_job_condition = _row(details)
+	_job_condition.add_theme_constant_override("separation", 7)
+	_condition_icon = ConditionIcon.new(17.0)
+	_condition_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	_job_condition.add_child(_condition_icon)
+	_condition_text = _board_label(_job_condition, 15, BOARD_ACCENT)
+	_condition_text.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_job_condition.hide()
 	_job_load = _board_label(details, 16, TEXT_COLOUR)
 	var preview := _row(details)
 	preview.add_theme_constant_override("separation", 10)
@@ -1224,6 +1236,8 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 				if invoice.event_pay < 0:
 					pay += " · " + invoice.event_note
 				lines.append("%s  %s" % [invoice.event_label, pay if invoice.event_pay != 0 else invoice.event_note])
+			if invoice.get("condition_pay", 0) > 0:
+				lines.append("%s premium  %s" % [condition_name(contract), _money(invoice.condition_pay)])
 			if invoice.get("turn_credit", 0) > 0:
 				lines.append("Dock turn credit  " + _money(invoice.turn_credit))
 			if invoice.has("crew"):
@@ -1249,6 +1263,12 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 	_dispatch_exit.visible = status == Status.RESULTS
 	_dispatch_exit.text = "Dispatch"
 	_race_again.hide()
+
+
+## "Night", "Rain" or "Night and rain" for the offer's condition, empty for day.
+static func condition_name(offer: Dictionary) -> String:
+	return {JobBoard.NIGHT: "Night", JobBoard.RAIN: "Rain", JobBoard.NIGHT_RAIN: "Night and rain"}.get(
+		JobBoard.condition_of(offer), "")
 
 
 func show_career(career: Career, contract: Dictionary, status: Status, notice: String, saved: bool) -> void:
@@ -1315,6 +1335,8 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 			pay += " · Regular"
 		elif available.get("priority", false):
 			pay += " · Priority"
+		if JobBoard.condition_of(available) != JobBoard.DAY:
+			pay += " · " + condition_name(available)
 		if JobBoard.event_pays(available):
 			pay += " · Extra work"
 		if available.get("two_crew", false):
@@ -1335,6 +1357,10 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	_job_priority.visible = regular or contract.get("priority", false)
 	_job_priority.text = "Regular" if regular else "Priority"
 	_job_event.visible = JobBoard.event_pays(contract)
+	_job_condition.visible = JobBoard.condition_of(contract) != JobBoard.DAY
+	_condition_icon.night = JobBoard.is_night(contract)
+	_condition_icon.rain = JobBoard.is_rain(contract)
+	_condition_text.text = "%s shift · %s premium" % [condition_name(contract), _money(contract.get("condition_pay", 0))]
 	_job_holt.visible = contract.get("two_crew", false) or contract.get("holt_quote", false)
 	_job_holt.text = "Two crews · Holt Lifting works the same site" if contract.get("two_crew", false) \
 		else "Holt Lifting is also quoting"

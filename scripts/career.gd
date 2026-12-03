@@ -274,6 +274,10 @@ func _valid_generated(value: Variant, id: String) -> bool:
 			return false
 	if value.has("event") and not _valid_event(value):
 		return false
+	if value.has("condition") and not (value.condition is String and value.condition in JobBoard.CONDITIONS):
+		return false
+	if value.has("condition_pay") and (not value.condition_pay is int or value.condition_pay < 0):
+		return false
 	if value.has("terms"):
 		var bonus: Variant = value.get("grade_bonus")
 		if value.terms != Economy.GRADE_TERMS or not value.get("target") is float \
@@ -388,7 +392,8 @@ func _valid_receipt(value: Variant) -> bool:
 	return id is String and (Contracts.BOOK.has(id) or (id.begins_with("shift_") and id.length() == 38)) \
 		and value.get("customer") is String \
 		and value.get("reason") is String and value.get("losses") is Array and value.get("turn_credit", 0) is int \
-		and value.get("event_pay", 0) is int and value.get("event_note", "") is String
+		and value.get("event_pay", 0) is int and value.get("event_note", "") is String \
+		and value.get("condition_pay", 0) is int
 
 
 func day() -> int:
