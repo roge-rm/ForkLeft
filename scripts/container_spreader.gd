@@ -19,8 +19,6 @@ const LOCK_COLOUR := Color("71bd74")
 
 var load_body: Pallet
 var candidate: Pallet
-var notice := ""
-var _notice_time := 0.0
 var _opposite := false
 var _last_anchor := Vector3.INF
 var _anchor_velocity := Vector3.ZERO
@@ -53,15 +51,11 @@ func connect_truck(truck: RigidBody3D) -> void:
 func reset() -> void:
 	_release()
 	candidate = null
-	notice = ""
-	_notice_time = 0.0
 	_last_anchor = Vector3.INF
 	_anchor_velocity = Vector3.ZERO
 
 
 func update(delta: float, requested: bool) -> void:
-	if _notice_time > 0:
-		_notice_time -= delta
 	var anchor := global_position
 	_anchor_velocity = Vector3.ZERO if _last_anchor == Vector3.INF else (anchor - _last_anchor) / delta
 	_last_anchor = anchor
@@ -81,25 +75,16 @@ func update(delta: float, requested: bool) -> void:
 			load_body.add_collision_exception_with(_truck)
 			_opposite = global_basis.z.dot(load_body.global_basis.z) < 0.0
 			_set_pins(true)
-			_show_notice("Locks engaged")
-		elif load_body != null:
-			if _can_release():
-				_release()
-				_show_notice("Locks open")
-			else:
-				_show_notice("Set container fully down")
-		else:
-			_show_notice("Align all four locks")
+		elif load_body != null and _can_release():
+			_release()
 	if load_body != null:
 		_hold_load()
 
 
 func status() -> String:
-	if _notice_time > 0:
-		return notice
 	if load_body != null:
 		return "Locked"
-	return "Ready to lock" if candidate != null else "Locks open"
+	return "Ready" if candidate != null else "Open"
 
 
 func _fits(body: Pallet) -> bool:
@@ -163,8 +148,3 @@ func _set_pins(locked: bool) -> void:
 	for index: int in _pins.size():
 		_pins[index].rotation.y = PI * 0.5 if locked else 0.0
 		_lights[index].material_override = Kit.material(LOCK_COLOUR if locked else Kit.TIP)
-
-
-func _show_notice(message: String) -> void:
-	notice = message
-	_notice_time = 1.7

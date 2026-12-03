@@ -546,10 +546,8 @@ func _draw() -> void:
 	if fork_controls:
 		_draw_switch(_regions.lift, "Lift", lift, font)
 		if _has_spreader():
-			var locks: Rect2 = _regions.locks
-			_draw_button(locks, "Locks", _mast.spreader.load_body != null, font)
-			var state := Rect2(locks.position - Vector2(104, 30) * _control_scale, Vector2(170, 25) * _control_scale)
-			_draw_button(state, _mast.spreader.status(), _mast.spreader.candidate != null, font, 14)
+			var state: String = _mast.spreader.status()
+			_draw_button(_regions.locks, state, state != "Open", font, 16)
 		else:
 			_draw_switch(_regions.tilt, "Tilt", -tilt, font)
 		var has_attachment := _region_enabled("attachment")

@@ -73,9 +73,9 @@ static func _workstations(world: Node3D) -> void:
 			var pane := centre + facing * Vector3(x, 0, 0.057)
 			art.box(pane, Vector3(0.65, 0.83, 0.052), Color("596b76"), Kit.LIGHT, facing)
 			art.box(pane + facing * Vector3(-0.20, 0, 0.029), Vector3(0.045, 0.75, 0.012), Kit.INK_LIGHT, 0.0, facing)
-	art.box(Vector3(0, 3.72, RECEIVING_END + 0.19), Vector3(19.55, 0.075, 0.11), Kit.INK_LIGHT)
+	art.box(Vector3(0, 4.12, RECEIVING_END + 0.19), Vector3(19.55, 0.075, 0.11), Kit.INK_LIGHT)
 	for x: float in [-6.05, 1.92, 7.31]:
-		art.box(Vector3(x, 2.55, RECEIVING_END + 0.20), Vector3(0.075, 2.32, 0.09), Kit.INK_LIGHT)
+		art.box(Vector3(x, 2.75, RECEIVING_END + 0.20), Vector3(0.075, 2.72, 0.09), Kit.INK_LIGHT)
 		art.box(Vector3(x, 1.42, RECEIVING_END + 0.27), Vector3(0.27, 0.40, 0.16), Kit.MAST, Kit.LIGHT)
 		art.box(Vector3(x, 1.46, RECEIVING_END + 0.363), Vector3(0.105, 0.095, 0.024), Kit.ENAMEL)
 	for x: float in [-6.34, -2.20, 2.35]:
@@ -87,19 +87,22 @@ static func _workstations(world: Node3D) -> void:
 		art.cylinder(point, 0.10, 0.37, Kit.HOSE)
 		art.cylinder(point + Vector3.UP * 0.21, 0.056, 0.068, Kit.STEEL)
 		art.box(point + Vector3(0, 0.25, 0.04), Vector3(0.11, 0.034, 0.18), Kit.INK)
-	var sign_at := Vector3(0, 4.80, RECEIVING_END + 0.18)
-	art.box(sign_at, Vector3(3.54, 0.92, 0.06), Kit.INK, Kit.LIGHT)
+	var dock_wall := DOCK.z - 0.15
+	Kit.wall_sign(world, art, "DOCK D2  →", Vector3(0, 2.30, dock_wall),
+		Vector2(3.5, 0.65), 0.46, PI)
+	Kit.wall_sign(world, art, "VEHICLE ACCESS", Vector3(RAMP_X, 4.68, dock_wall),
+		Vector2(DOCK_WIDTH - 0.24, 0.56), 0.36, PI)
 	art.build(world, "Workstations", false)
+	var sign_at := Vector3(0, 4.80, RECEIVING_END + 0.18)
+	var board := Kit.Builder.new()
+	board.box(sign_at, Vector3(3.54, 0.92, 0.06), Kit.INK, Kit.LIGHT)
+	var receiving_sign := board.build(world, "ReceivingSign", false)
 	var company := Kit.label("CEDAR WHOLESALE", 0.34, Kit.IVORY, false, false, false)
 	company.position = sign_at + Vector3(0, 0.15, 0.036)
-	world.add_child(company)
+	receiving_sign.add_child(company)
 	var receiving := Kit.label("RECEIVING", 0.22, Kit.IVORY, false, false, false)
 	receiving.position = sign_at + Vector3(0, -0.20, 0.036)
-	world.add_child(receiving)
-	var loading := Kit.label("OUTBOUND  /  DOCKS", 0.62, Kit.INK, false, false, false)
-	loading.position = Vector3(-4.0, 4.69, 10.79)
-	loading.rotation.y = PI
-	world.add_child(loading)
+	receiving_sign.add_child(receiving)
 
 
 static func _wall(world: Node3D, art: Kit.Builder, label: String, at: Vector3, size: Vector3) -> void:
@@ -216,11 +219,11 @@ static func _loading_court(world: Node3D) -> void:
 	_trailer(world, art)
 	_door_details(world, art, DOCK.x)
 	_door_details(world, art, RAMP_X)
+	_dock_task_light(world, art)
 	_roadside(art)
 	art.build(world, "LoadingCourt", false)
-	_light(world, Vector3(DOCK.x, 2.6, 10.25), Color("ffeac9"), 0.58, 5.8)
+	_light(world, Vector3(DOCK.x, 2.6, 10.25), Color("ffeac9"), 0.36, 5.8)
 	_light(world, Vector3(RAMP_X, 2.5, 13.05), Color("ffdeb1"), 0.83, 7.4)
-	_sign(world, "VEHICLE ACCESS", Vector3(RAMP_X, 4.68, 10.79), PI, 0.47)
 
 
 static func _trailer(world: Node3D, art: Kit.Builder) -> void:
@@ -265,8 +268,31 @@ static func _door_details(world: Node3D, art: Kit.Builder, x: float) -> void:
 		for bolt: float in [-0.075, 0.075]:
 			art.cylinder(guard + Vector3(bolt, 0.019, bolt), 0.021, 0.022, Kit.STEEL, 0.0, Basis.IDENTITY, 8)
 		art.box(guard + Vector3.UP * 0.012, Vector3(0.235, 0.024, 0.235), Kit.MAST, Kit.LIGHT)
+		if x == DOCK.x:
+			for mark: int in 3:
+				var scuff := guard + Vector3(0.009 - mark * 0.007, 0.19 + 0.078 * mark, -0.090)
+				art.box(scuff, Vector3(0.042 - mark * 0.006, 0.012, 0.003), Kit.MAST,
+					0.0, Basis(Vector3.BACK, -0.16 + 0.09 * mark))
 	art.box(Vector3(x, DOCK_HEIGHT - 0.07, 10.68), Vector3(2.57, 0.14, 0.39), Kit.STEEL, Kit.LIGHT)
 	art.box(Vector3(x, DOCK_HEIGHT + 0.43, 11.21), Vector3(3.45, 0.13, 0.61), Kit.INK, Kit.LIGHT)
+
+
+static func _dock_task_light(world: Node3D, art: Kit.Builder) -> void:
+	var mount := Vector3(DOCK.x + 1.65, 2.95, DOCK.z - 0.18)
+	var lamp := mount + Vector3.LEFT * 0.10 + Vector3.FORWARD * 0.28
+	var direction := Vector3(DOCK.x - 0.12, 1.2, 13.05) - lamp
+	var aim := Basis.looking_at(direction)
+	art.box(mount, Vector3(0.19, 0.34, 0.06), Kit.MAST, Kit.LIGHT)
+	var arm := lamp - mount
+	var arm_basis := Basis(Quaternion(Vector3.UP, arm.normalized()))
+	art.box((mount + lamp) * 0.5, Vector3(0.050, arm.length(), 0.060), Kit.ENAMEL, Kit.LIGHT, arm_basis)
+	art.box(lamp, Vector3(0.22, 0.15, 0.14), Kit.MAST, Kit.LIGHT, aim)
+	art.box(lamp + aim * Vector3.FORWARD * 0.073, Vector3(0.16, 0.093, 0.012), Kit.IVORY, 0.0, aim)
+	_task_light(world, lamp + aim * Vector3.FORWARD * 0.085, aim, Color("ffe1b2"), 2.1, 6.5, 42.0)
+	for tread: int in 5:
+		for side: float in [-1.0, 1.0]:
+			var at := Vector3(DOCK.x + side * (0.58 + 0.017 * tread), 0.013, 9.99 + tread * 0.128)
+			art.stripe(at, at + Vector3(-side * 0.026, 0, 0.091), 0.12, Kit.MAST.lightened(0.08), 0.002)
 
 
 static func _roadside(art: Kit.Builder) -> void:
@@ -281,13 +307,6 @@ static func _roadside(art: Kit.Builder) -> void:
 	for x: float in [-8.4, 8.4]:
 		art.cylinder(Vector3(x, 2.0, 21.3), 0.065, 5.1, Kit.MAST)
 		art.box(Vector3(x, 4.49, 21.02), Vector3(0.25, 0.09, 0.65), Kit.INK, Kit.LIGHT)
-
-
-static func _sign(world: Node3D, caption: String, at: Vector3, yaw: float, text_size: float) -> void:
-	var sign := Kit.label(caption, text_size, Kit.INK, false, false, false)
-	sign.position = at
-	sign.rotation.y = yaw
-	world.add_child(sign)
 
 
 static func traffic_wear(paint: Kit.Builder) -> void:
@@ -317,6 +336,17 @@ static func _light(world: Node3D, at: Vector3, colour: Color, energy: float, rea
 	world.add_child(lamp)
 
 
+static func _task_light(world: Node3D, at: Vector3, aim: Basis, colour: Color,
+		energy: float, reach: float, angle: float) -> void:
+	var lamp := SpotLight3D.new()
+	lamp.transform = Transform3D(aim, at)
+	lamp.light_color = colour
+	lamp.light_energy = energy
+	lamp.spot_range = reach
+	lamp.spot_angle = angle
+	world.add_child(lamp)
+
+
 static func stock_dock(parent: Node3D) -> void:
 	for at: Vector3 in [Vector3(-9.04, 0.002, 7.90), Vector3(-9.04, 0.189, 7.90)]:
 		Props.pallet(parent, at, PI * 0.5)
@@ -330,6 +360,18 @@ static func stock_dock(parent: Node3D) -> void:
 	Props.box(jack, Vector3(0.33, 0.22, 0.046), Vector3(0, 0.865, 0.30))
 	jack.add_child(JackArt.instantiate())
 	Props.place(parent, jack)
+
+
+static func stock_receiving(parent: Node3D) -> void:
+	var mixed := Vector3(-6.45, 0.002, -14.15)
+	Props.stocked_pallet(parent, mixed, 0.0, true, Props.StockFinish.MIXED)
+	Props.carton(parent, mixed + Vector3(-0.206, 0.669, -0.085), Vector3(0.36, 0.29, 0.56),
+		0.04, 27.0, true, Props.StockFinish.MIXED, true)
+	var picked := Vector3(5.78, 0.002, -14.15)
+	Props.pallet(parent, picked, 0.0)
+	Props.carton(parent, picked + Vector3(0.166, Props.SLOT_HEIGHT + Props.DECK_THICKNESS + 0.002, -0.12),
+		Vector3(0.43, 0.37, 0.55), 0.0, 38.0, true, Props.StockFinish.MIXED, true)
+	Props.pallet(parent, Vector3(7.02, 0.002, -14.10), 0.12)
 
 
 static func mark_check_in(paint: Kit.Builder, parent: Node3D, box: Rect2, desk: Vector3, include_desk := true) -> void:
@@ -424,28 +466,55 @@ static func build_packing_area(world: Node3D, parent: Node3D) -> void:
 			var size := Vector3(0.067, 0.90, 0.067)
 			area.box(post, size, Kit.INK)
 			world.solid(parent, "BenchLeg", post, size)
-	Pieces.cartons(area, bench + Vector3(-0.52, 0.995, 0), Vector2(0.92, 0.48), 0.32)
+	_packing_supplies(area, bench)
 	area.box(bench + Vector3(0.37, 1.02, -0.04), Vector3(0.54, 0.055, 0.44), Kit.MAST, Kit.LIGHT)
 	area.box(bench + Vector3(0.37, 1.20, 0.16), Vector3(0.20, 0.13, 0.08), Kit.INK, Kit.LIGHT)
 	area.box(bench + Vector3(0.37, 1.20, 0.113), Vector3(0.14, 0.046, 0.012), Kit.ENAMEL)
+	area.box(bench + Vector3(0.37, 1.091, 0.15), Vector3(0.044, 0.087, 0.054), Kit.STEEL, Kit.LIGHT)
 	area.box(bench + Vector3(0.86, 1.08, 0.12), Vector3(0.28, 0.18, 0.24), Kit.MAST, Kit.LIGHT)
-	area.box(bench + Vector3(0.86, 1.08, -0.009), Vector3(0.18, 0.046, 0.020), Kit.IVORY)
-	area.box(bench + Vector3(0, 2.08, 0.43), Vector3(2.37, 0.42, 0.06), Kit.INK)
+	area.box(bench + Vector3(0.86, 1.10, -0.009), Vector3(0.18, 0.019, 0.020), Kit.INK_DEEP)
+	area.box(bench + Vector3(0.86, 1.088, -0.064), Vector3(0.15, 0.006, 0.12), Kit.IVORY)
+	var lamp := bench + Vector3(0.02, 1.75, 0.13)
+	for x: float in [-0.79, 0.79]:
+		area.box(lamp + Vector3(x, 0, 0.08), Vector3(0.038, 0.048, 0.16), Kit.STEEL)
+	area.box(lamp, Vector3(1.66, 0.095, 0.14), Kit.INK, Kit.LIGHT)
+	area.box(lamp + Vector3.DOWN * 0.053, Vector3(1.50, 0.014, 0.10), Kit.IVORY)
+	var aim := Basis(Vector3.RIGHT, -PI * 0.43)
+	_task_light(parent, lamp + Vector3.DOWN * 0.067, aim, Color("fff0d5"), 1.12, 2.7, 63.0)
+	var board_centre := bench + Vector3(0, 2.08, 0.29)
+	for x: float in [-0.79, 0.79]:
+		area.box(bench + Vector3(x, 1.53, 0.29), Vector3(0.045, 1.10, 0.045), Kit.STEEL)
+	Kit.wall_sign(parent, area, "WEIGH & LABEL", board_centre, Vector2(1.88, 0.42), 0.30, PI)
 	# Camera-only box, padded past the sign board so the chase camera pulls in front of it.
 	# It goes on the court's existing camera body: a new body shifts the physics body order
 	# and changes how scripted runs elsewhere in the warehouse play out.
 	var camera_body := parent.get_node_or_null("CourtEndCamera") as StaticBody3D
-	var board_centre := bench + Vector3(0, 2.08, 0.43)
 	if camera_body:
 		var board := CollisionShape3D.new()
 		board.name = "PackingSignCamera"
 		var shape := BoxShape3D.new()
-		shape.size = Vector3(2.57, 0.62, 0.16)
+		shape.size = Vector3(2.08, 0.62, 0.16)
 		board.shape = shape
 		board.position = board_centre - camera_body.position
 		camera_body.add_child(board)
 	area.build(parent, "PackingStation")
-	var sign := Kit.label("WEIGH & LABEL", 0.30, Kit.IVORY, false, false, false)
-	sign.position = bench + Vector3(0, 2.08, 0.39)
-	sign.rotation.y = PI
-	parent.add_child(sign)
+
+
+static func _packing_supplies(art: Kit.Builder, bench: Vector3) -> void:
+	var carton := bench + Vector3(-0.53, 0.997, -0.015)
+	art.box(carton + Vector3.UP * 0.010, Vector3(0.46, 0.020, 0.32), Kit.CARTON)
+	for side: float in [-1.0, 1.0]:
+		art.box(carton + Vector3(side * 0.225, 0.108, 0), Vector3(0.015, 0.196, 0.32), Kit.CARTON)
+		art.box(carton + Vector3(0, 0.108, side * 0.154), Vector3(0.435, 0.196, 0.013), Kit.CARTON)
+	var flap := Basis(Vector3.RIGHT, -0.34)
+	art.box(carton + Vector3(0, 0.224, 0.198), Vector3(0.452, 0.012, 0.096), Kit.PINE_DARK, 0.0, flap)
+	var tape := Basis(Vector3.RIGHT, PI * 0.5)
+	for x: float in [-0.14, -0.025]:
+		art.ring(bench + Vector3(x, 1.050, -0.16), 0.045, 0.020, Kit.TAPE, tape)
+	for i: int in 5:
+		var panel := bench + Vector3(0.50 + 0.013 * i, 0.265 + 0.024 * i, -0.015)
+		art.box(panel, Vector3(0.72, 0.024, 0.49), Kit.CARTON.darkened(0.024 * (i % 3)),
+			0.0, Basis(Vector3.UP, -0.045 + i * 0.022))
+	for i: int in 3:
+		art.box(bench + Vector3(-0.52, 0.2995 + i * 0.093, 0), Vector3(0.68, 0.093, 0.44),
+			Kit.PINE_DARK, Kit.LIGHT)

@@ -66,7 +66,12 @@ func _process(delta: float) -> void:
 		if truck.profile_index == Truck.STAND_UP:
 			eye = StandUpArt.EYE
 		if truck.profile_index == Truck.HANDLER and not controls.looking_back:
-			cab_pitch = clampf(pitch + atan2(mast.height - 2.0, 4.6) * 0.68, -0.45, 1.06)
+			var forward := _forward_facing_weight()
+			var raised := smoothstep(2.0, 5.35, mast.height)
+			# Lean towards the windscreen to see the spreader past the roof.
+			eye.z -= 0.54 * raised * forward
+			var lift_pitch := atan2(mast.height - 2.0, 4.6) * 0.68 + 0.18 * raised
+			cab_pitch = clampf(pitch + lift_pitch * forward, -0.45, 1.06)
 		if reach_truck and not controls.looking_back:
 			cab_pitch = clampf(pitch + _reach_pitch_offset(eye), REACH_CAB_MIN_PITCH, REACH_CAB_MAX_PITCH)
 		camera.global_position = truck.to_global(eye)
@@ -93,7 +98,7 @@ func _process(delta: float) -> void:
 			target.y += rise * 0.60
 			chase.y += rise * 0.50
 	if reach_truck and not controls.looking_back:
-		var raised := maxf(0.0, mast.height - 0.9) * 0.58 * _reach_facing_weight()
+		var raised := maxf(0.0, mast.height - 0.9) * 0.58 * _forward_facing_weight()
 		target.y += raised
 		chase.y += raised * 0.48
 	var angle := Basis(Vector3.RIGHT, pitch)
@@ -116,17 +121,17 @@ func _reach_eye() -> Vector3:
 		eye.y = 1.13
 	# Lean toward the mast to see past the front edge of the overhead guard.
 	if not controls.looking_back:
-		eye.z -= 0.27 * smoothstep(1.5, 3.5, mast.height) * _reach_facing_weight()
+		eye.z -= 0.27 * smoothstep(1.5, 3.5, mast.height) * _forward_facing_weight()
 	return eye
 
 
 func _reach_pitch_offset(eye: Vector3) -> float:
 	var tips: PackedVector3Array = mast.tine_tips()
 	var centre := truck.to_local((tips[0] + tips[1]) * 0.5) - eye
-	return (atan2(centre.y, Vector2(centre.x, centre.z).length()) - CAB_PITCH) * _reach_facing_weight()
+	return (atan2(centre.y, Vector2(centre.x, centre.z).length()) - CAB_PITCH) * _forward_facing_weight()
 
 
-func _reach_facing_weight() -> float:
+func _forward_facing_weight() -> float:
 	return smoothstep(0.05, 0.80, cos(yaw))
 
 

@@ -103,6 +103,25 @@ static func label(text: String, size: float, colour: Color, flat := false, heavy
 	return made
 
 
+## Mounts a sign with its back against the surface at "at".
+static func wall_sign(parent: Node3D, art: Builder, caption: String, at: Vector3,
+		space: Vector2, size: float, yaw := 0.0) -> void:
+	const PADDING := Vector2(0.20, 0.08)
+	const DEPTH := 0.035
+	var sign := label(caption, size, IVORY, false, false, false)
+	sign.font = ThemeDB.fallback_font
+	var lettering := sign.font.get_string_size(caption, HORIZONTAL_ALIGNMENT_LEFT, -1, sign.font_size)
+	sign.pixel_size = minf(sign.pixel_size, minf((space.x - PADDING.x) / lettering.x,
+		(space.y - PADDING.y) / lettering.y))
+	var panel := lettering * sign.pixel_size + PADDING
+	var facing := Basis(Vector3.UP, yaw)
+	art.box(at + facing.z * (DEPTH * 0.5), Vector3(panel.x, panel.y, DEPTH), INK, 0.005, facing)
+	sign.position = at + facing.z * (DEPTH + 0.004)
+	sign.rotation.y = yaw
+	sign.alpha_cut = Label3D.ALPHA_CUT_DISCARD
+	parent.add_child(sign)
+
+
 ## Box with chamfered edges, `bevel` metres wide, centred on the origin. Cached by size.
 static func bevel_box_mesh(size: Vector3, bevel: float) -> ArrayMesh:
 	var key := Vector4(size.x, size.y, size.z, bevel)

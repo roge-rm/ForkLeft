@@ -101,8 +101,9 @@ func _build_yard() -> void:
 	for x: int in 27:
 		art.box(mill + Vector3(-2.6 + x * 0.20, 0.02, -1.132), Vector3(0.043, 2.03, 0.036), green.lightened(0.13))
 	art.box(mill + Vector3(1.22, -0.19, -1.15), Vector3(1.32, 1.73, 0.065), Kit.MAST, 0.02)
-	art.box(mill + Vector3(0, 1.09, 0), Vector3(5.9, 0.16, 2.64), Kit.STEEL, 0.035)
-	_sign("WILLOW TIMBER", mill + Vector3(-0.6, 0.68, -1.17), 0.27, PI)
+	_mill_fittings(art, mill, green)
+	Kit.wall_sign(self, art, "WILLOW TIMBER", mill + Vector3(2.81, 0.87, 0),
+		Vector2(2.16, 0.30), 0.25, PI * 0.5)
 	_sign("GRAVEL HAUL ROAD", Vector3(-5.8, 0.96, -3.5), 0.19)
 	_sign("MUD  ·  LOW SPEED", Vector3(6.1, 0.93, -3.45), 0.19)
 	for z: float in [-4.0, 4.0]:
@@ -118,42 +119,82 @@ func _build_yard() -> void:
 	builder.free()
 
 
+func _mill_fittings(art: Kit.Builder, mill: Vector3, siding: Color) -> void:
+	for side: float in [-1.0, 1.0]:
+		var slope := Basis(Vector3.RIGHT, side * deg_to_rad(16.0))
+		art.box(mill + Vector3(0, 1.32, side * 0.70), Vector3(6.02, 0.15, 1.47),
+			siding.darkened(0.16), Kit.LIGHT, slope)
+		art.box(mill + Vector3(0, 1.13, side * 1.39), Vector3(6.06, 0.12, 0.08), Kit.STEEL)
+		for x: float in [-2.72, 2.72]:
+			art.cylinder(mill + Vector3(x, 0.04, side * 1.20), 0.045, 2.03, Kit.STEEL,
+				0.0, Basis.IDENTITY, 10)
+	art.box(mill + Vector3(0, 1.56, 0), Vector3(6.08, 0.085, 0.17), Kit.STEEL)
+	art.cylinder(mill + Vector3(-2.11, 1.82, 0.46), 0.15, 0.95, Kit.MAST)
+	art.cylinder(mill + Vector3(-2.11, 2.37, 0.46), 0.25, 0.12, Kit.STEEL)
+	var glass := mill + Vector3(-1.35, 0.055, -1.162)
+	art.box(glass, Vector3(1.99, 0.61, 0.079), Kit.MAST, Kit.LIGHT)
+	for pane: int in 3:
+		art.box(glass + Vector3((pane - 1) * 0.622, 0, -0.043), Vector3(0.53, 0.47, 0.015), Color("92a39d"))
+	art.box(glass + Vector3(0, -0.34, -0.064), Vector3(2.09, 0.065, 0.17), Kit.STEEL)
+	art.box(mill + Vector3(2.85, 0.26, -0.18), Vector3(0.099, 0.65, 1.12), Kit.MAST, Kit.LIGHT)
+	for slat: int in 5:
+		art.box(mill + Vector3(2.911, 0.07 + slat * 0.104, -0.18), Vector3(0.04, 0.042, 0.99), Kit.STEEL)
+	art.box(mill + Vector3(1.22, 0.84, -1.32), Vector3(0.31, 0.10, 0.27), Kit.MAST)
+	art.box(mill + Vector3(1.22, 0.78, -1.35), Vector3(0.24, 0.030, 0.16), Kit.IVORY)
+
+
 func _build_surroundings() -> void:
 	var scenery := Kit.Builder.new()
 	var turf := Color("777b56")
-	scenery.box(Vector3(0, -0.25, 0), Vector3(56, 0.12, 57), turf)
+	scenery.box(Vector3(0, -0.25, 0), Vector3(92, 0.12, 105), turf)
 	var rng := RandomNumberGenerator.new()
 	rng.seed = 1042
+	# Dark near trees, taller trunks behind them and a muted silhouette at the far edge.
 	for side: float in [-1.0, 1.0]:
 		for i: int in 14:
-			var at := Vector3(side * rng.randf_range(15.5, 26.0), 0, -24 + i * 3.55)
-			_conifer(scenery, at, rng.randf_range(3.1, 6.2), i)
-	for i: int in 13:
-		var at := Vector3(-18 + i * 3.0, 0, rng.randf_range(-25.0, -15.0))
-		_conifer(scenery, at, rng.randf_range(3.1, 5.6), i)
+			var x := side * rng.randf_range(15.5, 23.0)
+			var at := Vector3(x, -0.18, -24.0 + i * 3.55)
+			_conifer(scenery, at, rng.randf_range(3.1, 6.2), Color("405341"), i)
+		for i: int in 15:
+			var x := side * rng.randf_range(25.6, 34.7)
+			var at := Vector3(x, -0.18, -30.0 + i * 4.26)
+			_conifer(scenery, at, rng.randf_range(5.0, 8.7), Color("586d5a"), i)
+	for side: float in [-1.0, 1.0]:
+		for i: int in 14:
+			var at := Vector3(-22.0 + i * 3.38, -0.18, side * rng.randf_range(16.0, 23.0))
+			_conifer(scenery, at, rng.randf_range(2.8, 5.6), Color("455945"), i)
+		for i: int in 18:
+			var at := Vector3(-39.0 + i * 4.49, -0.18, side * rng.randf_range(31.0, 45.0))
+			_conifer(scenery, at, rng.randf_range(4.9, 9.2), Color("687c6e"), i)
+	for z: float in [10.1, 12.1]:
+		var at := Vector3(-13.3, -0.18, z)
+		scenery.box(at + Vector3.UP * 0.14, Vector3(3.3, 0.28, 1.32), Kit.PINE_DARK)
+		Timber.bundle(scenery, at + Vector3.UP * 0.28, Vector2(3.1, 1.18), 0.67)
 	scenery.build(self, "Surroundings", false)
 
 
-func _conifer(art: Kit.Builder, at: Vector3, height: float, index: int) -> void:
-	var foliage := Color("405341").lightened(float(index % 4) * 0.048)
-	art.cylinder(at + Vector3.UP * height * 0.28, 0.12, height * 0.56, Color("665548"))
+func _conifer(art: Kit.Builder, at: Vector3, height: float, green: Color, index: int) -> void:
+	var foliage := green.lightened(float(index % 3) * 0.045)
+	art.cylinder(at + Vector3.UP * height * 0.28, 0.12, height * 0.56, Color("665548"),
+		0.0, Basis.IDENTITY, 8)
 	var crown := CylinderMesh.new()
-	crown.top_radius = 0.0
-	crown.bottom_radius = height * 0.26
-	crown.height = height * 0.58
-	crown.radial_segments = 9
+	crown.top_radius = 0.02
+	crown.bottom_radius = height * (0.21 + (index % 3) * 0.016)
+	crown.height = height * 0.59
+	crown.radial_segments = 7
 	for layer: int in 3:
 		var scale_factor := 1.0 - layer * 0.24
-		var pose := Transform3D(Basis.IDENTITY.scaled(Vector3.ONE * scale_factor),
+		var heading := Basis(Vector3.UP, index * 1.3 + layer * 0.36)
+		var pose := Transform3D(heading.scaled(Vector3.ONE * scale_factor),
 			at + Vector3.UP * height * (0.43 + layer * 0.19))
-		art.add(crown, pose, foliage.lightened(layer * 0.05))
+		art.add(crown, pose, foliage.lightened(layer * 0.046))
 
 
 func _sign(text: String, at: Vector3, height: float, yaw := 0.0) -> void:
 	var art := Kit.Builder.new()
 	art.box(at, Vector3(2.5, height * 2.0, 0.06), Kit.INK, 0.02)
 	if yaw == 0.0:
-		art.box(Vector3(at.x, at.y * 0.5, at.z), Vector3(0.075, at.y, 0.075), Kit.STEEL)
+		art.box(Vector3(at.x, at.y * 0.5, at.z - 0.02), Vector3(0.075, at.y, 0.075), Kit.STEEL)
 	art.build(self, "YardSign")
 	var sign := Kit.label(text, height, Kit.IVORY, false, false, false)
 	sign.position = at + Basis(Vector3.UP, yaw) * Vector3.BACK * 0.034

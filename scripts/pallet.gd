@@ -111,18 +111,46 @@ func _build_container() -> void:
 
 static func container_panels(art: Kit.Builder, at: Vector3, colour: Color) -> void:
 	art.box(at + Vector3.UP * CONTAINER_SIZE.y * 0.50, CONTAINER_SIZE - Vector3(0.05, 0.025, 0.05), colour)
+	var frame := colour.darkened(0.26)
 	for side: float in [-1.0, 1.0]:
 		for i: int in 26:
 			art.box(at + Vector3(-2.82 + i * 0.225, 1.30, side * 1.205),
-				Vector3(0.062, 2.27, 0.042), colour.lightened(0.13), 0.018)
+				Vector3(0.062, 2.27, 0.042), colour.lightened(0.13), 0.012)
 		for y: float in [0.066, 2.515]:
-			art.box(at + Vector3(0, y, side * 1.20), Vector3(6.02, 0.115, 0.085), colour.darkened(0.27))
+			art.box(at + Vector3(0, y, side * 1.20), Vector3(6.02, 0.115, 0.085), frame)
 		for z: float in [-CONTAINER_CORNERS.y, CONTAINER_CORNERS.y]:
-			art.box(at + Vector3(side * CONTAINER_CORNERS.x, 1.295, z), Vector3(0.20, 2.59, 0.19), colour.darkened(0.28))
-			art.box(at + Vector3(side * CONTAINER_CORNERS.x, 2.58, z), Vector3(0.17, 0.028, 0.15), Kit.STEEL)
-		for z: float in [-0.80, -0.32, 0.32, 0.80]:
-			art.cylinder(at + Vector3(side * 3.03, 1.29, z), 0.018, 2.06, Kit.STEEL)
-		art.box(at + Vector3(side * 3.03, 1.10, 0), Vector3(0.02, 0.06, 1.96), colour.darkened(0.30))
+			_container_corner(art, at + Vector3(side * CONTAINER_CORNERS.x, 0, z), frame)
+	for rib: int in 9:
+		art.box(at + Vector3(-3.013, 1.29, (rib - 4) * 0.229),
+			Vector3(0.023, 2.20, 0.068), colour.lightened(0.075), 0.005)
+	for side: float in [-1.0, 1.0]:
+		_container_door(art, at, side, colour, frame)
+
+
+static func _container_corner(art: Kit.Builder, at: Vector3, frame: Color) -> void:
+	art.box(at + Vector3.UP * 1.295, Vector3(0.19, 2.33, 0.205), frame, 0.008)
+	art.box(at + Vector3.UP * 0.062, Vector3(0.20, 0.124, 0.209), frame, 0.008)
+	var cap := at + Vector3.UP * (CONTAINER_SIZE.y - 0.055)
+	art.box(cap - Vector3.UP * 0.011, Vector3(0.195, 0.086, 0.202), frame, 0.006)
+	# The aperture sits below the top surface where the spreader locks.
+	art.box(cap + Vector3.UP * 0.045, Vector3(0.096, 0.004, 0.084), Kit.MAST)
+	for side: float in [-1.0, 1.0]:
+		art.box(cap + Vector3(side * 0.073, 0.050, 0), Vector3(0.049, 0.010, 0.19), Kit.STEEL)
+		art.box(cap + Vector3(0, 0.050, side * 0.069), Vector3(0.097, 0.010, 0.052), Kit.STEEL)
+
+
+static func _container_door(art: Kit.Builder, at: Vector3, side: float, colour: Color, frame: Color) -> void:
+	art.box(at + Vector3(3.007, 1.28, side * 0.564), Vector3(0.020, 2.26, 1.11), colour.lightened(0.07), 0.006)
+	art.box(at + Vector3(3.017, 1.28, side * 0.025), Vector3(0.023, 2.27, 0.033), frame)
+	for y: float in [0.29, 2.27]:
+		art.box(at + Vector3(3.028, y, side * 1.002), Vector3(0.033, 0.091, 0.28), frame, 0.007)
+	for z: float in [side * 0.33, side * 0.83]:
+		art.cylinder(at + Vector3(3.037, 1.29, z), 0.016, 2.11, Kit.STEEL)
+		for y: float in [0.26, 1.20, 2.31]:
+			art.box(at + Vector3(3.034, y, z), Vector3(0.044, 0.042, 0.07), frame, 0.007)
+		art.box(at + Vector3(3.042, 1.06, z - 0.071), Vector3(0.024, 0.036, 0.16), Kit.MAST, 0.005)
+	art.box(at + Vector3(3.022, 1.76, side * 0.61), Vector3(0.017, 0.164, 0.25),
+		Kit.IVORY_DARK, 0.005)
 
 
 func _build_industrial() -> void:

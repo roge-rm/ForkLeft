@@ -33,11 +33,16 @@ func _ready() -> void:
 	add_child(_dock_equipment)
 	Shell.stock_dock(_dock_equipment)
 
-	_rack_row("WestRack", Vector3(-3.2, 0, -3.5), Vector3(2.1, 3.6, 6), 1.0, 3, [1.05, 2.25, 3.5], "C", 1)
-	_rack_row("EastRack", Vector3(3.2, 0, -3.5), Vector3(2.1, 3.6, 6), -1.0, 3, [1.05, 2.25, 3.5], "C", 4)
-	_rack_row("WestReceivingRack", Vector3(-3.2, 0, -8.5), Vector3(2.1, 3.6, 4), 1.0, 2, [1.05, 2.25, 3.5], "C", 7)
-	_rack_row("EastReceivingRack", Vector3(3.2, 0, -8.5), Vector3(2.1, 3.6, 4), -1.0, 2, [1.05, 2.25, 3.5], "C", 9)
+	_rack_row("WestRack", Vector3(-3.2, 0, -3.5), Vector3(2.1, 3.6, 6), 1.0, 3,
+		[1.05, 2.25, 3.5], "C", 1, Props.StockFinish.WRAPPED)
+	_rack_row("EastRack", Vector3(3.2, 0, -3.5), Vector3(2.1, 3.6, 6), -1.0, 3,
+		[1.05, 2.25, 3.5], "C", 4, Props.StockFinish.WRAPPED)
+	_rack_row("WestReceivingRack", Vector3(-3.2, 0, -8.5), Vector3(2.1, 3.6, 4), 1.0, 2,
+		[1.05, 2.25, 3.5], "C", 7, Props.StockFinish.MIXED)
+	_rack_row("EastReceivingRack", Vector3(3.2, 0, -8.5), Vector3(2.1, 3.6, 4), -1.0, 2,
+		[1.05, 2.25, 3.5], "C", 9, Props.StockFinish.MIXED)
 	_rack_row("YardIsland", Vector3(3.2, 0, 4.8), Vector3(2.1, 1.3, 3), -1.0, 2, [1.2])
+	Shell.stock_receiving(_dock_equipment)
 
 	# Keep the travel lanes clear between receiving, storage and outbound.
 	var paint := Kit.Builder.new()
@@ -58,6 +63,7 @@ func _ready() -> void:
 
 
 func set_high_bay(active: bool, stock: Array = []) -> void:
+	$ReceivingSign.visible = not active
 	var points: Array = Contracts.HIGH_BAY.pickups.duplicate()
 	for point: Vector3 in stock:
 		points[0 if point.x < 0.0 else 1] = point
@@ -118,9 +124,11 @@ func _add_high_bay_rack(pickup: Vector3, number: int) -> void:
 		var deck := Vector3(post_x * 2.0, 0.068, half_depth * 2.0)
 		Props.box(rack, deck, at)
 		frame.box(at, deck, Kit.STEEL, Kit.LIGHT)
+	var tag_at := Vector3(0, pickup.y - 0.085, post_z + 0.054)
+	frame.box(tag_at, Vector3(0.84, 0.16, 0.04), Kit.ENAMEL, 0.004)
 	frame.build(rack, "HighBayArt")
-	var tag := Kit.label("H%d  ·  %.2f m" % [number, pickup.y], 0.16, Kit.INK_DEEP, false, true, false)
-	tag.position = Vector3(0, pickup.y - 0.066, post_z + 0.047)
+	var tag := Kit.label("H%d  ·  %.2f m" % [number, pickup.y], 0.13, Kit.INK_DEEP, false, true, false)
+	tag.position = tag_at + Vector3.BACK * 0.024
 	rack.add_child(tag)
 	Props.place(_high_bay, rack)
 
@@ -136,9 +144,13 @@ func _add_high_bay_approach() -> void:
 		var at := stop + Vector3(x, 0.11, 0.111)
 		paint.box(at, Vector3(0.095, 0.083, 0.006), Kit.INK_DEEP, 0.0, Basis(Vector3.FORWARD, PI * 0.23))
 	paint.build(_high_bay, "ApproachMarkings", false, true)
-	var sign := Kit.label("RESERVE STOCK", 0.43, Kit.IVORY, false, true, false)
-	sign.position = Vector3(0, 5.55, -14.78)
-	_high_bay.add_child(sign)
+	var signage := Kit.Builder.new()
+	var sign_at := Vector3(0, 5.57, -10.6)
+	for x: float in [-0.50, 0.50]:
+		signage.box(sign_at + Vector3(x, 0.23, 0), Vector3(0.035, 0.30, 0.035), Kit.STEEL)
+	Kit.wall_sign(_high_bay, signage, "RESERVE STOCK", sign_at,
+		Vector2(3.5, 0.44), 0.33)
+	signage.build(_high_bay, "ReserveStockSign", false)
 	for x: float in Contracts.HIGH_BAY_X:
 		var lamp := OmniLight3D.new()
 		lamp.light_color = Color("eaf0ff")
@@ -189,11 +201,12 @@ func sound_props() -> Array[Node]:
 
 func _add_switchback_racks() -> void:
 	_rack_row("SouthExtension", Vector3(3.2, 0, 7.35), Vector3(2.1, 2.2, 1.94),
-		-1.0, 1, [1.05, 2.1], "", 1, _switchback_racks)
+		-1.0, 1, [1.05, 2.1], "", 1, Props.StockFinish.KRAFT, _switchback_racks)
 
 
 func _rack_row(label: String, centre: Vector3, size: Vector3, aisle: float, bays: int,
-		levels: Array[float], letter := "", first_bay := 1, parent: Node3D = null) -> void:
+		levels: Array[float], letter := "", first_bay := 1, finish := Props.StockFinish.KRAFT,
+		parent: Node3D = null) -> void:
 	if parent == null:
 		parent = racks
 	var pitch := size.z / bays
@@ -202,20 +215,21 @@ func _rack_row(label: String, centre: Vector3, size: Vector3, aisle: float, bays
 	for slot: int in bays:
 		var at := centre + Vector3(0, 0, -size.z * 0.5 + pitch * (slot + 0.5))
 		var rack := Props.rack(label + str(slot + 1), at)
-		_rack_shapes(rack, segment, levels, foot_height)
+		_rack_shapes(rack, segment, levels, foot_height, aisle if letter != "" else 0.0)
 		var art_at := Vector3.UP * segment.y * 0.5
 		Pieces.rack_block(rack, "RackArt", art_at, segment, aisle, 1, levels, letter,
 			first_bay + slot, slot == bays - 1, foot_height)
 		Props.place(parent, rack)
 		for side: float in [-1.0, 1.0]:
 			var stock := at + Vector3(side * 0.51, 0.002, 0)
-			Props.stocked_pallet(parent, stock, PI * 0.5, false)
+			Props.stocked_pallet(parent, stock, PI * 0.5, false, finish)
 			for level: float in levels:
 				if level == levels.front() or (level < levels.back() and slot % 2 == 0 and side == aisle):
-					Props.stocked_pallet(parent, stock + Vector3.UP * (level + 0.045), PI * 0.5, true)
+					Props.stocked_pallet(parent, stock + Vector3.UP * (level + 0.045), PI * 0.5, true, finish)
 
 
-func _rack_shapes(rack: RackFrame, size: Vector3, levels: Array[float], foot_height: float) -> void:
+func _rack_shapes(rack: RackFrame, size: Vector3, levels: Array[float], foot_height: float,
+		aisle: float) -> void:
 	var post := 0.09
 	var post_x := (size.x - post) * 0.5
 	var post_z := (size.z - post) * 0.5
@@ -226,6 +240,12 @@ func _rack_shapes(rack: RackFrame, size: Vector3, levels: Array[float], foot_hei
 			var art := Kit.Builder.new()
 			art.box(Vector3.ZERO, Vector3(post, foot_height, post), Kit.INK, Kit.LIGHT)
 			art.box(Vector3.DOWN * (foot_height * 0.5 - 0.01), Vector3(post + 0.07, 0.02, post + 0.07), Kit.STEEL, Kit.LIGHT)
+			if is_equal_approx(x, aisle * post_x):
+				# Sit just beyond the front of the aisle-side upright guard.
+				var face := aisle * (post * 0.5 + 0.011)
+				for mark: int in 3:
+					art.box(Vector3(face, -0.196 + mark * 0.06, -0.018 + mark * 0.012),
+						Vector3(0.002, 0.010, 0.032 + mark * 0.009), Kit.MAST)
 			for bolt_x: float in [-0.061, 0.061]:
 				art.cylinder(Vector3(bolt_x, 0.025 - foot_height * 0.5, 0), 0.012, 0.014,
 					Kit.INK_DEEP, 0.0, Basis.IDENTITY, 6)

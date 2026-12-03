@@ -43,7 +43,7 @@ static func _surface_strip(floor: StaticBody3D, start: float, end: float, materi
 	floor.add_child(slab)
 
 
-static func build(parent: Node3D) -> void:
+static func build(parent: Node3D, contract_site: bool) -> void:
 	var art := Kit.Builder.new()
 	art.box(Vector3(30, -0.23, 0), Vector3(85, 0.08, 88), VERGE)
 	art.box(Vector3(30, -0.19, 0), Vector3(39, 0.10, 30), ASPHALT)
@@ -57,24 +57,26 @@ static func build(parent: Node3D) -> void:
 		art.box(SHED + Vector3(side * 4.8, 1.45, -1.45), Vector3(0.16, 2.9, 0.18), Kit.INK)
 	var roof := Basis(Vector3.RIGHT, deg_to_rad(6.0))
 	art.box(SHED + Vector3(0, 3.32, 0.15), Vector3(15.2, 0.18, 3.8), Kit.INK, 0.0, roof)
-	art.box(SHED + Vector3(0, 2.70, -1.67), Vector3(5.1, 0.36, 0.08), Kit.INK)
+	art.box(SHED + Vector3(0, 2.70, -1.67), Vector3(5.1, 0.46, 0.08), Kit.INK)
 	_finish_shed(art)
 	_trailer(art, Vector3(18.2, -0.14, 3.4), Kit.IVORY_DARK)
 	_trailer(art, Vector3(42.2, -0.14, -4.2), SIDING)
 	for x: float in [16.7, 19.7, 40.7, 43.7]:
 		art.stripe(Vector3(x, -0.134, -10.5), Vector3(x, -0.134, 10.7), 0.07, Kit.IVORY_DARK)
-	_boundary(art)
 	_gate(art)
+	_trailer_ranks(art)
+	if contract_site:
+		_boundary(art)
+		_working_surface_marks(parent)
+	Kit.wall_sign(parent, art, "JUNIPER FREIGHT", Vector3(30, 3.48, -10.86), Vector2(4.42, 0.59), 0.43)
 	art.build(parent, "FreightYardKit")
-	_working_surface_marks(parent)
 
-	var shed := Kit.label("DISPATCH SHED", 0.60, Kit.IVORY, false, false, false)
-	shed.position = SHED + Vector3(0, 2.71, -1.73)
+	var shed := Kit.label("DISPATCH SHED", 0.48, Kit.IVORY, false, false, false)
+	shed.position = SHED + Vector3(0, 2.70, -1.73)
 	shed.rotation.y = PI
 	parent.add_child(shed)
-	var gate := Kit.label("JUNIPER FREIGHT", 0.31, Kit.IVORY, false, false, false)
-	gate.position = Vector3(30, 2.55, -10.86)
-	parent.add_child(gate)
+	if not contract_site:
+		return
 	for side: float in [-1.0, 1.0]:
 		var at := Vector3(30 + 9.86 * side, 1.41, Crossing.CROSS_Z)
 		var sign := Kit.label("SHUTTLE\nCROSSING", 0.14, Kit.INK_DEEP, false, true, false)
@@ -126,12 +128,16 @@ static func _working_surface_marks(parent: Node3D) -> void:
 
 static func _gate(art: Kit.Builder) -> void:
 	for x: float in [27.55, 32.45]:
-		art.box(Vector3(x, 1.25, -11.02), Vector3(0.23, 2.5, 0.23), Kit.INK)
+		art.box(Vector3(x, 1.90, -11.02), Vector3(0.23, 3.80, 0.23), Kit.INK)
 		art.box(Vector3(x, 0.038, -11.02), Vector3(0.40, 0.076, 0.40), GALVANISED, Kit.LIGHT)
 		var hinge := x + signf(30.0 - x) * 0.12
 		for y: float in [0.31, 1.44]:
 			art.cylinder(Vector3(hinge, y, -10.91), 0.048, 0.21, GALVANISED, 0.0, Basis.IDENTITY, 10)
-	art.box(Vector3(30, 2.54, -10.91), Vector3(3.45, 0.45, 0.09), Kit.INK, Kit.LIGHT)
+	art.box(Vector3(30, 3.48, -10.96), Vector3(4.94, 0.59, 0.17), Kit.INK, Kit.LIGHT)
+	art.box(Vector3(30, 3.81, -10.96), Vector3(5.15, 0.092, 0.25), GALVANISED, Kit.LIGHT)
+	for x: float in [27.88, 32.12]:
+		art.box(Vector3(x, 2.96, -10.87), Vector3(0.29, 0.14, 0.28), Kit.MAST, Kit.LIGHT)
+		art.box(Vector3(x, 2.878, -10.80), Vector3(0.22, 0.028, 0.12), Kit.IVORY)
 	for x: float in [28.82, 31.18]:
 		for y: float in [0.15, 0.85, 1.65]:
 			art.box(Vector3(x, y, -10.93), Vector3(2.34, 0.055, 0.06), Kit.INK)
@@ -168,7 +174,25 @@ static func _trailer(art: Kit.Builder, at: Vector3, colour: Color) -> void:
 		art.box(door + Vector3(-side * 0.16, -0.53, 0.080), Vector3(0.23, 0.055, 0.09), Kit.MAST, Kit.LIGHT)
 		art.box(at + Vector3(side * 1.0, 0.99, HALF_LENGTH + 0.02), Vector3(0.21, 0.105, 0.055), Kit.TIP)
 		art.box(at + Vector3(side * 0.96, 0.48, HALF_LENGTH - 0.17), Vector3(0.09, 0.69, 0.14), Kit.MAST)
+		art.box(at + Vector3(side * 1.313, 2.08, 0), Vector3(0.023, 0.26, 13.23), colour.darkened(0.24))
+		for z: float in [-4.9, -2.8, 0.4, 2.9, 5.15]:
+			art.box(at + Vector3(side * 1.306, 1.23, z), Vector3(0.023, 0.093, 0.48), colour.darkened(0.18))
 	art.box(at + Vector3(0, 0.43, HALF_LENGTH - 0.15), Vector3(2.28, 0.13, 0.14), Kit.MAST)
+
+
+static func _trailer_ranks(art: Kit.Builder) -> void:
+	_trailer(art, Vector3(46.0, -0.14, -1.6), Color("967c66"))
+	_trailer(art, Vector3(14.5, -0.14, -7.6), Color("777f78"))
+	for x: float in [13.0, 16.0, 44.5, 47.5]:
+		art.stripe(Vector3(x, -0.131, -13.8), Vector3(x, -0.131, 7.6), 0.070, Kit.IVORY_DARK, 0.004)
+	for side: float in [-1.0, 1.0]:
+		var x := 30.0 + side * 5.7
+		art.box(Vector3(x, 0.18, -14.20), Vector3(3.2, 0.26, 0.87), SIDING, Kit.LIGHT)
+		art.box(Vector3(x, 0.326, -14.20), Vector3(2.76, 0.036, 0.62), VERGE)
+		for y: float in [0.54, 1.04]:
+			art.box(Vector3(x, y, -14.46), Vector3(3.4, 0.055, 0.055), GALVANISED)
+		for end: float in [-1.0, 1.0]:
+			art.box(Vector3(x + end * 1.65, 0.67, -14.46), Vector3(0.078, 1.32, 0.078), Kit.MAST)
 
 
 static func transfer_stand(parent: Node3D, centre: Vector3, size: Vector3) -> void:

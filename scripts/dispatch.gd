@@ -20,6 +20,7 @@ const WorkRadio := preload("res://scripts/work_radio.gd")
 const AudioMix := preload("res://scripts/audio_mix.gd")
 const Venues := preload("res://scripts/venue_catalogue.gd")
 const WorkVenue := preload("res://scripts/work_venue.gd")
+const OutdoorSky := preload("res://art/kit/outdoor_sky.gd")
 const NightLighting := preload("res://art/kit/night_lighting.gd")
 const TruckLights := preload("res://art/kit/truck_lights.gd")
 const Rain := preload("res://art/kit/rain.gd")
@@ -403,6 +404,7 @@ func _notification(what: int) -> void:
 	elif what == NOTIFICATION_EXIT_TREE and is_node_ready():
 		# The environment resource can outlive this scene, so put back the dry day look on the way out.
 		var environment: Environment = $WorldEnvironment.environment
+		OutdoorSky.clear(environment)
 		Rain.clear(environment, $Sun, camera_rig.camera)
 		NightLighting.apply(environment, $Sun, null, "", [], false)
 
@@ -1304,7 +1306,6 @@ func _reset_layout(start_now: bool) -> void:
 	if timber_yard != null:
 		timber_yard.visible = in_timber
 		Props.reset(timber_yard.equipment, in_timber and start_now)
-	$WorldEnvironment.environment.background_mode = Environment.BG_COLOR if in_yard and not _is_paid_yard() else Environment.BG_SKY
 	var high_bay: bool = job_index == JobHUD.PAID_SHIFT and _contract.get("high_bay", false)
 	warehouse.set_high_bay(high_bay, _contract.pickups if high_bay else [])
 	warehouse.reset_props(warehouse.visible and start_now, jobs[job_index].get("switchback", false))
@@ -1345,6 +1346,7 @@ func _apply_condition() -> void:
 	var rain := paid and JobBoard.is_rain(_contract)
 	var environment: Environment = $WorldEnvironment.environment
 	var points: Array = _contract.pickups + _contract.drops if night else []
+	OutdoorSky.clear(environment)
 	Rain.clear(environment, $Sun, camera_rig.camera)
 	NightLighting.apply(environment, $Sun, _active_layout(), JobBoard.site_of(_contract), points, night)
 	if paid:
@@ -1355,6 +1357,9 @@ func _apply_condition() -> void:
 	if rain:
 		Rain.apply(environment, $Sun, _active_layout(), camera_rig.camera, _contract.pickups, _contract.drops,
 			hash(_contract_id), night)
+	if _is_yard() or _is_timber_yard() or (work_venue != null and work_venue.venue in [
+			Venues.RIVERBEND, Venues.GRANITE, Venues.REDSTONE, Venues.PORT_MASON]):
+		OutdoorSky.apply(environment, night, rain)
 	feedback.rain = rain
 	var blue: bool = "blue_spot" in _kit.upgrades
 	if night or blue or truck.has_node(NodePath(TruckLights.NODE)):

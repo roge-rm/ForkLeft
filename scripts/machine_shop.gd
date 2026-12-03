@@ -10,7 +10,9 @@ const SHOP_FLOOR := Color("9e9e96")
 const GALVANISED := Color("a8b0b3")
 const CAST_GREEN := Color("526766")
 const GLASS := Color("829ba7")
-const NEUTRAL_LIGHT := Color("eef3f6")
+const NEUTRAL_LIGHT := Color("e4edf6")
+const TASK_LIGHT := Color("ffddad")
+const BARE_METAL := Color("888880")
 
 var equipment := Node3D.new()
 
@@ -125,8 +127,7 @@ func _press(art: Kit.Builder, x: float, number: int) -> void:
 	_block(art, "DieBed", Vector3(x, 0.79, -6.14), Vector3(1.61, 0.14, 0.95), Kit.MAST)
 	for slot: float in [-0.48, -0.24, 0, 0.24, 0.48]:
 		art.box(Vector3(x + slot, 0.861, -6.14), Vector3(0.015, 0.008, 0.91), Kit.INK_DEEP)
-	art.box(Vector3(x, 2.27, -5.622), Vector3(1.49, 0.27, 0.018), Kit.INK_DEEP, Kit.LIGHT)
-	_label("PRESS %02d" % number, Vector3(x, 2.27, -5.608), false)
+	Kit.wall_sign(self, art, "PRESS %02d" % number, Vector3(x, 2.32, -5.625), Vector2(1.49, 0.30), 0.21)
 
 	# The control station and its cable stay behind the stand and guide ends.
 	var control_x := x + (1.05 if number == 2 else -1.05)
@@ -143,15 +144,32 @@ func _press(art: Kit.Builder, x: float, number: int) -> void:
 	art.box(Vector3(x, 2.007, -5.52), Vector3(0.54, 0.017, 0.125), Kit.IVORY)
 	var task := SpotLight3D.new()
 	task.position = Vector3(x, 1.99, -5.44)
-	task.rotation.x = deg_to_rad(-127)
-	task.light_color = NEUTRAL_LIGHT
-	task.light_energy = 1.08
-	task.spot_range = 6.0
-	task.spot_angle = 46.0
+	task.rotation.x = deg_to_rad(-56.0)
+	task.light_color = TASK_LIGHT
+	task.light_energy = 1.22
+	task.spot_range = 5.0
+	task.spot_angle = 41.0
 	add_child(task)
+	_press_wear(art, x, number)
 
 	for side: float in [-1.0, 1.0]:
 		_guide(art, x + side * GUIDE_X, side)
+
+
+func _press_wear(art: Kit.Builder, x: float, number: int) -> void:
+	for side: float in [-1.0, 1.0]:
+		for mark: int in 4:
+			var at := Vector3(x + side * (0.62 + mark * 0.14), 0.15 + mark * 0.094, -5.619)
+			art.box(at, Vector3(0.084 - mark * 0.012, 0.016, 0.006), BARE_METAL, 0,
+				Basis(Vector3.BACK, side * (0.18 + mark * 0.13)))
+		for z: float in [-6.49, -6.25, -6.01, -5.82]:
+			art.box(Vector3(x + side * 0.763, 0.864, z), Vector3(0.048, 0.009, 0.16), GALVANISED)
+		var grease := Vector3(x + side * 0.68, 1.025, -6.11)
+		art.cylinder(grease, 0.046, 0.11, Kit.HOSE)
+	var badge := Vector3(x + (0.89 if number == 1 else -0.89), 0.56, -5.615)
+	art.box(badge, Vector3(0.34, 0.14, 0.018), Kit.STEEL, Kit.LIGHT)
+	for line: int in 3:
+		art.box(badge + Vector3(0, (line - 1) * 0.031, 0.012), Vector3(0.25, 0.012, 0.006), Kit.MAST)
 
 
 func _guide(art: Kit.Builder, x: float, side: float) -> void:
@@ -186,6 +204,10 @@ func _build_floor_marks() -> void:
 	var art := Kit.Builder.new()
 	# Brighter lead-in marks separate the floor routes from the steel guard faces.
 	for x: float in Contracts.SHOP_LANES:
+		for smear: int in 4:
+			var at := Vector3(x - 0.86 + 0.48 * smear, 0.007, -5.41 + 0.12 * (smear % 2))
+			art.box(at, Vector3(0.39, 0.004, 0.24), SHOP_FLOOR.darkened(0.20), 0,
+				Basis(Vector3.UP, 0.32 + smear * 0.19))
 		for side: float in [-1.0, 1.0]:
 			var line_x := x + side * GUIDE_X
 			art.stripe(Vector3(line_x, 0.011, -1.82), Vector3(line_x, 0.011, -0.55), 0.045, Kit.ENAMEL)

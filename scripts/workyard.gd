@@ -47,14 +47,13 @@ func _ready() -> void:
 	for z: float in [-10.9, 10.9]:
 		builder.solid(self, "EndFence", Vector3(CENTRE, 0.75, z), Vector3(20, 1.5, 0.18))
 		var panel_centres: Array = range(21, 40, 2)
-		if contract_site and z < 0.0:
+		if z < 0.0:
 			panel_centres = [21.25, 23.75, 26.25, 33.75, 36.25, 38.75]
 		for x: float in panel_centres:
 			Pieces.fence(terrain, Vector3(x, 0, z))
 	terrain.build(self, "YardKit")
 	_build_props()
-	if contract_site:
-		FreightYard.build(self)
+	FreightYard.build(self, contract_site)
 
 	var paint := Kit.Builder.new()
 	var road_half := FreightYard.ROAD_HALF if contract_site else 0.75

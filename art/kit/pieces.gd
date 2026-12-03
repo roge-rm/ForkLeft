@@ -173,8 +173,8 @@ static func dock_door(parent: Node3D, label: String, base: Vector3, inward: Vect
 	holder.position = base
 	holder.rotation.y = atan2(inward.x, inward.z)
 	if number != "":
-		var tag := Kit.label(number, 0.3, Kit.IVORY, false, true)
-		tag.position = Vector3(0, height + 0.15, 0.065)
+		var tag := Kit.label(number, 0.25, Kit.IVORY, false, true)
+		tag.position = Vector3(0, height + 0.18, 0.065)
 		holder.add_child(tag)
 	return holder
 

@@ -13,6 +13,8 @@ const DECK_THICKNESS := 0.045
 const CENTRE_RUNNER := 0.09
 const SIDE_RUNNER := 0.075
 
+enum StockFinish { KRAFT, MIXED, WRAPPED }
+
 
 static func body(label: String, at: Vector3, kg: float, friction: float, obstructs_camera := false) -> RigidBody3D:
 	var prop := RigidBody3D.new()
@@ -133,35 +135,74 @@ static func pallet(parent: Node3D, at: Vector3, yaw: float) -> void:
 	place(parent, prop)
 
 
-static func stocked_pallet(parent: Node3D, at: Vector3, yaw: float, split: bool) -> void:
+static func stocked_pallet(parent: Node3D, at: Vector3, yaw: float, split: bool,
+		finish := StockFinish.KRAFT) -> void:
 	pallet(parent, at, yaw)
 	var turn := Basis(Vector3.UP, yaw)
 	var on_deck := at + Vector3.UP * (SLOT_HEIGHT + DECK_THICKNESS + 0.002)
 	if split:
 		for side: float in [-1.0, 1.0]:
 			carton(parent, on_deck + turn * Vector3(side * 0.208, 0, 0),
-				Vector3(0.397, 0.48, 0.86), yaw, 56.0, true)
+				Vector3(0.397, 0.48, 0.86), yaw, 56.0, true, finish, side > 0.0)
 	else:
-		carton(parent, on_deck, Vector3(0.814, 0.54, 0.86), yaw, 108.0)
+		carton(parent, on_deck, Vector3(0.814, 0.54, 0.86), yaw, 108.0, false, finish)
 
 
-static func carton(parent: Node3D, at: Vector3, size: Vector3, yaw: float, kg: float, breakable := false) -> void:
+static func carton(parent: Node3D, at: Vector3, size: Vector3, yaw: float, kg: float,
+		breakable := false, finish := StockFinish.KRAFT, alternate := false) -> void:
 	var prop: RigidBody3D = Breakable.new() if breakable else RigidBody3D.new()
 	_configure(prop, "StockCarton", at, kg, 0.45, false)
 	prop.rotation.y = yaw
-	_carton_art(prop, size, Kit.CARTON)
+	_carton_art(prop, size, Kit.CARTON, finish, alternate)
 	if prop is Breakable:
 		prop.impact_break.connect(_scatter.bind(size))
 	place(parent, prop)
 
 
-static func _carton_art(prop: RigidBody3D, size: Vector3, colour: Color) -> void:
+static func _carton_art(prop: RigidBody3D, size: Vector3, colour: Color,
+		finish := StockFinish.KRAFT, alternate := false) -> void:
 	var art := Kit.Builder.new()
-	art.box(Vector3.UP * size.y * 0.5, size, colour, Kit.LIGHT)
-	art.box(Vector3.UP * (size.y + 0.002), Vector3(0.06, 0.004, size.z), Kit.TAPE)
-	art.box(Vector3(0, size.y - 0.055, size.z * 0.5 + 0.002), Vector3(0.06, 0.11, 0.004), Kit.TAPE)
+	match finish:
+		StockFinish.WRAPPED:
+			_wrapped_carton(art, size)
+		StockFinish.MIXED:
+			var facing := Kit.IVORY_DARK if alternate else Kit.CARTON
+			art.box(Vector3.UP * size.y * 0.5, size, facing, Kit.LIGHT)
+			art.box(Vector3.UP * (size.y + 0.002), Vector3(0.056, 0.004, size.z), Kit.TAPE)
+			_shipping_labels(art, size, Color("65755c") if alternate else Kit.INK)
+		_:
+			art.box(Vector3.UP * size.y * 0.5, size, colour, Kit.LIGHT)
+			art.box(Vector3.UP * (size.y + 0.002), Vector3(0.06, 0.004, size.z), Kit.TAPE)
+			art.box(Vector3(0, size.y - 0.055, size.z * 0.5 + 0.002), Vector3(0.06, 0.11, 0.004), Kit.TAPE)
 	art.build(prop, "Carton")
 	box(prop, size, Vector3.UP * size.y * 0.5)
+
+
+static func _wrapped_carton(art: Kit.Builder, size: Vector3) -> void:
+	var wrap := Color("a8b9ba")
+	var fold := Color("d0dad8")
+	art.box(Vector3.UP * size.y * 0.5, size, wrap, Kit.LIGHT)
+	for band: int in 5:
+		var y := size.y * (0.14 + band * 0.17)
+		var height := 0.016 if band % 2 == 0 else 0.009
+		for side: float in [-1.0, 1.0]:
+			art.box(Vector3(side * (size.x * 0.5 + 0.001), y, 0),
+				Vector3(0.002, height, size.z - 0.038), fold)
+			art.box(Vector3(0, y, side * (size.z * 0.5 + 0.001)),
+				Vector3(size.x - 0.038, height, 0.002), fold)
+	art.box(Vector3(size.x * 0.19, size.y + 0.001, 0),
+		Vector3(0.056, 0.002, size.z - 0.038), fold)
+	_shipping_labels(art, size, Kit.INK_LIGHT)
+
+
+static func _shipping_labels(art: Kit.Builder, size: Vector3, ink: Color) -> void:
+	for side: float in [-1.0, 1.0]:
+		var at := Vector3(side * size.x * 0.21, size.y * 0.66, side * (size.z * 0.5 + 0.003))
+		art.box(at, Vector3(0.115, 0.084, 0.004), Kit.IVORY)
+		art.box(at + Vector3(0, 0.024, side * 0.003), Vector3(0.087, 0.010, 0.002), ink)
+		for bar: int in 6:
+			art.box(at + Vector3(-0.04 + bar * 0.014, -0.010, side * 0.003),
+				Vector3(0.005, 0.027, 0.002), ink)
 
 
 static func _scatter(prop: Breakable, size: Vector3) -> void:

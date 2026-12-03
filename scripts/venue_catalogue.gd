@@ -27,6 +27,8 @@ const SHELF_LEVELS := [3.20, 3.65, 4.10]
 
 const GRANITE_CRANE := Rect2(-4.8, -3.3, 9.6, 6.6)
 const MERIDIAN_LINE := Rect2(-10.6, -1.3, 16.1, 2.6)
+const MERIDIAN_SHELF_X := [-10.15, -6.75, -3.35]
+const MERIDIAN_SHELF_Z := 19.17
 const MERIDIAN_PLATES := [Vector3(-6.6, 0, -6.0), Vector3(8.6, 0, 2.7)]
 const REDSTONE_INSPECTION := Rect2(-9.0, -5.2, 13.0, 5.8)
 const PORT_RAIL_SHED := Rect2(23.1, -8.0, 5.3, 18.0)
@@ -61,6 +63,10 @@ static func extent(site: String) -> Vector2:
 static func contains_freight(site: String, at: Vector3) -> bool:
 	var half := extent(site) * 0.5
 	return at.y >= -0.5 and absf(at.x - SITES[site].x) <= half.x and absf(at.z) <= half.y
+
+
+static func returns_shelf(x: float) -> Rect2:
+	return Rect2(x - 1.40, MERIDIAN_SHELF_Z - 0.50, 2.80, 0.80)
 
 
 # The map and collision geometry use the same wall and post footprints.
@@ -101,6 +107,8 @@ static func obstacles(site: String) -> Array[Rect2]:
 			blocks.append(GRANITE_CRANE)
 		MERIDIAN:
 			blocks.append(MERIDIAN_LINE)
+			for x: float in MERIDIAN_SHELF_X:
+				blocks.append(returns_shelf(x))
 		REDSTONE:
 			blocks.append(REDSTONE_INSPECTION)
 		PORT_MASON:

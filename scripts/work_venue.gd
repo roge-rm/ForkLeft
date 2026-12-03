@@ -2,9 +2,12 @@ extends Node3D
 
 const Venues := preload("res://scripts/venue_catalogue.gd")
 const Kit := preload("res://art/kit/service_kit.gd")
+const Timber := preload("res://art/kit/timber.gd")
 const Pieces := preload("res://art/kit/pieces.gd")
 const Pallet := preload("res://scripts/pallet.gd")
 const Props := preload("res://scripts/scenery_props.gd")
+const Details := preload("res://art/kit/venue_details.gd")
+const PortMason := preload("res://art/kit/port_mason.gd")
 
 var venue: String
 var contract: Dictionary
@@ -26,6 +29,7 @@ func _ready() -> void:
 	_accent = Venues.SITES[venue].accent
 	if venue not in Venues.FIRST_WAVE:
 		_industrial_site()
+		Details.build(self, venue, _paint, _accent)
 		_art.build(self, "Building")
 		_paint.build(self, "FloorPaint", false, true)
 		return
@@ -46,6 +50,7 @@ func _ready() -> void:
 			Venues.PINE: _produce_depot()
 			Venues.NORTHLINE: _cold_store()
 			Venues.FOUNDRY: _cross_dock()
+	Details.build(self, venue, _paint, _accent)
 	_art.build(self, "Building")
 	_paint.build(self, "FloorPaint", false, true)
 
@@ -154,8 +159,11 @@ func _produce_depot() -> void:
 	for column: int in 23:
 		var x := path.position.x + (column + 0.5) * path.size.x / 23.0
 		_paint.stripe(Vector3(x, 0.012, path.position.y), Vector3(x, 0.012, path.end.y), 0.23, Kit.IVORY)
-	_art.box(Vector3(-8.5, 0.69, 1.9), Vector3(0.055, 1.38, 0.055), Kit.MAST)
-	_sign("PEDESTRIAN CROSSING", Vector3(-8.46, 1.36, 1.9), 0.16, PI * 0.5)
+	var crossing_post := Vector3(-8.85, 0.69, 1.9)
+	const POST_WIDTH := 0.055
+	_art.box(crossing_post, Vector3(POST_WIDTH, 1.38, POST_WIDTH), Kit.MAST)
+	var crossing_sign := crossing_post + Vector3(POST_WIDTH * 0.5, 0.67, 0)
+	Kit.wall_sign(self, _art, "PEDESTRIAN CROSSING", crossing_sign, Vector2(2.5, 0.32), 0.16, PI * 0.5)
 	_build_walker()
 
 
@@ -193,15 +201,25 @@ func _lumber_shed() -> void:
 	for z: float in [-12.0, -6.0, 0, 6.0, 11.8]:
 		_art.box(Vector3(0, 4.24, z), Vector3(10.4, 0.27, 0.19), _accent)
 	_block("CanopyRoof", Vector3(0, 4.49, 0), Vector3(10.65, 0.23, 26.6), Color("96918a"))
-	_art.box(Vector3(0, 4.13, 13.33), Vector3(7.5, 0.52, 0.12), _accent)
-	_sign("RIVERBEND  /  CUSTOMER PICKUP", Vector3(0, 4.12, 13.41), 0.29)
-	_sign("RIVERBEND  /  CUSTOMER PICKUP", Vector3(0, 4.12, 13.25), 0.29, PI)
+	var fascia := Vector3(0, 4.13, 13.33)
+	const FASCIA_DEPTH := 0.12
+	const CAPTION := "RIVERBEND  /  CUSTOMER PICKUP"
+	_art.box(fascia, Vector3(7.5, 0.52, FASCIA_DEPTH), _accent)
+	Kit.wall_sign(self, _art, CAPTION, fascia + Vector3.BACK * FASCIA_DEPTH * 0.5, Vector2(7.2, 0.46), 0.29)
+	Kit.wall_sign(self, _art, CAPTION, fascia + Vector3.FORWARD * FASCIA_DEPTH * 0.5, Vector2(7.2, 0.46), 0.29, PI)
 	for x: float in [-10.8, 10.8]:
 		_block("Perimeter", Vector3(x, 0.61, 0), Vector3(0.11, 1.22, 32), Kit.STEEL)
 		for z: float in range(-14, 16, 2):
 			Pieces.fence(_art, Vector3(x, 0, z), PI * 0.5)
 	_flatbed(blocks.back())
 	_shed_surroundings()
+	for z: float in [-9.4, 3.1]:
+		var light := OmniLight3D.new()
+		light.position = Vector3(0, 4.24, z)
+		light.light_color = Color("fff0ce")
+		light.light_energy = 0.54
+		light.omni_range = 8.4
+		add_child(light)
 	for z: float in [-7.6, -4.1, 1.2, 4.7]:
 		Props.stocked_pallet(equipment, Vector3(-9.15, 0.004, z), 0, true)
 	for z: float in [-7.7, 5.0, 13.2]:
@@ -226,15 +244,42 @@ func _shed_surroundings() -> void:
 
 
 func _flatbed(footprint: Rect2) -> void:
-	var at := footprint.get_center()
-	var centre := Vector3(at.x, 0.73, at.y)
-	_block("ParkedFlatbed", centre, Vector3(footprint.size.x, 1.46, footprint.size.y), Color("656c6b"))
-	_art.box(centre + Vector3(0, 0.78, -2.0), Vector3(2.58, 1.56, 1.95), _accent, 0.10)
-	_art.box(centre + Vector3(0, 1.03, -2.99), Vector3(2.20, 0.45, 0.04), Kit.INK_DEEP, 0.04)
-	_art.box(centre + Vector3(0, 0.035, 0.98), Vector3(2.8, 0.16, 3.94), Kit.MAST)
-	for x: float in [-1.2, 1.2]:
-		for z: float in [-1.82, 1.96]:
-			_art.cylinder(centre + Vector3(x, -0.27, z), 0.44, 0.42, Kit.TIRE, 0.035, Basis(Vector3.FORWARD, PI * 0.5))
+	var centre := footprint.get_center()
+	var at := Vector3(centre.x, 0, centre.y)
+	_block("ParkedFlatbed", at + Vector3.UP * 0.73, Vector3(footprint.size.x, 1.46, footprint.size.y),
+		Kit.STEEL, false)
+	var steel := Color("7b7770")
+	var cab := at + Vector3(0, 1.48, -1.95)
+	_art.box(cab, Vector3(2.55, 1.46, 2.01), _accent, 0.11)
+	_art.box(cab + Vector3(0, 0.60, -0.13), Vector3(2.37, 0.23, 1.67), _accent.lightened(0.08), 0.065)
+	_art.box(cab + Vector3(0, 0.25, -1.02), Vector3(2.23, 0.47, 0.054), Kit.MAST, 0.042)
+	_art.box(cab + Vector3(0, 0.27, -1.052), Vector3(2.02, 0.35, 0.027), Color("82959a"), 0.030)
+	_art.box(cab + Vector3(0, -0.40, -1.06), Vector3(1.28, 0.26, 0.04), Kit.MAST, Kit.LIGHT)
+	_art.box(at + Vector3(0, 0.69, -2.91), Vector3(2.53, 0.19, 0.14), steel, Kit.LIGHT)
+	for side: float in [-1.0, 1.0]:
+		var window := cab + Vector3(side * 1.285, 0.26, -0.14)
+		_art.box(window, Vector3(0.055, 0.54, 1.19), Kit.MAST, Kit.LIGHT)
+		_art.box(window + Vector3(side * 0.034, 0, -0.01), Vector3(0.024, 0.45, 1.04), Color("788b91"), Kit.LIGHT)
+		_art.box(window + Vector3(side * 0.034, -0.43, 0.39), Vector3(0.03, 0.05, 0.24), Kit.MAST)
+		_art.box(cab + Vector3(side * 1.285, -0.65, 0.21), Vector3(0.10, 0.13, 0.68), steel, Kit.LIGHT)
+		_art.box(cab + Vector3(side * 0.98, -0.37, -1.055), Vector3(0.31, 0.19, 0.042), Kit.IVORY, Kit.LIGHT)
+		var outside := at + Vector3(side * 1.28, 1.03, 0.99)
+		_art.box(outside, Vector3(0.11, 0.22, 3.83), Kit.MAST, Kit.LIGHT)
+		for z: float in [-2.05, 1.34, 2.25]:
+			var hub := at + Vector3(side * 1.13, 0.43, z)
+			var axle := Basis(Vector3.FORWARD, PI * 0.5)
+			_art.cylinder(hub, 0.42, 0.36, Kit.TIRE, 0.0, axle, 20)
+			_art.cylinder(hub + Vector3.RIGHT * side * 0.184, 0.22, 0.038, steel, 0.0, axle, 14)
+			_art.cylinder(hub + Vector3.RIGHT * side * 0.207, 0.075, 0.036, Kit.MAST, 0.0, axle, 12)
+		for z: float in [-0.56, 1.02, 2.50]:
+			_art.box(outside + Vector3(side * 0.063, 0, z - 0.99), Vector3(0.018, 0.067, 0.22), Kit.TIP)
+		_art.box(at + Vector3(side * 0.93, 0.91, 2.956), Vector3(0.30, 0.125, 0.045), Color("9e4438"))
+	_art.box(at + Vector3(0, 0.77, 0.89), Vector3(1.29, 0.29, 4.14), Kit.MAST, Kit.LIGHT)
+	_art.box(at + Vector3(0, 1.125, 1.00), Vector3(2.60, 0.14, 3.86), steel, Kit.LIGHT)
+	_art.box(at + Vector3(0, 0.53, 2.92), Vector3(2.40, 0.145, 0.11), Kit.MAST)
+	for z: float in [0.20, 1.76]:
+		_art.box(at + Vector3(0, 1.235, z), Vector3(2.40, 0.08, 0.13), Kit.PINE_DARK)
+	Timber.bundle(_art, at + Vector3(0, 1.275, 0.98), Vector2(2.28, 2.31), 0.43)
 
 
 func _cold_store() -> void:
@@ -330,7 +375,10 @@ func _cross_dock() -> void:
 	_block("ManifestDesk", desk + Vector3.UP * 0.54, Vector3(1.56, 1.08, 0.64), _accent)
 	_art.box(desk + Vector3.UP * 1.105, Vector3(1.67, 0.05, 0.74), Kit.IVORY_DARK)
 	_art.box(desk + Vector3(0.44, 1.143, 0), Vector3(0.29, 0.02, 0.21), Kit.IVORY)
-	_sign("FOUNDRY CHECK-IN", desk + Vector3(0, 1.60, -0.39), 0.16, PI)
+	for x: float in [-0.51, 0.51]:
+		_art.box(desk + Vector3(x, 1.37, -0.31), Vector3(0.033, 0.51, 0.043), Kit.STEEL)
+	Kit.wall_sign(self, _art, "FOUNDRY CHECK-IN", desk + Vector3(0, 1.60, -0.33),
+		Vector2(1.53, 0.28), 0.19, PI)
 	for x: float in [-9.5, 9.6]:
 		for z: float in [-5.8, -2.5, 13.8]:
 			Props.roll_cage(equipment, Vector3(x, 0.003, z), 0)
@@ -343,7 +391,8 @@ func _portal(at: Vector3, width: float, clearance: float, height: float, caption
 	for side: float in [-1.0, 1.0]:
 		_art.box(at + Vector3(side * (width * 0.5 + 0.06), clearance * 0.5, 0),
 			Vector3(0.11, clearance, 0.26), Kit.STEEL)
-	_sign(caption, at + Vector3(0, clearance + 0.25, 0.19), 0.28)
+	Kit.wall_sign(self, _art, caption, at + Vector3(0, clearance + 0.35, 0.123),
+		Vector2(width - 0.26, 0.40), 0.28)
 
 
 func _shutter(at: Vector3, width: float, height: float, colour: Color, yaw := 0.0) -> void:
@@ -364,7 +413,7 @@ func _industrial_site() -> void:
 	var extent := Venues.extent(venue)
 	var half := extent * 0.5
 	var floor_colour := Color("77786f") if venue != Venues.MERIDIAN else Color("a8a79c")
-	if venue != Venues.MERIDIAN:
+	if venue != Venues.MERIDIAN and venue != Venues.PORT_MASON:
 		_industrial_surroundings(half)
 	if venue == Venues.GRANITE:
 		var gravel := _floor_panel("GravelLoop", Vector3(0, -0.18, 0), Vector3(extent.x, 0.34, 32.0), Color("928671"), 48.0)
@@ -479,8 +528,13 @@ func _precast_works() -> void:
 				Vector3(0.44, top, 1.07), Color("7f6247"))
 	for x: float in [-15.8, -11.5, -7.2]:
 		_block("BlankCasting", Vector3(x, 0.21, -25.5), Vector3(3.4, 0.42, 1.25), Color("a29e91"))
-	_sign("GRANITE PRECAST   /   CRANE LOOP", Vector3(0, 2.15, 3.40), 0.37)
-	_sign("DUNNAGE ROW", Vector3(0, 2.02, 21.1), 0.32, PI)
+	for x: float in [-2.24, 2.24]:
+		_art.box(Vector3(x, 1.40, 3.18), Vector3(0.075, 1.52, 0.075), Kit.MAST)
+	Kit.wall_sign(self, _art, "GRANITE PRECAST   /   CRANE LOOP", Vector3(0, 2.15, 3.22),
+		Vector2(6.60, 0.55), 0.37)
+	for x: float in [-0.69, 0.69]:
+		_art.box(Vector3(x, 1.01, 29.47), Vector3(0.077, 2.02, 0.077), Kit.MAST)
+	Kit.wall_sign(self, _art, "DUNNAGE ROW", Vector3(0, 2.02, 29.43), Vector2(2.9, 0.47), 0.32, PI)
 
 
 func _beverage_works() -> void:
@@ -502,6 +556,10 @@ func _beverage_works() -> void:
 			light.omni_range = 15.0
 			light.omni_attenuation = 1.2
 			add_child(light)
+	for x: float in Venues.MERIDIAN_SHELF_X:
+		var shelf := Venues.returns_shelf(x)
+		_block("ReturnsShelf", Vector3(x, 1.37, shelf.get_center().y),
+			Vector3(shelf.size.x, 2.74, shelf.size.y), Kit.STEEL, false)
 	_footprint("BottlingEquipment", Venues.MERIDIAN_LINE, 1.24, Color("77878b"))
 	for x: float in [-9.0, -6.3, -3.6, -0.9, 1.8, 4.5]:
 		_art.box(Vector3(x, 1.30, 0.0), Vector3(1.75, 0.18, 0.85), Color("6e847c"))
@@ -539,47 +597,24 @@ func _steel_works() -> void:
 	for x: float in [-18.0, -11.0, -4.0, 3.0, 10.0, 17.0]:
 		var base := Vector3(x, 0.25, -26.1)
 		_block("CoilStoragePlinth", base, Vector3(3.1, 0.5, 2.2), Kit.CONCRETE.darkened(0.18))
-		for offset: float in [-0.68, 0.68]:
-			var at := base + Vector3(offset, 0.83, 0)
-			_art.cylinder(at, 0.60, 1.05, Kit.STEEL, 0.04, Basis(Vector3.FORWARD, PI * 0.5), 24)
-			_art.cylinder(at + Vector3.RIGHT * 0.54, 0.30, 0.03, Kit.MAST, 0.0, Basis(Vector3.FORWARD, PI * 0.5))
+		Details.coil_cradle(_art, base, x != -11.0 and x != 10.0)
 	for x: float in [-21.0, 8.0, 21.0]:
 		_paint.stripe(Vector3(x, 0.009, -24), Vector3(x, 0.009, 22.5), 0.10, Kit.IVORY)
 
 
 func _intermodal_works() -> void:
-	_footprint("RailShed", Venues.PORT_RAIL_SHED, 4.75, Color("7e9092"))
-	_art.box(Vector3(25.75, 4.80, 1.0), Vector3(5.94, 0.17, 18.85), Kit.MAST)
-	for z: float in [-5.0, 0.5, 6.0]:
-		_shutter(Vector3(23.00, 0.0, z), 3.85, 3.48, _accent, -PI * 0.5)
-	_sign("PORT MASON   /   RAIL TRANSFER", Vector3(22.92, 4.02, 0.5), 0.35, -PI * 0.5)
-	for x: float in [28.55, 29.68]:
-		_art.box(Vector3(x, 0.036, 0), Vector3(0.058, 0.058, 72), Kit.STEEL)
-	for n: int in 43:
-		_art.box(Vector3(29.05, 0.007, -35.0 + n * 1.65), Vector3(1.65, 0.016, 0.15), Color("635f58"))
+	_footprint("RailShed", Venues.PORT_RAIL_SHED, 4.75, PortMason.SHED_PANEL)
+	PortMason.build(self, _art, _paint)
+	var slots := [-24.0, -15.5, -7.0, 1.5, 10.0, 18.5]
 	for z: float in [-32.8, 33.1]:
-		for x: float in [-24.0, -15.5, -7.0, 1.5, 10.0, 18.5]:
-			var at := Vector3(x, 0, z)
-			_container_base(at, _accent.darkened(0.12) if x < 0.0 else Color("78574b"))
+		for slot: int in slots.size():
+			var colour: Color = PortMason.STOCK[(slot + (1 if z < 0.0 else 0)) % PortMason.STOCK.size()]
+			_container_base(Vector3(slots[slot], 0, z), colour)
 	if contract.get("stack", false):
 		for drop: Vector3 in contract.drops:
-			_container_base(to_local(drop) * Vector3(1, 0, 1), Color("6a8181"))
-	for x: float in [-27.8, 21.9]:
-		for z: float in [-18.0, 0, 19.0]:
-			_art.cylinder(Vector3(x, 4.75, z), 0.075, 9.5, Kit.MAST)
-			_art.box(Vector3(x, 9.39, z), Vector3(1.50, 0.17, 0.38), Kit.MAST)
-	for x: float in [-17.2, -8.8, -0.4, 8.0]:
-		for tier: int in 3:
-			var at := Vector3(x, 1.30 + tier * 2.59, -42.0)
-			var colour := [Color("9c6958"), Color("567174"), Color("91855b")][tier] as Color
-			_art.box(at, Pallet.CONTAINER_SIZE - Vector3(0.08, 0.06, 0.08), colour)
-			for rib: int in 10:
-				_art.box(at + Vector3(-2.62 + rib * 0.57, 0, 1.226),
-					Vector3(0.045, 2.44, 0.055), colour.lightened(0.12))
-	for x: float in [-11.0, 3.0]:
-		_art.box(Vector3(x, 5.8, -46.6), Vector3(0.5, 12.2, 0.70), _accent.darkened(0.13))
-	_art.box(Vector3(-4.0, 11.8, -46.6), Vector3(15.8, 0.65, 0.65), _accent.darkened(0.13))
-	_sign("EMPTY INSPECTION", Vector3(0, 3.3, 29.5), 0.48, PI)
+			_container_base(to_local(drop) * Vector3(1, 0, 1), Color("648184"))
+	Kit.wall_sign(self, _art, "EMPTY INSPECTION", Vector3(1.5, 1.95, 31.86),
+		Vector2(4.7, 0.52), 0.36, PI)
 
 
 func _container_base(at: Vector3, colour: Color) -> void:
