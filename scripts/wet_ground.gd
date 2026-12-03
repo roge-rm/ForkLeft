@@ -2,18 +2,24 @@ extends RefCounted
 ## Tire grip on a rained-on site. Rain sets one of these as the RAIN meta on the site's ground
 ## bodies, and the truck multiplies its ground grip by grip_at() under each tire. Painted lines
 ## and road plates are kept as flat triangles in world space, bucketed in CELL-metre squares.
+## Puddles are ellipses kept the same way; a tire in one loses a little more grip.
 
 const RAIN := &"rain"
 # Grip multipliers in rain. Dry concrete grips at 0.95 in Truck._ground_grip.
 const CONCRETE := 0.93
 const PAINT := 0.72
 const STEEL := 0.66
-const GRAVEL := 0.96
+const GRAVEL := 0.92
+const MUD := 0.85
+# Standing water on top of whatever is under it, never below PUDDLE_FLOOR in all.
+const PUDDLE := 0.8
+const PUDDLE_FLOOR := 0.6
 const CELL := 2.0
 # How far above or below a paint or plate surface a contact still counts as on it, in metres.
 const REACH := 0.06
 
 var _cells := {}
+var _puddles := {}
 
 
 ## Adds a flat triangle at height y with its own grip multiplier.
@@ -40,6 +46,35 @@ func add_rect(centre: Vector3, size: Vector2, yaw: float, grip: float) -> void:
 	add_triangle(corners[0], corners[2], corners[3], centre.y, grip)
 
 
+## Adds a puddle: an ellipse `size` across before turning by `yaw`, its water at height y.
+func add_puddle(centre: Vector3, size: Vector2, yaw: float) -> void:
+	var half := size * 0.5
+	var reach := maxf(half.x, half.y)
+	var low := Vector2i((Vector2(centre.x - reach, centre.z - reach) / CELL).floor())
+	var high := Vector2i((Vector2(centre.x + reach, centre.z + reach) / CELL).floor())
+	var entry := [Vector2(centre.x, centre.z), half, yaw, centre.y]
+	for x: int in range(low.x, high.x + 1):
+		for z: int in range(low.y, high.y + 1):
+			var key := Vector2i(x, z)
+			if not _puddles.has(key):
+				_puddles[key] = []
+			_puddles[key].append(entry)
+
+
+## True when `at` is in standing water.
+func in_puddle(at: Vector3) -> bool:
+	var flat := Vector2(at.x, at.z)
+	for entry: Array in _puddles.get(Vector2i((flat / CELL).floor()), []):
+		if absf(at.y - entry[3]) > 0.12:
+			continue
+		var centre: Vector2 = entry[0]
+		var local := (flat - centre).rotated(entry[2])
+		var half: Vector2 = entry[1]
+		if (local.x * local.x) / (half.x * half.x) + (local.y * local.y) / (half.y * half.y) <= 1.0:
+			return true
+	return false
+
+
 ## Adds the upward faces of a mesh (painted lines) at its place in the world.
 func add_mesh(mesh: Mesh, surface: int, place: Transform3D, grip: float) -> void:
 	var arrays := mesh.surface_get_arrays(surface)
@@ -57,11 +92,18 @@ func add_mesh(mesh: Mesh, surface: int, place: Transform3D, grip: float) -> void
 
 ## The grip multiplier for a tire touching `surface` at `at`.
 func grip_at(at: Vector3, surface: Object) -> float:
+	var grip := _surface_grip(at, surface)
+	if in_puddle(at):
+		grip = maxf(grip * PUDDLE, minf(grip, PUDDLE_FLOOR))
+	return grip
+
+
+func _surface_grip(at: Vector3, surface: Object) -> float:
 	match surface.get_meta("ground", &""):
 		&"gravel":
 			return GRAVEL
 		&"mud":
-			return 1.0
+			return MUD
 	if surface.get_meta("wet_paving", false):
 		return 1.0
 	var flat := Vector2(at.x, at.z)
@@ -75,4 +117,4 @@ func grip_at(at: Vector3, surface: Object) -> float:
 
 
 func is_empty() -> bool:
-	return _cells.is_empty()
+	return _cells.is_empty() and _puddles.is_empty()

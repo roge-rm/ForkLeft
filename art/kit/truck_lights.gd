@@ -2,7 +2,8 @@ extends Node3D
 ## Night lights on a truck: two work lamps on the front of the overhead guard, an amber beacon on
 ## top and a blue warning spot on the floor ahead. The player's truck gets one real spot light for
 ## the lamps; other trucks get a painted pool instead, to keep the light count down.
-## Lamps sit from the guard's collision box, so they fit every truck in the fleet.
+## Lamps sit from the guard's collision box, so they fit every truck in the fleet. When the
+## model has its own guard lamps and beacon, those light up instead, so nothing doubles up.
 
 const Kit := preload("res://art/kit/service_kit.gd")
 const NightLighting := preload("res://art/kit/night_lighting.gd")
@@ -18,6 +19,10 @@ const BLUE_SIZE := Vector2(0.8, 1.1)
 const POOL_AHEAD := 2.8
 const POOL_SIZE := Vector2(2.6, 4.2)
 const BEACON_PERIOD := 0.9
+# Lens glow on the model's own guard lamps at night.
+const NIGHT_GLOW := 2.6
+const LENS_NAME := "lamp_glass"
+const BEACON_NAME := "amber"
 
 var _truck: RigidBody3D
 var _fitted := -1
@@ -30,7 +35,14 @@ var _beacon_on := true
 var _blue: MeshInstance3D
 var _pool: MeshInstance3D
 var _clock := 0.0
+var _on := false
+# The model's guard mesh and the surfaces of its own lamp lenses and beacon, or -1.
+var _guard_art: MeshInstance3D
+var _guard_lens := -1
+var _guard_beacon := -1
+var _night_lens: ShaderMaterial
 static var _lens: StandardMaterial3D
+static var _beacon_paint := {}
 
 
 ## The truck's lights, made on first use.
@@ -47,18 +59,16 @@ static func of(truck: RigidBody3D) -> Node3D:
 ## `blue_by_day` keeps the blue spot showing when the rest is off (the Blue spot upgrade).
 func set_lit(on: bool, real_light: bool, blue_by_day := false) -> void:
 	_real = real_light
+	_on = on
 	var blue := on or blue_by_day
 	visible = blue
 	_headlight.visible = on and real_light
-	for lamp: MeshInstance3D in _lamps:
-		lamp.visible = on
-	_beacon.visible = on
 	_pool.visible = on and not real_light
 	_blue.visible = blue
 	set_physics_process(blue)
 	set_process(on)
+	_fit()
 	if blue:
-		_fit()
 		_place_floor_spots()
 
 
@@ -131,6 +141,7 @@ func _floor_quad(extent: Vector2, paint: Material) -> MeshInstance3D:
 
 ## Places the lamps at the front corners of the overhead guard and aims the light down the forks.
 func _fit() -> void:
+	_use_model_lamps()
 	var guard := _truck.get_node_or_null(^"OverheadGuard") as CollisionShape3D
 	if guard == null or not guard.shape is BoxShape3D:
 		return
@@ -158,6 +169,61 @@ func _process(delta: float) -> void:
 	if on != _beacon_on:
 		_beacon_on = on
 		_beacon.material_override = NightLighting.glow(AMBER if on else AMBER_DIM)
+		if _guard_beacon >= 0 and is_instance_valid(_guard_art):
+			_guard_art.set_surface_override_material(_guard_beacon, beacon_paint(on))
+
+
+## Finds the model's own guard lamps and beacon. Ours show only where the model has none; the
+## model's lenses glow brighter and its beacon flashes while the lights are on.
+func _use_model_lamps() -> void:
+	if is_instance_valid(_guard_art):
+		for surface: int in [_guard_lens, _guard_beacon]:
+			if surface >= 0 and surface < _guard_art.mesh.get_surface_count():
+				_guard_art.set_surface_override_material(surface, null)
+	_guard_art = null
+	_guard_lens = -1
+	_guard_beacon = -1
+	for found: Node in _truck.find_children("Guard", "MeshInstance3D", true, false):
+		var art := found as MeshInstance3D
+		if art.mesh == null or not art.is_visible_in_tree() or is_ancestor_of(art):
+			continue
+		for surface: int in art.mesh.get_surface_count():
+			var made := art.mesh.surface_get_material(surface)
+			if made == null:
+				continue
+			if made.resource_name == LENS_NAME and made is ShaderMaterial:
+				_guard_lens = surface
+				if _night_lens == null or _night_lens.get_meta("from", null) != made:
+					_night_lens = made.duplicate() as ShaderMaterial
+					_night_lens.set_meta("from", made)
+					_night_lens.set_shader_parameter("glow", NIGHT_GLOW)
+			elif made.resource_name == BEACON_NAME:
+				_guard_beacon = surface
+		if _guard_lens >= 0 or _guard_beacon >= 0:
+			_guard_art = art
+			break
+	for lamp: MeshInstance3D in _lamps:
+		lamp.visible = _on and _guard_lens < 0
+	_beacon.visible = _on and _guard_beacon < 0
+	if _guard_art == null or not _on:
+		return
+	if _guard_lens >= 0:
+		_guard_art.set_surface_override_material(_guard_lens, _night_lens)
+	if _guard_beacon >= 0:
+		_guard_art.set_surface_override_material(_guard_beacon, beacon_paint(_beacon_on))
+
+
+## Flashing beacon paint for a model's own beacon: lit amber or dim.
+static func beacon_paint(lit: bool) -> StandardMaterial3D:
+	if not _beacon_paint.has(lit):
+		var made := StandardMaterial3D.new()
+		made.albedo_color = AMBER if lit else AMBER_DIM
+		if lit:
+			made.emission_enabled = true
+			made.emission = AMBER
+			made.emission_energy_multiplier = 1.4
+		_beacon_paint[lit] = made
+	return _beacon_paint[lit]
 
 
 func _physics_process(_delta: float) -> void:
@@ -169,7 +235,7 @@ func _place_floor_spots() -> void:
 	if not is_inside_tree():
 		return
 	_place(_blue, BLUE_AHEAD)
-	if not _real and _beacon.visible:
+	if not _real and _on:
 		_place(_pool, POOL_AHEAD)
 
 

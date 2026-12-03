@@ -16,6 +16,7 @@ const Venues := preload("res://scripts/venue_catalogue.gd")
 const NightLighting := preload("res://art/kit/night_lighting.gd")
 const TruckLights := preload("res://art/kit/truck_lights.gd")
 const Rain := preload("res://art/kit/rain.gd")
+const RoadPlates := preload("res://art/kit/road_plates.gd")
 const Kit := preload("res://art/kit/service_kit.gd")
 const Ground := preload("res://art/shaders/yard_ground.gdshader")
 const WetGround := preload("res://scripts/wet_ground.gd")
@@ -192,14 +193,35 @@ func _day_after_night() -> void:
 	var environment: Environment = game.get_node("WorldEnvironment").environment
 	game.start_or_restart()
 	await _steps(3)
+	var day_energy: float = environment.get_meta(NightLighting.DAY_SETTINGS, {"energy": -1.0}).energy
 	_expect(environment.sky == NightLighting.night_sky(), "Night has its own sky")
+	var swapped: Array = game.warehouse.get_meta(NightLighting.DARK_GLASS, [])
+	print("indoor night at Cedar: ambient %.2f (day %.2f), %d glass surfaces dark" % [environment.ambient_light_energy,
+		day_energy, swapped.size()])
+	_expect(environment.ambient_light_energy < day_energy * 0.5 and not game.get_node("Sun").visible,
+		"Indoors at night the ambient light drops and there is no sun")
+	_expect(swapped.size() > 0 and _night_glass(game.warehouse) == swapped.size(),
+		"Indoors at night the windows show the dark outside")
 	game._reset_job(0, false)
 	await _steps(3)
 	var lights: Node3D = game.truck.get_node(NodePath(TruckLights.NODE))
 	_expect(environment.sky != NightLighting.night_sky() and environment.sky != null and game.get_node("Sun").visible and not lights.visible
 		and not game.warehouse.has_node(NodePath(NightLighting.NIGHT_NODE))
 		and not game.warehouse.has_meta(NightLighting.CULLED), "Practice after a night shift is a day again")
+	_expect(is_equal_approx(environment.ambient_light_energy, day_energy) and _night_glass(game.warehouse) == 0
+		and not game.warehouse.has_meta(NightLighting.DARK_GLASS), "The day puts back the ambient light and the window glass")
 	_close(game)
+
+
+## Surfaces under `root` showing the dark night glass.
+func _night_glass(root: Node) -> int:
+	var count := 0
+	for found: Node in root.find_children("*", "MeshInstance3D", true, false):
+		var art := found as MeshInstance3D
+		for surface: int in art.get_surface_override_material_count():
+			if art.get_surface_override_material(surface) == NightLighting.night_glass():
+				count += 1
+	return count
 
 
 ## A rain shift at Juniper: the card, the rain, puddles, plates, wet grip and sound, the invoice
@@ -220,21 +242,30 @@ func _rain_shift() -> void:
 	await _steps(20)
 	var layout: Node3D = game._active_layout()
 	var site := layout.get_node_or_null(NodePath(Rain.NODE))
+	var plates := RoadPlates.of(layout)
 	_expect(site != null and site.has_node("Streaks") and site.get_node("Puddles").get_child_count() >= 4
-		and site.get_node("RoadPlates").get_child_count() >= 1, "Rain, puddles and road plates at Juniper")
-	if site != null:
+		and plates != null and plates.get_child_count() >= 1, "Rain, puddles and road plates at Juniper")
+	if site != null and plates != null:
 		print("rain at Juniper: %d streaks, %d puddles, %d plates" % [site.get_node("Streaks").amount,
-			site.get_node("Puddles").get_child_count(), site.get_node("RoadPlates").get_child_count()])
-		for puddle: Node3D in site.get_node("Puddles").get_children() + site.get_node("RoadPlates").get_children():
+			site.get_node("Puddles").get_child_count(), plates.get_child_count()])
+		for puddle: Node3D in site.get_node("Puddles").get_children() + plates.get_children():
 			for at: Vector3 in offer.pickups + offer.drops:
 				_expect(Vector2(puddle.global_position.x, puddle.global_position.z).distance_to(Vector2(at.x, at.z))
-					> Rain.WORK_CLEARANCE, "Puddles and plates stay off the work")
+					> RoadPlates.WORK_CLEARANCE, "Puddles and plates stay off the work")
 	_expect(environment.sky == Rain.overcast_sky() and environment.fog_enabled, "Rain has an overcast sky and haze")
 	_expect(game.camera_rig.camera.has_node(NodePath(Rain.CAB_NODE)), "Cab view has drops on the guard")
 	_expect(game.feedback.rain and game.feedback._loops[Sound.RAIN].playing, "The rain loop plays")
 	var floor: Node = game.yard.get_node("YardFloor")
 	_expect(game.truck._rain_grip(floor, Vector3(30, 0, 0)) < 1.0 and floor.has_meta(WetGround.RAIN)
 		and not (floor.get_meta(WetGround.RAIN) as WetGround).is_empty(), "Rain lowers grip, more on paint and plates")
+	if site != null and plates != null:
+		var water: Node3D = site.get_node("Puddles").get_child(0)
+		var beside := water.global_position + Vector3(0, -0.019, 0)
+		var wet: WetGround = floor.get_meta(WetGround.RAIN)
+		var spot: Array = plates.spots[0]
+		_expect(wet.in_puddle(beside) and wet.grip_at(beside, floor) < wet.grip_at(beside + Vector3(4, 0, 4), floor)
+			and wet.grip_at(beside, floor) >= WetGround.PUDDLE_FLOOR * 0.999, "A puddle lowers grip, with a floor")
+		_expect(is_equal_approx(wet.grip_at(spot[0] + Vector3(0.2, 0, 0.1), floor), WetGround.STEEL), "A road plate is slippery in rain")
 	_expect(_count_lights(game) <= MAX_LIGHTS, "No more than four lights in rain at Juniper")
 	game.controls.sound_enabled = false
 	var count: int = game.shift.load_count()
@@ -269,9 +300,12 @@ func _rain_sites() -> void:
 			var layout: Node3D = game._active_layout()
 			var rain := layout.get_node_or_null(NodePath(Rain.NODE))
 			var count := _count_lights(game)
+			var plates := RoadPlates.of(layout)
 			print("%s at %s: %d lights, %d puddles, %d plates" % [condition, site, count,
 				rain.get_node("Puddles").get_child_count() if rain != null else -1,
-				rain.get_node("RoadPlates").get_child_count() if rain != null else -1])
+				plates.get_child_count() if plates != null else 0])
+			if site in RoadPlates.SITES:
+				_expect(plates != null and plates.get_child_count() >= 1, "Road plates at " + site)
 			_expect(rain != null and rain.get_node("Puddles").get_child_count() >= 3, "Rain and puddles at " + site)
 			_expect(count <= MAX_LIGHTS, "No more than four lights in %s at %s" % [condition, site])
 			_expect((condition == JobBoard.NIGHT_RAIN) == layout.has_node(NodePath(NightLighting.NIGHT_NODE)),
@@ -283,6 +317,51 @@ func _rain_sites() -> void:
 	await _steps(6)
 	_expect(not game._active_layout().has_node(NodePath(Rain.NODE)) and not game.feedback.rain, "A day shift is dry")
 	_close(game)
+	await _willow_mud()
+	await _plates_all_weather()
+
+
+## Willow's mud is slicker in rain, and grip tires win some of it back.
+func _willow_mud() -> void:
+	for condition: String in [JobBoard.DAY, JobBoard.RAIN]:
+		var game := await _open(_find(JobBoard.WILLOW, condition), "d")
+		game.start_or_restart()
+		await _steps(6)
+		var mud: Node = game._active_layout().get_node("Mud")
+		var at := Vector3(4.2, 0.0, 0.0)
+		var grip: float = game.truck._ground_grip(mud, Truck.PROFILES[game.truck.profile_index]) * game.truck._rain_grip(mud, at)
+		game.truck.wet_grip = Truck.GRIP_TIRES_WET
+		game.truck.loose_grip = Truck.GRIP_TIRES_LOOSE
+		var tires: float = game.truck._ground_grip(mud, Truck.PROFILES[game.truck.profile_index]) * game.truck._rain_grip(mud, at)
+		print("Willow mud grip, %s: %.3f, with grip tires %.3f" % [condition, grip, tires])
+		if condition == JobBoard.RAIN:
+			_expect(is_equal_approx(game.truck._rain_grip(mud, at) / Truck.GRIP_TIRES_WET, WetGround.MUD)
+				and tires > grip, "Willow's mud is slicker in rain, less so on grip tires")
+			_expect(game._active_layout().get_node(NodePath(Rain.NODE)).get_node("Puddles").get_child_count() >= 3,
+				"Willow has puddles in rain")
+		else:
+			_expect(game.truck._rain_grip(mud, at) == 1.0, "Willow's mud is dry on a day shift")
+		_close(game)
+
+
+## Road plates are at the outdoor yards in all weather, at the same spots for the same shift.
+func _plates_all_weather() -> void:
+	for site: String in RoadPlates.SITES:
+		var spots := []
+		for condition: String in [JobBoard.DAY, JobBoard.RAIN, JobBoard.DAY]:
+			var game := await _open(_find(site, condition), "d")
+			game.start_or_restart()
+			await _steps(6)
+			var plates := RoadPlates.of(game._active_layout())
+			_expect(plates != null and plates.get_child_count() >= 1, "Road plates at %s, %s" % [site, condition])
+			if plates != null:
+				spots.append(str(plates.spots))
+				var floor := game._active_layout().find_children("*", "StaticBody3D", true, false)[0]
+				if condition == JobBoard.DAY and not plates.spots.is_empty():
+					_expect(game.truck._rain_grip(floor, plates.spots[0][0] + Vector3(0.2, 0, 0.1)) == 1.0, "Dry plates grip like the slab")
+			_close(game)
+		_expect(spots.size() == 3 and spots[0] == spots[1] and spots[1] == spots[2],
+			"Plates at %s sit at the same spots in day and rain" % site)
 
 
 func _count_lights(game: Node) -> int:

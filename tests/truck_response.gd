@@ -59,6 +59,7 @@ func _run() -> void:
 	await _check_rear_axle()
 	await _check_cross_slope_braking()
 	await _check_wet_grip()
+	await _check_puddles_and_mud()
 	print("Truck response: yaw after 0.25 s %.3f/%.3f rad, speed after 0.30 s %.2f/%.2f/%.2f m/s"
 		% [shallow_turn, full_turn, coast, light, full])
 	print("Coasting speed after 1 s: %.2f m/s" % coast_after_second)
@@ -232,6 +233,55 @@ func _check_wet_grip() -> void:
 		% [dry_turn.x, dry_turn.y, wet_turn.x, wet_turn.y])
 
 
+## Rain: a puddle brakes longer than the wet concrete beside it, Willow's wet mud longer than dry
+## mud, grip tires shorten both, and a turn through a puddle still settles.
+func _check_puddles_and_mud() -> void:
+	var concrete := await _braking_on(Truck.COUNTERBALANCE, "", false, false, 1.0)
+	var puddle := await _braking_on(Truck.COUNTERBALANCE, "", false, true, 1.0)
+	var puddle_tires := await _braking_on(Truck.COUNTERBALANCE, "", false, true, Truck.GRIP_TIRES_WET)
+	_expect(puddle.x > concrete.x * 1.05 and puddle.x < concrete.x * 1.5,
+		"A puddle brakes longer than wet concrete, within reason (%.2f vs %.2f m)" % [puddle.x, concrete.x])
+	_expect(puddle_tires.x < puddle.x, "Grip tires shorten the stop in a puddle")
+	var dry_mud := await _braking_on(Truck.PNEUMATIC, "mud", false, false, 1.0)
+	var wet_mud := await _braking_on(Truck.PNEUMATIC, "mud", true, false, 1.0)
+	var mud_tires := await _braking_on(Truck.PNEUMATIC, "mud", true, false, Truck.GRIP_TIRES_WET, Truck.GRIP_TIRES_LOOSE)
+	_expect(wet_mud.x > dry_mud.x * 1.05 and wet_mud.x < dry_mud.x * 1.5,
+		"Wet mud brakes longer than dry mud, within reason (%.2f vs %.2f m)" % [wet_mud.x, dry_mud.x])
+	_expect(mud_tires.x < wet_mud.x, "Grip tires shorten the stop on wet mud")
+	await _setup()
+	_wet_floor(WetGround.CONCRETE)
+	(_fixture.find_children("*", "StaticBody3D", true, false)[0].get_meta(WetGround.RAIN) as WetGround) \
+		.add_puddle(Vector3.ZERO, Vector2(80, 80), 0.0)
+	var turn := await _turn_now()
+	_expect(turn.z < 0.25, "A turn through a puddle settles (spin %.2f rad/s)" % turn.z)
+	print("Braking from 3 m/s: wet concrete %.2f m, puddle %.2f m, puddle on grip tires %.2f m" % [concrete.x,
+		puddle.x, puddle_tires.x])
+	print("Pneumatic on mud: dry %.2f m, wet %.2f m, wet on grip tires %.2f m" % [dry_mud.x, wet_mud.x, mud_tires.x])
+
+
+## Braking from 3 m/s on a wet floor (or a dry one), on `ground` when set, in a puddle when asked.
+func _braking_on(profile: int, ground: String, wet: bool, in_puddle: bool, wet_grip: float, loose_grip := 1.0) -> Vector2:
+	await _setup(profile)
+	var rain := WetGround.new()
+	if in_puddle:
+		rain.add_puddle(Vector3.ZERO, Vector2(80, 80), 0.0)
+	for found: Node in _fixture.find_children("*", "StaticBody3D", true, false):
+		if not ground.is_empty():
+			found.set_meta("ground", StringName(ground))
+		if wet or ground.is_empty():
+			found.set_meta(WetGround.RAIN, rain)
+	_truck.wet_grip = wet_grip
+	_truck.loose_grip = loose_grip
+	_truck.linear_velocity = Vector3.FORWARD * 3.0
+	_controls.brake_amount = 1.0
+	var start := _truck.position.z
+	for frame in range(1, 241):
+		await physics_frame
+		if absf(_truck.linear_velocity.z) < 0.05:
+			return Vector2(start - _truck.position.z, frame / 60.0)
+	return Vector2(INF, INF)
+
+
 ## The fixture floor in rain with the whole floor at `grip`, or dry when grip is below zero.
 func _wet_floor(grip: float) -> void:
 	if grip < 0.0:
@@ -261,6 +311,10 @@ func _braking_distance(grip: float, wet_grip := 1.0) -> Vector2:
 func _wet_turn(grip: float) -> Vector3:
 	await _setup()
 	_wet_floor(grip)
+	return await _turn_now()
+
+
+func _turn_now() -> Vector3:
 	_controls.drive = 0.55
 	await _steps(95)
 	_controls.steer = 0.6

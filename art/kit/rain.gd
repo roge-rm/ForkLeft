@@ -1,6 +1,6 @@
 extends Node3D
 ## Rain on an outdoor site: an overcast sky and dimmer sun by day, light fog, a wet look on the
-## ground and floor paint, puddles and steel road plates at seeded spots away from the work, one
+## ground and floor paint, puddles at seeded spots away from the work, wet road plates, one
 ## particle system of falling streaks that follows the camera, and drops along the top of the
 ## view in cab view. Grip comes from a WetGround set on the site's ground bodies.
 ## Apply after NightLighting and clear before it, so each puts back what it changed.
@@ -9,7 +9,7 @@ const Kit := preload("res://art/kit/service_kit.gd")
 const WetGround := preload("res://scripts/wet_ground.gd")
 const Ground := preload("res://art/shaders/yard_ground.gdshader")
 const PuddleShader := preload("res://art/shaders/puddle.gdshader")
-const PlateShader := preload("res://art/shaders/road_plate.gdshader")
+const RoadPlates := preload("res://art/kit/road_plates.gd")
 const CabShader := preload("res://art/shaders/cab_rain.gdshader")
 
 const NODE := &"RainSite"
@@ -24,13 +24,8 @@ const STREAKS := 520
 const STREAK_BOX := Vector3(9.0, 0.6, 9.0)
 const STREAK_HEIGHT := 6.5
 const STREAK_SPEED := 13.0
-const PLATES := 2
-const PLATE_SIZE := Vector2(2.4, 1.5)
 const PUDDLES := 9
-# Clear space between a puddle or plate and any pickup or drop, in metres.
-const WORK_CLEARANCE := 2.0
-# Ray mask: course structure and movable scenery.
-const GROUND_MASK := 1 | 16
+const PUDDLE_WATER := 0.62
 const OVERCAST_AMBIENT := Color(0.80, 0.84, 0.90)
 const OVERCAST_AMBIENT_ENERGY := 0.40
 const OVERCAST_SUN := Color(0.80, 0.85, 0.93)
@@ -243,46 +238,22 @@ func _follow() -> void:
 		_cab.visible = rig != null and rig.get("in_cab") == true and rig.get("operator_off_truck") != true
 
 
-## Puddles and road plates, once the site's ground answers rays. Plates go on the way from a
-## pickup to a drop, puddles anywhere flat and clear.
+## Puddles, and wet grip on the site's road plates, once the site's ground answers rays and
+## the plates are down. Puddles go anywhere flat and clear, or in shallow hollows.
 func _place() -> void:
 	var space := get_world_3d().direct_space_state
 	_tries += 1
-	if not _work.is_empty() and _ground(space, _work[0] + Vector3.UP * 0.5).is_empty() and _tries < 10:
+	var plates := RoadPlates.of(get_parent())
+	if plates != null and not plates.placed and _tries < 12:
+		return
+	if not _work.is_empty() and RoadPlates.ground(space, _work[0] + Vector3.UP * 0.5).is_empty() and _tries < 10:
 		return
 	_placed = true
 	var taken: Array[Vector3] = []
-	var plates := Node3D.new()
-	plates.name = "RoadPlates"
-	add_child(plates)
-	var plate_material := ShaderMaterial.new()
-	plate_material.shader = PlateShader
-	var plate_mesh := Kit.bevel_box_mesh(Vector3(PLATE_SIZE.x, 0.016, PLATE_SIZE.y), 0.005)
-	var reach := PLATE_SIZE.length() * 0.5
-	for attempt: int in 40:
-		if plates.get_child_count() >= PLATES or _pickups.is_empty() or _drops.is_empty():
-			break
-		var from: Vector3 = _pickups[_rng.randi() % _pickups.size()]
-		var to: Vector3 = _drops[_rng.randi() % _drops.size()]
-		var along := (to - from) * Vector3(1, 0, 1)
-		if along.length() < 2.0 * (WORK_CLEARANCE + reach):
-			continue
-		var side := Vector3(-along.z, 0, along.x).normalized()
-		var at := from.lerp(to, _rng.randf_range(0.3, 0.7)) + side * _rng.randf_range(-0.6, 0.6)
-		var floor_y: Variant = _clear_spot(space, at, reach, taken)
-		if floor_y == null:
-			continue
-		at.y = floor_y
-		taken.append(Vector3(at.x, reach, at.z))
-		var yaw := atan2(along.x, along.z)
-		var plate := MeshInstance3D.new()
-		plate.name = "RoadPlate"
-		plate.mesh = plate_mesh
-		plate.material_override = plate_material
-		plate.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		plates.add_child(plate)
-		plate.global_transform = Transform3D(Basis(Vector3.UP, yaw), at + Vector3.UP * 0.008)
-		_wet.add_rect(at, PLATE_SIZE, yaw, WetGround.STEEL)
+	if plates != null:
+		taken = plates.taken_spots()
+		for spot: Array in plates.spots:
+			_wet.add_rect(spot[0], RoadPlates.SIZE, spot[1], WetGround.STEEL)
 	var puddles := Node3D.new()
 	puddles.name = "Puddles"
 	add_child(puddles)
@@ -293,7 +264,7 @@ func _place() -> void:
 		var size := Vector2(_rng.randf_range(0.9, 2.2), _rng.randf_range(0.7, 1.5))
 		var at := Vector3(_rng.randf_range(bounds.position.x, bounds.end.x), 0.0,
 			_rng.randf_range(bounds.position.y, bounds.end.y))
-		var floor_y: Variant = _clear_spot(space, at, size.x * 0.5, taken)
+		var floor_y: Variant = RoadPlates.clear_spot(space, at, size.x * 0.5, taken, _work, true)
 		if floor_y == null:
 			continue
 		taken.append(Vector3(at.x, size.x * 0.5, at.z))
@@ -310,38 +281,11 @@ func _place() -> void:
 		puddle.material_override = made
 		puddle.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		puddles.add_child(puddle)
-		puddle.global_transform = Transform3D(Basis(Vector3.UP, _rng.randf() * PI), at + Vector3.UP * (floor_y + 0.019))
-
-
-## The floor height at a spot that is flat, on open ground and clear of the work and other
-## puddles and plates, or null.
-func _clear_spot(space: PhysicsDirectSpaceState3D, at: Vector3, radius: float, taken: Array[Vector3]) -> Variant:
-	var flat := Vector2(at.x, at.z)
-	for point: Vector3 in _work:
-		if flat.distance_to(Vector2(point.x, point.z)) < WORK_CLEARANCE + radius:
-			return null
-	for other: Vector3 in taken:
-		if flat.distance_to(Vector2(other.x, other.z)) < other.y + radius + 0.6:
-			return null
-	var centre := _ground(space, at)
-	if centre.is_empty():
-		return null
-	var height: float = centre.position.y
-	for angle: int in 8:
-		var edge := at + Vector3(radius + 0.25, 0, 0).rotated(Vector3.UP, angle * PI * 0.25)
-		var hit := _ground(space, edge)
-		if hit.is_empty() or absf(hit.position.y - height) > 0.02:
-			return null
-	return height
-
-
-## A ray down onto open floor: a static body near ground level with a level face.
-func _ground(space: PhysicsDirectSpaceState3D, at: Vector3) -> Dictionary:
-	var query := PhysicsRayQueryParameters3D.create(Vector3(at.x, 3.0, at.z), Vector3(at.x, -1.0, at.z), GROUND_MASK)
-	var hit := space.intersect_ray(query)
-	if hit.is_empty() or not hit.collider is StaticBody3D or hit.normal.y < 0.995 or absf(hit.position.y) > 0.06:
-		return {}
-	return hit
+		var yaw := _rng.randf() * PI
+		at.y = floor_y
+		puddle.global_transform = Transform3D(Basis(Vector3.UP, yaw), at + Vector3.UP * 0.019)
+		# The open water fills about the middle 60% of the quad.
+		_wet.add_puddle(at, size * PUDDLE_WATER, yaw)
 
 
 ## Where puddles may go in world x and z: around the work. Rays keep them on open floor.

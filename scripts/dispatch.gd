@@ -23,6 +23,7 @@ const WorkVenue := preload("res://scripts/work_venue.gd")
 const NightLighting := preload("res://art/kit/night_lighting.gd")
 const TruckLights := preload("res://art/kit/truck_lights.gd")
 const Rain := preload("res://art/kit/rain.gd")
+const RoadPlates := preload("res://art/kit/road_plates.gd")
 const TruckPaint := preload("res://art/kit/truck_paint.gd")
 const ForkCamera := preload("res://art/kit/fork_camera.gd")
 const ForkLaser := preload("res://art/kit/fork_laser.gd")
@@ -1084,6 +1085,11 @@ func _apply_condition() -> void:
 	var points: Array = _contract.pickups + _contract.drops if night else []
 	Rain.clear(environment, $Sun, camera_rig.camera)
 	NightLighting.apply(environment, $Sun, _active_layout(), JobBoard.site_of(_contract), points, night)
+	if paid:
+		RoadPlates.apply(_active_layout(), JobBoard.site_of(_contract), _contract.pickups, _contract.drops,
+			hash(_contract_id), rain)
+	else:
+		RoadPlates.clear(_active_layout())
 	if rain:
 		Rain.apply(environment, $Sun, _active_layout(), camera_rig.camera, _contract.pickups, _contract.drops,
 			hash(_contract_id), night)

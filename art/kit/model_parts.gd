@@ -1,6 +1,11 @@
 extends RefCounted
 ## Parts of one Blender truck model (.glb), one mesh per part. Baked ambient occlusion
-## rides in the vertex colours.
+## rides in the vertex colours. Lamp glass is swapped for a lens that only glows forward.
+
+const LensShader := preload("res://art/shaders/lamp_lens.gdshader")
+const LENS := "lamp_glass"
+
+static var _lenses := {}
 
 var _scene: PackedScene
 var _meshes := {}
@@ -20,6 +25,8 @@ func mesh(label: String) -> Mesh:
 					var paint := part.surface_get_material(surface) as BaseMaterial3D
 					if paint != null:
 						paint.vertex_color_use_as_albedo = true
+						if paint.resource_name == LENS:
+							part.surface_set_material(surface, lens(paint))
 				_meshes[String(child.name)] = part
 		scene.free()
 	return _meshes[label]
@@ -36,3 +43,15 @@ func part(parent: Node3D, label: String, holder: String, piece := "") -> Node3D:
 	node.add_child(instance)
 	parent.add_child(node)
 	return node
+
+
+## A forward-only lens in the colours of the model's lamp glass, made once per glass.
+static func lens(glass: BaseMaterial3D) -> ShaderMaterial:
+	if not _lenses.has(glass):
+		var made := ShaderMaterial.new()
+		made.resource_name = LENS
+		made.shader = LensShader
+		made.set_shader_parameter("glass", glass.albedo_color)
+		made.set_shader_parameter("light", glass.emission * glass.emission_energy_multiplier)
+		_lenses[glass] = made
+	return _lenses[glass]

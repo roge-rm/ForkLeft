@@ -1,4 +1,6 @@
 extends RefCounted
+
+const Kit := preload("res://art/kit/service_kit.gd")
 ## Night look for a work site: a dark sky, lower ambient, moonlight outdoors and the site's own
 ## lamps turned into emissive fixtures with painted light pools on the floor. Two real lights stay
 ## near the work area, so with the moon and a headlight no more than four lights are on screen.
@@ -8,6 +10,7 @@ const NIGHT_NODE := &"NightSite"
 const CULLED := &"night_culled"
 const DAY_SETTINGS := &"day_settings"
 const LIT_ROOT := &"night_root"
+const DARK_GLASS := &"night_glass"
 # Sites with a roof over the work area. These keep more ambient light and no moon.
 const INDOOR := ["cedar", "alder", "pine", "northline", "foundry", "meridian"]
 const REAL_LIGHTS := 2
@@ -15,8 +18,12 @@ const LAMP_COLOUR := Color("ffe9c4")
 const COOL_LAMP := Color("e1ecff")
 const OUTDOOR_AMBIENT := Color(0.50, 0.58, 0.80)
 const OUTDOOR_AMBIENT_ENERGY := 0.26
-const INDOOR_AMBIENT := Color(0.86, 0.87, 0.91)
-const INDOOR_AMBIENT_ENERGY := 0.30
+const INDOOR_AMBIENT := Color(0.74, 0.78, 0.90)
+const INDOOR_AMBIENT_ENERGY := 0.15
+# Window, skylight and translucent panel colours at the indoor sites: Cedar's office glass, the
+# machine shop glazing, Pine's high windows and Foundry's panels over the trailer doors.
+const DAY_GLASS: Array[Color] = [Color("596b76"), Color("829ba7"), Color("9bb3b1"), Color("9aaeb9")]
+const NIGHT_GLASS := Color("141c2b")
 const MOON := Color(0.66, 0.74, 1.0)
 const MOON_ENERGY := 0.16
 # Floodlight height over the work area at outdoor sites, in metres.
@@ -63,10 +70,13 @@ static func apply(environment: Environment, sun: DirectionalLight3D, root: Node3
 		culled.append(light)
 		var at := root.to_local(light.global_position)
 		var reach: float = light.omni_range if light is OmniLight3D else (light as SpotLight3D).spot_range
-		fixtures.append({"at": at, "colour": light.light_color, "reach": reach, "spot": light is SpotLight3D})
+		fixtures.append({"at": at, "colour": light.light_color, "reach": reach, "spot": light is SpotLight3D,
+			"energy": light.light_energy})
 	root.set_meta(CULLED, culled)
 	for fixture: Dictionary in fixtures:
-		_fixture(night_site, fixture.at, fixture.colour, fixture.reach, fixture.spot)
+		_fixture(night_site, fixture.at, fixture.colour, fixture.reach, fixture.spot, indoor)
+	if indoor:
+		_darken_glass(root)
 	# Real lights over the work area: the site's own lamps nearest the pickups and drops indoors,
 	# floodlights overhead outdoors.
 	var targets := _targets(work, centre)
@@ -82,8 +92,9 @@ static func apply(environment: Environment, sun: DirectionalLight3D, root: Node3
 					nearest = fixture
 			lamp.position = nearest.at
 			lamp.light_color = nearest.colour
-			lamp.light_energy = 1.15
-			lamp.omni_range = 11.0
+			# A little over the fixture's day output, so the work stays bright and the rest falls off.
+			lamp.light_energy = clampf(nearest.energy * 1.5, 0.6, 1.3)
+			lamp.omni_range = clampf(nearest.reach * 1.1, 7.0, 11.0)
 			lamp.omni_attenuation = 0.9
 		else:
 			lamp.position = Vector3(local.x, FLOOD_HEIGHT, local.z)
@@ -133,8 +144,14 @@ static func _restore(environment: Environment, sun: DirectionalLight3D, root: No
 		_restore_site(root)
 
 
-## Turns the site's own lamps back on and removes the night fixtures.
+## Turns the site's own lamps back on, puts back the day glass and removes the night fixtures.
 static func _restore_site(root: Node3D) -> void:
+	for swap: Dictionary in root.get_meta(DARK_GLASS, []):
+		var art: Variant = swap.art
+		if is_instance_valid(art):
+			(art as MeshInstance3D).set_surface_override_material(swap.surface, swap.old)
+	if root.has_meta(DARK_GLASS):
+		root.remove_meta(DARK_GLASS)
 	if root.has_meta(CULLED):
 		for light: Light3D in root.get_meta(CULLED):
 			if is_instance_valid(light):
@@ -146,8 +163,39 @@ static func _restore_site(root: Node3D) -> void:
 		old.queue_free()
 
 
+## Windows and roof panels show the dark outside. The glass materials are shared with day
+## sites, so dark copies go on this site's meshes as surface overrides.
+static func _darken_glass(root: Node3D) -> void:
+	var swapped: Array[Dictionary] = []
+	for found: Node in root.find_children("*", "MeshInstance3D", true, false):
+		var art := found as MeshInstance3D
+		if art.mesh == null or art.material_override != null:
+			continue
+		for surface: int in art.mesh.get_surface_count():
+			var made := art.get_active_material(surface) as ShaderMaterial
+			if made == null or made.shader != Kit.SOFT:
+				continue
+			var colour: Variant = made.get_shader_parameter("albedo")
+			if not colour is Color or not DAY_GLASS.any(func(glass: Color) -> bool: return glass.is_equal_approx(colour)):
+				continue
+			swapped.append({"art": art, "surface": surface, "old": art.get_surface_override_material(surface)})
+			art.set_surface_override_material(surface, night_glass())
+	root.set_meta(DARK_GLASS, swapped)
+
+
+static func night_glass() -> StandardMaterial3D:
+	if not _materials.has("night_glass"):
+		var made := StandardMaterial3D.new()
+		made.albedo_color = NIGHT_GLASS
+		made.roughness = 0.15
+		made.metallic_specular = 0.7
+		_materials["night_glass"] = made
+	return _materials["night_glass"]
+
+
 ## A lamp that is off at night: a glowing face where the light was and a pool on the floor under it.
-static func _fixture(parent: Node3D, at: Vector3, colour: Color, reach: float, spot: bool) -> void:
+## Indoors the pools are brighter, as the roof keeps the light in.
+static func _fixture(parent: Node3D, at: Vector3, colour: Color, reach: float, spot: bool, indoor := false) -> void:
 	var face := MeshInstance3D.new()
 	face.name = "LampFace"
 	var quad := QuadMesh.new()
@@ -159,7 +207,8 @@ static func _fixture(parent: Node3D, at: Vector3, colour: Color, reach: float, s
 	face.rotation.x = PI * 0.5
 	parent.add_child(face)
 	if at.y > 0.6:
-		_pool(parent, Vector3(at.x, 0.0, at.z), clampf(reach * 0.36, 1.6, 4.2), colour, 0.13 if spot else 0.09)
+		var strength := (0.13 if spot else 0.09) * (1.4 if indoor else 1.0)
+		_pool(parent, Vector3(at.x, 0.0, at.z), clampf(reach * 0.36, 1.6, 4.2), colour, strength)
 
 
 ## A soft round patch of light added over the floor at the given point.
