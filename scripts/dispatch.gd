@@ -292,6 +292,7 @@ var _run_medal := MedalArt.NONE
 var _trial_load: Pallet
 var _trial_cargo := {}
 ## Seconds added this run for driving onto a crossing in use, and whether the current pass already counted.
+## Kept out of `elapsed` so the ghost timeline stays smooth; run_time() adds it.
 var penalty := 0.0
 var _crossing_fault := false
 ## Step tracker while Orientation runs, otherwise null.
@@ -1056,7 +1057,6 @@ func _check_crossing(job: Dictionary) -> void:
 		if not _crossing_fault:
 			_crossing_fault = true
 			penalty += cost
-			elapsed += cost
 			feedback.play_cue(Sound.CAUTION)
 	elif not on_crossing:
 		_crossing_fault = false
@@ -1469,19 +1469,25 @@ func _active_layout() -> Node3D:
 	return yard if _is_yard() else warehouse
 
 
+## The shown and saved time for a run: time on the clock plus any crossing penalty.
+func run_time() -> float:
+	return elapsed + penalty
+
+
 func _finish() -> void:
 	var job := jobs[job_index]
+	var time := run_time()
 	if not job.get("lesson", false):
 		var id: String = job.id
 		var slot := _slot(id, truck.profile_index)
 		var course_best := float(_best.get_value("times", id, 0.0))
-		if course_best <= 0.0 or elapsed < course_best:
-			_best.set_value("times", id, elapsed)
+		if course_best <= 0.0 or time < course_best:
+			_best.set_value("times", id, time)
 		var previous := float(_best.get_value("truck_times", slot, 0.0))
-		_new_best = previous <= 0.0 or elapsed < previous
+		_new_best = previous <= 0.0 or time < previous
 		if _new_best:
-			_best.set_value("truck_times", slot, elapsed)
-		_run_medal = medal_for(id, truck.profile_index, elapsed)
+			_best.set_value("truck_times", slot, time)
+		_run_medal = medal_for(id, truck.profile_index, time)
 		if _run_medal > best_medal(id, truck.profile_index):
 			_best.set_value("medals", slot, _run_medal)
 		if _best.save(best_path) != OK:
@@ -1618,6 +1624,7 @@ func _save_settlement() -> bool:
 
 
 func _recover(message: String) -> void:
+	_board_after_stamp()
 	_recovery_message = message
 	phase = Phase.RECOVERY
 	if _is_yard():
@@ -1711,7 +1718,7 @@ func _update_hud() -> void:
 			if job.get("lesson", false):
 				objective = "Practice complete"
 			if _is_yard():
-				objective = "Rival wins" if rival_time > 0.0 and rival_time < elapsed else "You win"
+				objective = "Rival wins" if rival_time > 0.0 and rival_time < run_time() else "You win"
 				if _new_best:
 					objective += "  ·  New best"
 			if penalty > 0.0:
@@ -1724,7 +1731,7 @@ func _update_hud() -> void:
 		objective = step[0]
 	controls.highlight = step[1] if not step.is_empty() and status == JobHUD.Status.ACTIVE else ""
 	hud.show_notice({})
-	hud.show_job(job_index, elapsed, best, objective, action, Truck.PROFILES[truck.profile_index],
+	hud.show_job(job_index, run_time(), best, objective, action, Truck.PROFILES[truck.profile_index],
 		rival_time, status, camera_rig.in_cab)
 	# Each course shows its best medal from any truck, each truck its medal on this course.
 	var course_medals := {}
@@ -1742,6 +1749,12 @@ func _update_hud() -> void:
 		_medal_tally(), medal_slots(), truck_medals, truck.profile_index)
 
 
+## A lesson prompt with its key added on desktops, like "Accept (Y)".
+func _with_key(text: String, key: String) -> String:
+	var keys := OS.get_name() != "Android" and not DisplayServer.is_touchscreen_available()
+	return text + " (%s)" % key if keys else text
+
+
 ## The step prompt for a lesson that teaches a mechanic, and the control to highlight for it,
 ## or an empty array to keep the usual objective.
 func _lesson_prompt(job: Dictionary) -> Array:
@@ -1749,13 +1762,13 @@ func _lesson_prompt(job: Dictionary) -> Array:
 	match job.get("teach", ""):
 		"drive_lock":
 			if _lesson_step == 0:
-				return ["Drive, then slide off the side of the stick", "drive"]
+				return [_with_key("Drive, then slide off the side of the stick", "H"), "drive"]
 			if _lesson_step == 1:
-				return ["Speed locked. Tap Brake to let go", "brake"]
+				return [_with_key("Speed locked. Tap Brake to let go", "Space"), "brake"]
 			if not _parked_in(job.bay):
 				return ["Park in Bay " + job.number, "drive"]
 			if not controls.parking_brake:
-				return ["Slide from Brake to the right to park", "brake"]
+				return [_with_key("Slide from Brake to the right to park", "P"), "brake"]
 			return ["Parked", ""]
 		"reach":
 			var tips: PackedVector3Array = mast.tine_tips()
@@ -1789,7 +1802,7 @@ func _lesson_prompt(job: Dictionary) -> Array:
 				"Lower the forks":
 					return [prompt, "lift"]
 				"Set parking brake":
-					return ["Slide from Brake to the right to park", "brake"]
+					return [_with_key("Slide from Brake to the right to park", "P"), "brake"]
 				"Manifest ready":
 					return ["Tap Stamp manifest", ""]
 			return [prompt, "drive" if prompt == "Back into Check-in" else ""]

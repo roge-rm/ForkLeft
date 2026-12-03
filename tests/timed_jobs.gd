@@ -346,8 +346,8 @@ func _drive_site(index: int, profile: int) -> void:
 	await _still("%s-%d-finish" % [job.id, profile])
 	var saved := ConfigFile.new()
 	saved.load(_race.best_path)
-	_check_run_medal(saved, job.id, _race.elapsed)
-	_expect(is_equal_approx(_race.best_time(job.id, profile), _race.elapsed if previous_best <= 0.0 else minf(previous_best, _race.elapsed))
+	_check_run_medal(saved, job.id, _race.run_time())
+	_expect(is_equal_approx(_race.best_time(job.id, profile), _race.run_time() if previous_best <= 0.0 else minf(previous_best, _race.run_time()))
 		and saved.has_section_key("truck_times", slot), "Best time saved for " + slot)
 	if _race._new_best:
 		_check_replay(job.id, profile, _trace)
@@ -601,13 +601,19 @@ func _check_crossing_penalty() -> void:
 	var job: Dictionary = _race.jobs[9]
 	var centre := Venues.PINE_CROSSING.get_center()
 	var start_time: float = _race.elapsed
+	var next_sample: float = _race._next_sample
 	_truck.global_position = _race.work_venue.to_global(Vector3(centre.x, 0.4, centre.y))
 	_truck.linear_velocity = Vector3(0, 0, -1.0)
 	_race._crossing_wait = true
 	_race._check_crossing(job)
 	_race._check_crossing(job)
-	_expect(is_equal_approx(_race.penalty, job.crossing_penalty) and _race.elapsed - start_time >= job.crossing_penalty,
+	_expect(is_equal_approx(_race.penalty, job.crossing_penalty)
+		and is_equal_approx(_race.run_time() - _race.elapsed, job.crossing_penalty),
 		"Crossing while staff are on it adds %.0f s once" % job.crossing_penalty)
+	_expect(_race.elapsed - start_time < 1.0 and is_equal_approx(_race._next_sample, next_sample),
+		"The penalty stays out of the ghost timeline")
+	_race._update_hud()
+	_expect(_race.hud._clock.text.begins_with(_race.hud._format_time(_race.run_time())), "The clock shows the penalty")
 	_race._crossing_wait = false
 	_truck.global_position = _race.work_venue.to_global(Vector3(centre.x, 0.4, centre.y + 8.0))
 	_race._check_crossing(job)

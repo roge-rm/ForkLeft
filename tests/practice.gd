@@ -6,6 +6,7 @@ const JobHUD := preload("res://scripts/job_hud.gd")
 const Hints := preload("res://scripts/shift_hints.gd")
 const Truck := preload("res://scripts/truck.gd")
 const Pallet := preload("res://scripts/pallet.gd")
+const Delivery := preload("res://scripts/delivery.gd")
 const STILLS := "build/"
 ## The lesson each hint links to, by job id.
 const HINT_LESSONS := {"drive_lock": "practice_drive_lock", "side_shift": "practice_fork_fit",
@@ -278,8 +279,10 @@ func _new_lessons() -> void:
 	await _still("menu")
 	physics_frame.connect(_watch_prompts)
 	await _drive_lock_lesson()
+	await _keyboard_drive_lock()
 	await _reach_lesson()
 	await _stamp_lesson()
+	await _stamp_recovery()
 	await _locks_lesson()
 	physics_frame.disconnect(_watch_prompts)
 	_race.hud._dispatch_exit.pressed.emit()
@@ -387,20 +390,57 @@ func _drive_lock_lesson() -> void:
 	await _move_until(0.24, func() -> bool: return _race.truck.position.z <= bay.z + 0.05)
 	await _brake(40)
 	_race.controls.brake = false
-	_expect(_saw("Slide from Brake to the right to park", "brake"), "Parked in the bay, the lesson asks for the parking brake")
+	_expect(_saw(_race._with_key("Slide from Brake to the right to park", "P"), "brake"), "Parked in the bay, the lesson asks for the parking brake")
 	_touch(5, brake.get_center(), true)
 	_drag(5, Vector2(brake.end.x + 20, brake.get_center().y))
 	_drag(5, Vector2(brake.end.x + 60, brake.get_center().y))
 	_touch(5, Vector2(brake.end.x + 60, brake.get_center().y), false)
 	await _steps(40)
 	_expect(controls.parking_brake, "A slide off Brake sets the parking brake")
-	await _expect_steps(job.id, ["Drive, then slide off the side of the stick", "Speed locked. Tap Brake to let go",
-		"Park in Bay 05", "Slide from Brake to the right to park"])
-	_expect(_saw("Drive, then slide off the side of the stick", "drive") and _saw("Speed locked. Tap Brake to let go", "brake"),
+	await _expect_steps(job.id, [_race._with_key("Drive, then slide off the side of the stick", "H"), _race._with_key("Speed locked. Tap Brake to let go", "Space"),
+		"Park in Bay 05", _race._with_key("Slide from Brake to the right to park", "P")])
+	_expect(_saw(_race._with_key("Drive, then slide off the side of the stick", "H"), "drive") and _saw(_race._with_key("Speed locked. Tap Brake to let go", "Space"), "brake"),
 		"Drive lock highlights the stick, then Brake")
 	controls.parking_brake = false
 	_race.hud._dispatch_exit.pressed.emit()
 	await _steps(3)
+
+
+## On a keyboard H holds the speed W set and Space lets it go.
+func _keyboard_drive_lock() -> void:
+	await _open_lesson(4, "practice_drive_lock", 0)
+	var controls = _race.controls
+	_key(KEY_W, true)
+	await _steps(30)
+	_key(KEY_H, true)
+	_key(KEY_H, false)
+	_key(KEY_W, false)
+	await _steps(20)
+	_expect(controls.drive_locked() and controls.drive > 0.9 and _race._lesson_step == 1,
+		"H locks the speed and passes the first drive lock step (drive %.2f)" % controls.drive)
+	_key(KEY_SPACE, true)
+	_key(KEY_SPACE, false)
+	await _steps(3)
+	_expect(not controls.drive_locked() and _race._lesson_step == 2, "Space lets the key lock go")
+	_key(KEY_W, true)
+	await _steps(10)
+	_key(KEY_H, true)
+	_key(KEY_H, false)
+	_key(KEY_S, true)
+	await _steps(2)
+	_expect(not controls.drive_locked(), "A fresh press of S lets the key lock go")
+	_key(KEY_S, false)
+	_key(KEY_W, false)
+	await _brake(30)
+	_race.hud._dispatch_exit.pressed.emit()
+	await _steps(3)
+
+
+func _key(code: Key, pressed: bool) -> void:
+	var event := InputEventKey.new()
+	event.physical_keycode = code
+	event.pressed = pressed
+	_race.controls._input(event)
 
 
 ## Up to F2's top shelf with the Reach truck, mast out under the pallet, back in, and down to the bay.
@@ -503,8 +543,34 @@ func _stamp_lesson() -> void:
 	await _still("stamp-desk", 40)
 	await _until(func() -> bool: return false, 200)
 	await _expect_steps(job.id, ["Pick up pallet", "Deliver to Bay T1", "Back into Check-in",
-		"Slide from Brake to the right to park", "Tap Stamp manifest", "Manifest stamped"])
+		_race._with_key("Slide from Brake to the right to park", "P"), "Tap Stamp manifest", "Manifest stamped"])
 	controls.parking_brake = false
+	_race.hud._dispatch_exit.pressed.emit()
+	await _steps(3)
+
+
+## A recovery during the stamp puts the operator back on the truck.
+func _stamp_recovery() -> void:
+	var job: Dictionary = await _open_lesson(6, "practice_stamp", Truck.STAND_UP)
+	var controls = _race.controls
+	_race._reset_body(_race.pallet, job.bay + Vector3.UP * 0.05, false)
+	_race.collected = true
+	Delivery.reset_body(_race.truck, Vector3(-7.08, 0.38, 8.45), false)
+	controls.drive = 0.0
+	controls.brake = true
+	controls.parking_brake = true
+	await _until(func() -> bool: return _race._can_stamp(), 240)
+	_race.hud._dock_stamp.pressed.emit()
+	await _steps(3)
+	_expect(_race.camera_rig.operator_off_truck, "The operator walks to the desk before the recovery (pending %s, parked %s)"
+		% [_race._stamp_pending(), _race._dock_parked()])
+	_race._recover("Load lost")
+	await _steps(3)
+	_expect(not _race.camera_rig.operator_off_truck and _race._dock_stamp < 0
+		and _race._operator.get_parent() == _race.truck.get_node("TruckArt"),
+		"A recovery during the stamp puts the operator back on the truck")
+	controls.parking_brake = false
+	controls.brake = false
 	_race.hud._dispatch_exit.pressed.emit()
 	await _steps(3)
 

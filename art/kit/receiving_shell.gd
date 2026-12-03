@@ -431,6 +431,10 @@ static func build_packing_area(world: Node3D, parent: Node3D) -> void:
 	area.box(bench + Vector3(0.86, 1.08, 0.12), Vector3(0.28, 0.18, 0.24), Kit.MAST, Kit.LIGHT)
 	area.box(bench + Vector3(0.86, 1.08, -0.009), Vector3(0.18, 0.046, 0.020), Kit.IVORY)
 	area.box(bench + Vector3(0, 2.08, 0.43), Vector3(2.37, 0.42, 0.06), Kit.INK)
+	# Camera-only body, padded past the sign board so the chase camera pulls in front of it.
+	var board: StaticBody3D = world.solid(parent, "PackingSignCamera", bench + Vector3(0, 2.08, 0.43),
+		Vector3(2.57, 0.62, 0.16))
+	board.collision_layer = Props.CAMERA_LAYER
 	area.build(parent, "PackingStation")
 	var sign := Kit.label("WEIGH & LABEL", 0.30, Kit.IVORY, false, false, false)
 	sign.position = bench + Vector3(0, 2.08, 0.39)

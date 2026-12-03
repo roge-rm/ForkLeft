@@ -71,6 +71,9 @@ var stability_warning := false:
 			stability_warning = value
 			queue_redraw()
 
+## A fresh press of any of these lets a held speed go.
+const DRIVE_KEYS := [KEY_W, KEY_S, KEY_UP, KEY_DOWN]
+
 var _keys := {}
 var _touches := {}
 var _regions := {}
@@ -200,7 +203,9 @@ func _input(event: InputEvent) -> void:
 				_toggle_parking_brake()
 			elif key == KEY_K and driving_enabled and _has_spreader():
 				_spreader_request = true
-			elif key == KEY_SPACE:
+			elif key == KEY_H and driving_enabled:
+				_toggle_key_lock()
+			elif key in DRIVE_KEYS or key == KEY_SPACE:
 				_cancel_drive_lock()
 		_keys[key] = event.pressed
 		_update_actions()
@@ -327,7 +332,15 @@ func _toggle_parking_brake() -> void:
 	_cancel_drive_lock()
 
 
-## True while a slide off the drive stick holds the speed.
+## H while driving with W or S holds that speed, H again lets it go.
+func _toggle_key_lock() -> void:
+	if drive_locked():
+		_cancel_drive_lock()
+	elif not brake and not _park_waits_for_neutral and _drive_request != 0.0:
+		_locked_drive = _drive_request
+
+
+## True while a slide off the drive stick or the H key holds the speed.
 func drive_locked() -> bool:
 	return _locked_drive != 0.0
 
@@ -419,7 +432,7 @@ func _update_actions() -> void:
 	var forward_key := _held(KEY_W) or _held(KEY_UP)
 	var reverse_key := _held(KEY_S) or _held(KEY_DOWN)
 	_service_brake = _held(KEY_SPACE)
-	if forward_key or reverse_key or _service_brake:
+	if _service_brake:
 		_locked_drive = 0.0
 	_drive_request = float(forward_key) - float(reverse_key) if forward_key or reverse_key else _locked_drive
 	_steer_puck = steer
