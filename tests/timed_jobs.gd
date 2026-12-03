@@ -9,7 +9,9 @@ const JobHUD := preload("res://scripts/job_hud.gd")
 const Truck := preload("res://scripts/truck.gd")
 const Venues := preload("res://scripts/venue_catalogue.gd")
 const Pallet := preload("res://scripts/pallet.gd")
-const STILLS := "build/"
+## Where the stills go: FORKLEFT_STILLS if set, otherwise build/stills.
+var STILLS: String = OS.get_environment("FORKLEFT_STILLS").path_join("") if OS.has_environment("FORKLEFT_STILLS") \
+	else ProjectSettings.globalize_path("res://build/stills/")
 ## Site courses and the trucks driven through each one.
 const SITE_RUNS := {
 	9: [Truck.STARTER, Truck.COMPACT, Truck.STAND_UP],

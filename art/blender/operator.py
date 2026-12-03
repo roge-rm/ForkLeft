@@ -5,7 +5,7 @@ Run headless from the repo root with a Blender that has MPFB, user extensions on
 
 With no body named it builds both, unless only `preview` is given. `check` prints how far
 inner layers poke through outer ones in both poses. `preview` renders the exported glbs to
-build/operator-*.png.
+$FORKLEFT_PREVIEWS/operator-*.png (build/previews by default).
 
 Each glb holds an armature `Skeleton` (MPFB game engine rig, 53 bones) with skinned meshes:
 `Body` (hands and a neck plug), `Head` (head, neck, eyes and brows), the clothes (`Shirt`,
@@ -41,7 +41,7 @@ from bl_ext.blender_org.mpfb.services.targetservice import TargetService
 ARGS = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else []
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 MODELS = os.path.join(ROOT, "art", "models")
-PREVIEWS = "build"
+PREVIEWS = os.environ.get("FORKLEFT_PREVIEWS", os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "..", "build", "previews"))
 TARGETS = LocationService.get_mpfb_data("targets")
 ASSETS = os.path.expanduser("~/.config/blender/4.3/extensions/.user/blender_org/mpfb/data")
 

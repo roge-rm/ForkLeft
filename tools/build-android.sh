@@ -7,7 +7,7 @@ templates="${FORKLEFT_GODOT_TEMPLATES:-$(dirname "$godot_bin")/editor_data/expor
 build_dir="$project_dir/build"
 preset=Android
 export_mode=--export-debug
-default_apk=build/forkleft-debug.apk
+default_apk="$build_dir/forkleft-debug.apk"
 if [[ "${1:-}" == --emulator ]]; then
 	preset="Android emulator"
 	default_apk="$build_dir/forkleft-emulator.apk"
@@ -34,6 +34,15 @@ elif [[ "${1:-}" == --release ]]; then
 	fi
 fi
 apk_path="$(realpath -m "${1:-$default_apk}")"
+
+# The radio's songs aren't in the repo. Copy them in from FORKLEFT_MUSIC if it's there,
+# otherwise the game builds without music.
+music_dir="${FORKLEFT_MUSIC:-$HOME/Projects/material/forkleft/music}"
+if compgen -G "$music_dir/*.ogg" > /dev/null; then
+	cp --update "$music_dir"/*.ogg "$project_dir/audio/music/"
+else
+	echo "No music in $music_dir, building without the radio." >&2
+fi
 android_sdk="${ANDROID_SDK_ROOT:-${ANDROID_HOME:-$HOME/Android/Sdk}}"
 java_sdk="${JAVA_HOME:-/usr/lib/jvm/default-java}"
 

@@ -26,3 +26,7 @@ export_credentials.cfg
 
 # Python
 __pycache__/
+
+# Music is kept outside the repo; tools/build-android.sh copies it in
+/audio/music/*.ogg
+/audio/music/*.ogg.import

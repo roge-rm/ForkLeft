@@ -153,6 +153,8 @@ tools/build-android.sh --emulator  # x86_64 APK for the emulator
 tools/build-android.sh --release   # signed release APK in build/
 ```
 
+The radio's songs aren't in the repo. The build script copies them in from `FORKLEFT_MUSIC` when it's set. Without them the game builds and plays with the radio off.
+
 The release build reads its key from `../Keys/forkleft-keystore.properties`, or from `FORKLEFT_SIGNING_PROPERTIES`. The worksite sound effects are baked into `audio/worksite.res`. Rebuild them with `build/godot/godot --headless --path . -s tools/bake-worksite-audio.gd`.
 
 The game code is in `scripts`. Truck, operator and menu models are made by the Blender scripts in `art/blender` and loaded from `art/models`.
@@ -173,4 +175,4 @@ ForkLeft is free software under the GNU General Public License, version 3 or lat
 
 Copyright © 2026 Dan Hunke.
 
-It uses the [Godot Engine](https://godotengine.org), under the MIT licence. The music in `audio/music` is mine and isn't covered by the GPL. See [CREDITS](audio/music/CREDITS.md).
+It uses the [Godot Engine](https://godotengine.org), under the MIT licence. The music is mine, isn't covered by the GPL and isn't in this repo. It's included in the release APKs. See [CREDITS](audio/music/CREDITS.md).

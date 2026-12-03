@@ -7,7 +7,9 @@ const Hints := preload("res://scripts/shift_hints.gd")
 const Truck := preload("res://scripts/truck.gd")
 const Pallet := preload("res://scripts/pallet.gd")
 const Delivery := preload("res://scripts/delivery.gd")
-const STILLS := "build/"
+## Where the stills go: FORKLEFT_STILLS if set, otherwise build/stills.
+var STILLS: String = OS.get_environment("FORKLEFT_STILLS").path_join("") if OS.has_environment("FORKLEFT_STILLS") \
+	else ProjectSettings.globalize_path("res://build/stills/")
 ## The lesson each hint links to, by job id.
 const HINT_LESSONS := {"drive_lock": "practice_drive_lock", "side_shift": "practice_fork_fit",
 	"stamp": "practice_stamp", "reach": "practice_reach", "locks": "practice_locks", "raised": "practice_raised"}
