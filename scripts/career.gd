@@ -307,6 +307,12 @@ func _valid_event(offer: Dictionary) -> bool:
 		"misplaced":
 			return event.get("load") is int and event.load >= 0 and event.load < count \
 				and event.get("at") is Vector3 and event.at.is_finite() and event.get("area") is String
+		"safety":
+			var route: Variant = event.get("route")
+			return route is Array and route.size() >= 2 \
+				and route.all(func(at: Variant) -> bool: return at is Vector3 and at.is_finite()) \
+				and event.get("start") is float and event.start >= 0.0 \
+				and event.get("length") is float and event.length > 0.0
 	return false
 
 

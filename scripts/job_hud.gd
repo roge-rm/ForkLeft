@@ -49,7 +49,9 @@ const BOARD_ACCENT := Color("F0C747")
 const BOARD_CARD := Color("273C4C")
 # Holt Lifting's green, lightened to read on the board card.
 const HOLT_TEXT := Color("9CD3A8")
-const NOTICE_COLOURS: Array[Color] = [Color("F0C747"), Color("EE9F32"), Color("E2553F"), Color("7FB6E3")]
+# Good, warning, loss, info and a Dispatch radio call.
+const NOTICE_COLOURS: Array[Color] = [Color("F0C747"), Color("EE9F32"), Color("E2553F"), Color("7FB6E3"),
+	Color("6FCFA4")]
 const PROMPT_COLOUR := Color("E8B923")
 # Wide enough for Job board, Clients, Dealer and Main menu in one row.
 const LOBBY_WIDTH := 330
@@ -149,6 +151,7 @@ var _notice_panel: PanelContainer
 var _notice_icon: Control
 var _notice_text: Label
 var _notice_tag: Label
+var _notice_from: Label
 var _notice_kind := -1
 var _status := Status.DISPATCH
 var _medal_targets: HBoxContainer
@@ -779,10 +782,11 @@ func _build_notice(parent: Control) -> void:
 	_notice_icon.custom_minimum_size = Vector2(22, 22)
 	_notice_icon.size_flags_vertical = Control.SIZE_SHRINK_CENTER
 	_notice_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_notice_icon.draw.connect(_draw_notice_icon)
+	_notice_icon.draw.connect(func() -> void: _draw_notice_icon(_notice_icon, _notice_kind))
 	line.add_child(_notice_icon)
 	var words := _column(line)
 	words.add_theme_constant_override("separation", 0)
+	_notice_from = _radio_label(words)
 	_notice_text = _board_label(words, 17, TEXT_COLOUR)
 	_notice_tag = _board_label(words, 14, NOTICE_COLOURS[PaidShift.Notice.GOOD])
 	for label: Label in [_notice_text, _notice_tag]:
@@ -793,10 +797,22 @@ func _build_rush(parent: Control) -> void:
 	var row := _row(parent)
 	row.alignment = BoxContainer.ALIGNMENT_CENTER
 	_rush_panel = _panel(row, PANEL_COLOUR)
+	_rush_panel.add_theme_stylebox_override("panel", _radio_style())
 	_rush_panel.hide()
-	var column := _column(_rush_panel)
+	var line := _row(_rush_panel)
+	line.add_theme_constant_override("separation", 9)
+	var icon := Control.new()
+	icon.custom_minimum_size = Vector2(22, 22)
+	icon.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
+	icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	icon.draw.connect(func() -> void: _draw_notice_icon(icon, PaidShift.Notice.RADIO))
+	line.add_child(icon)
+	var column := _column(line)
 	column.add_theme_constant_override("separation", 6)
-	_rush_text = _board_label(column, 17, TEXT_COLOUR)
+	var words := _column(column)
+	words.add_theme_constant_override("separation", 0)
+	_radio_label(words).show()
+	_rush_text = _board_label(words, 17, TEXT_COLOUR)
 	_rush_text.autowrap_mode = TextServer.AUTOWRAP_OFF
 	var buttons := _row(column)
 	buttons.add_theme_constant_override("separation", 10)
@@ -809,7 +825,25 @@ func _build_rush(parent: Control) -> void:
 ## The dispatcher's extra-load question, with buttons for touch and keys on desktop.
 func show_rush(pending: bool, rate: int) -> void:
 	_rush_panel.visible = pending
-	_rush_text.text = "Dispatch: one more pallet came in. Take it for overtime, %s?" % _money(rate)
+	_rush_text.text = "One more pallet came in. Take it for overtime, %s?" % _money(rate)
+
+
+## The small "DISPATCH" caller line over a radio call.
+func _radio_label(parent: Control) -> Label:
+	var label := _board_label(parent, 13, NOTICE_COLOURS[PaidShift.Notice.RADIO])
+	label.text = "DISPATCH"
+	label.autowrap_mode = TextServer.AUTOWRAP_OFF
+	label.add_theme_constant_override("line_spacing", 0)
+	label.hide()
+	return label
+
+
+func _radio_style() -> StyleBoxFlat:
+	var style := _panel_style(PANEL_COLOUR)
+	style.border_color = NOTICE_COLOURS[PaidShift.Notice.RADIO]
+	style.set_border_width_all(2)
+	style.border_width_left = 5
+	return style
 
 
 func _build_prompt(parent: Control) -> void:
@@ -880,6 +914,7 @@ func show_notice(notice: Dictionary) -> void:
 	_notice_text.text = notice.text
 	_notice_tag.text = notice.get("tag", "")
 	_notice_tag.visible = not _notice_tag.text.is_empty()
+	_notice_from.visible = notice.kind == PaidShift.Notice.RADIO
 	if notice.kind != _notice_kind:
 		_notice_kind = notice.kind
 		var style := _panel_style(PANEL_COLOUR)
@@ -890,33 +925,41 @@ func show_notice(notice: Dictionary) -> void:
 		_notice_icon.queue_redraw()
 
 
-func _draw_notice_icon() -> void:
-	if _notice_kind < 0:
+func _draw_notice_icon(icon: Control, kind: int) -> void:
+	if kind < 0:
 		return
-	var colour := NOTICE_COLOURS[_notice_kind]
+	var colour := NOTICE_COLOURS[kind]
 	var ink := MENU_COLOUR
-	var c := _notice_icon.size * 0.5
-	match _notice_kind:
+	var c := icon.size * 0.5
+	match kind:
 		PaidShift.Notice.GOOD:
 			# A coin with a tick stamped in it.
-			_notice_icon.draw_circle(c, 10.5, colour.darkened(0.28))
-			_notice_icon.draw_circle(c, 8.8, colour)
-			_notice_icon.draw_polyline(PackedVector2Array([c + Vector2(-4.5, 0.2), c + Vector2(-1.3, 3.4),
+			icon.draw_circle(c, 10.5, colour.darkened(0.28))
+			icon.draw_circle(c, 8.8, colour)
+			icon.draw_polyline(PackedVector2Array([c + Vector2(-4.5, 0.2), c + Vector2(-1.3, 3.4),
 				c + Vector2(4.6, -3.2)]), ink, 2.4, true)
 		PaidShift.Notice.WARNING:
-			_notice_icon.draw_colored_polygon(PackedVector2Array([c + Vector2(0, -10), c + Vector2(10.5, 8.5),
+			icon.draw_colored_polygon(PackedVector2Array([c + Vector2(0, -10), c + Vector2(10.5, 8.5),
 				c + Vector2(-10.5, 8.5)]), colour)
-			_notice_icon.draw_line(c + Vector2(0, -4.2), c + Vector2(0, 2.4), ink, 2.4, true)
-			_notice_icon.draw_circle(c + Vector2(0, 5.4), 1.4, ink)
+			icon.draw_line(c + Vector2(0, -4.2), c + Vector2(0, 2.4), ink, 2.4, true)
+			icon.draw_circle(c + Vector2(0, 5.4), 1.4, ink)
 		PaidShift.Notice.INFO:
 			# A blue roundel with an ivory i.
-			_notice_icon.draw_circle(c, 10.5, colour)
-			_notice_icon.draw_circle(c + Vector2(0, -5.0), 1.7, TEXT_COLOUR)
-			_notice_icon.draw_line(c + Vector2(0, -1.6), c + Vector2(0, 6.0), TEXT_COLOUR, 2.6, true)
+			icon.draw_circle(c, 10.5, colour)
+			icon.draw_circle(c + Vector2(0, -5.0), 1.7, TEXT_COLOUR)
+			icon.draw_line(c + Vector2(0, -1.6), c + Vector2(0, 6.0), TEXT_COLOUR, 2.6, true)
 		PaidShift.Notice.LOSS:
-			_notice_icon.draw_circle(c, 10.5, colour)
+			icon.draw_circle(c, 10.5, colour)
 			for direction: Vector2 in [Vector2(1, 1), Vector2(1, -1)]:
-				_notice_icon.draw_line(c - direction * 4.2, c + direction * 4.2, TEXT_COLOUR, 2.4, true)
+				icon.draw_line(c - direction * 4.2, c + direction * 4.2, TEXT_COLOUR, 2.4, true)
+		PaidShift.Notice.RADIO:
+			# A handheld radio: body, aerial and speaker slots, with two waves off the side.
+			icon.draw_rect(Rect2(c + Vector2(-6.5, -4.5), Vector2(10, 15)), colour)
+			icon.draw_line(c + Vector2(-4.5, -4.5), c + Vector2(-4.5, -11), colour, 2.2, true)
+			for y: float in [-1.5, 1.5, 4.5]:
+				icon.draw_line(c + Vector2(-4.5, y), c + Vector2(1.5, y), ink, 1.4)
+			for radius: float in [4.5, 8.0]:
+				icon.draw_arc(c + Vector2(3.5, -3.0), radius, -0.9, 0.5, 8, colour, 1.6, true)
 
 
 func show_dock_stamp(available: bool) -> void:
@@ -1161,8 +1204,10 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 				if invoice.rental > 0:
 					lines.append("Rental paid at booking  " + _money(-invoice.rental))
 			if invoice.has("event_label"):
-				lines.append("%s  %s" % [invoice.event_label,
-					_money(invoice.event_pay) if invoice.event_pay > 0 else invoice.event_note])
+				var pay := _money(invoice.event_pay)
+				if invoice.event_pay < 0:
+					pay += " · " + invoice.event_note
+				lines.append("%s  %s" % [invoice.event_label, pay if invoice.event_pay != 0 else invoice.event_note])
 			if invoice.get("turn_credit", 0) > 0:
 				lines.append("Dock turn credit  " + _money(invoice.turn_credit))
 			if invoice.has("crew"):

@@ -17,13 +17,15 @@ const Economy := preload("res://scripts/career_economy.gd")
 const Holt := preload("res://scripts/holt.gd")
 const JobBoard := preload("res://scripts/job_board.gd")
 const AisleBlock := preload("res://scripts/aisle_block.gd")
+const SafetyWalk := preload("res://scripts/safety_walk.gd")
 const DEADLINE := Contracts.RECEIVING.deadline
 const DROPS := Contracts.RECEIVING.drops
 
 enum LoadStatus { WAITING, ACCEPTED, LOST }
-enum Notice { GOOD, WARNING, LOSS, INFO }
+## RADIO is a call from Dispatch, shown with its own look.
+enum Notice { GOOD, WARNING, LOSS, INFO, RADIO }
 
-const NOTICE_TIME: Array[float] = [2.6, 1.6, 3.0, 6.0]
+const NOTICE_TIME: Array[float] = [2.6, 1.6, 3.0, 6.0, 6.0]
 # Rush add-on: offered once about half the loads are delivered. Overtime pays a quarter over the load rate.
 const RUSH_TIME := 180.0
 const RUSH_WAIT := 40.0
@@ -61,6 +63,8 @@ var _fragile_told := false
 var _misplaced_told := false
 ## The block across the closed aisle once a Blocked aisle event has closed it.
 var aisle_block: StaticBody3D
+## The inspector's walk in a Safety walk event, or null.
+var safety_walk: SafetyWalk
 var _status: Array[LoadStatus] = []
 var _settled: Array[float] = []
 var _stamped: Array[bool] = []
@@ -123,7 +127,7 @@ func answer_rush(accept: bool) -> bool:
 		return false
 	if not accept:
 		_rush_state = "declined"
-		_post(Notice.INFO, "Dispatch: no problem, another crew has it.")
+		_post(Notice.RADIO, "No problem, another crew has it.")
 		return true
 	var rush := event()
 	contract = base_contract.duplicate(true)
@@ -138,7 +142,7 @@ func answer_rush(accept: bool) -> bool:
 	rush_index = load_count() - 1
 	_rush_state = "accepted"
 	_spawn_load(rush_index, true)
-	_post(Notice.INFO, "Dispatch: Load %d added, %d more minutes." % [rush_index + 1, roundi(RUSH_TIME / 60.0)])
+	_post(Notice.RADIO, "Load %d added, %d more minutes." % [rush_index + 1, roundi(RUSH_TIME / 60.0)])
 	load_added.emit(rush_index)
 	return true
 
@@ -151,6 +155,9 @@ func prepare(active: bool) -> void:
 	base_contract = contract
 	for index: int in load_count():
 		_spawn_load(index, active)
+	if event().get("id") == "safety":
+		safety_walk = SafetyWalk.new(event())
+		add_child(safety_walk)
 
 
 func _spawn_load(index: int, active: bool) -> void:
@@ -218,20 +225,24 @@ func advance(mast: Node3D, delta: float, elapsed: float) -> String:
 func _tick_events(delta: float, mast: Node3D) -> void:
 	if fragile_load() >= 0 and not _fragile_told and _clock >= FRAGILE_DELAY:
 		_fragile_told = true
-		_post(Notice.INFO, "Dispatch: Load %d is fragile. Go easy on it." % (fragile_load() + 1))
+		_post(Notice.RADIO, "Load %d is fragile. Go easy on it." % (fragile_load() + 1))
 	if misplaced_load() >= 0 and not _misplaced_told and _clock >= FRAGILE_DELAY:
 		_misplaced_told = true
-		_post(Notice.INFO, "Dispatch: Load %d isn't in its bay. Look around %s." % [misplaced_load() + 1, event().area])
+		_post(Notice.RADIO, "Load %d isn't in its bay. Look around %s." % [misplaced_load() + 1, event().area])
 	if event().get("id") == "blocked" and aisle_block == null and delivered >= 1 and delivered < load_count() \
 			and _block_clear(mast.get_parent().global_position):
 		close_aisle()
+	if safety_walk != null:
+		var call := safety_walk.tick(delta, _clock, mast.get_parent())
+		if not call.is_empty():
+			_post(Notice.RADIO, call)
 	var rush := event()
 	if rush.get("id") != "rush":
 		return
 	if _rush_state.is_empty() and delivered >= ceili(load_count() * 0.5) and delivered < load_count():
 		_rush_state = "offered"
 		_rush_left = RUSH_WAIT
-		notice_posted.emit(Notice.INFO)
+		notice_posted.emit(Notice.RADIO)
 	elif rush_pending():
 		_rush_left -= delta
 		if _rush_left <= 0.0:
@@ -245,7 +256,7 @@ func close_aisle() -> void:
 		return
 	aisle_block = AisleBlock.build(self, block)
 	var cause := "A truck broke down in the %s aisle" if block.kind == "truck" else "There's a spill in the %s aisle"
-	_post(Notice.INFO, ("Dispatch: " + cause + ". It's closed, use another aisle.") % block.aisle)
+	_post(Notice.RADIO, (cause + ". It's closed, use another aisle.") % block.aisle)
 
 
 ## True when neither the truck nor any load is in or next to the block's footprint.
@@ -549,4 +560,10 @@ func _event_invoice() -> Dictionary:
 				var note := "Load %d found" % (index + 1) if _status[index] == LoadStatus.ACCEPTED \
 					else "Load %d not delivered" % (index + 1)
 				return {"event_label": "Misplaced pallet", "event_pay": 0, "event_note": note}
+		"safety":
+			if safety_walk != null and safety_walk.state != "":
+				if safety_walk.incidents > 0:
+					var count := "%d incident%s" % [safety_walk.incidents, "" if safety_walk.incidents == 1 else "s"]
+					return {"event_label": "Safety walk fines", "event_pay": -safety_walk.fines(), "event_note": count}
+				return {"event_label": "Safety walk credit", "event_pay": SafetyWalk.CREDIT, "event_note": "Clean walk"}
 	return {}

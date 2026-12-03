@@ -1,7 +1,7 @@
 extends SceneTree
 
 ## Shift events: the roll, saving, the card line, the Rush add-on, the Fragile surprise,
-## the Blocked aisle and the Misplaced pallet.
+## the Blocked aisle, the Misplaced pallet and the Safety walk.
 
 const Main := preload("res://scenes/main.tscn")
 const Career := preload("res://scripts/career.gd")
@@ -13,6 +13,9 @@ const Pallet := preload("res://scripts/pallet.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
 const Truck := preload("res://scripts/truck.gd")
 const LaneGraph := preload("res://scripts/lane_graph.gd")
+const SafetyWalk := preload("res://scripts/safety_walk.gd")
+# Cedar's rack rows on the floor, as x from, z from, x to, z to, for the walk's checks.
+const RACKS := [Rect2(-4.25, -10.5, 2.1, 10.0), Rect2(2.15, -10.5, 2.1, 10.0), Rect2(2.15, 3.3, 2.1, 3.0)]
 
 var _failures := 0
 var _path := "user://shift-events-%d.cfg" % Time.get_ticks_usec()
@@ -29,6 +32,8 @@ func _run() -> void:
 	var fragiles := 0
 	var blocks := 0
 	var misplaced := 0
+	var safety := 0
+	var safety_ok := true
 	var blocked_ok := true
 	var misplaced_ok := true
 	var families := {}
@@ -58,6 +63,12 @@ func _run() -> void:
 						and not points.any(func(at: Vector3) -> bool: return LaneGraph.aisle_of(at) == event.aisle) \
 						and LaneGraph.reachable(event.aisle, offer.start, points) \
 						and LaneGraph.aisle_of(event.at) == event.aisle
+				elif event.id == "safety":
+					safety += 1
+					var key: String = "safety " + offer.family
+					families[key] = families.get(key, 0) + 1
+					safety_ok = safety_ok and JobBoard.site_of(offer) == JobBoard.CEDAR and _route_clear(offer, event.route) \
+						and event.start >= JobBoard.SAFETY_START.x and event.length >= JobBoard.SAFETY_LENGTH.x
 				elif event.id == "misplaced":
 					misplaced += 1
 					var pickup: Vector3 = offer.pickups[event.load]
@@ -68,17 +79,18 @@ func _run() -> void:
 						and spot.distance_to(pickup) >= JobBoard.MISPLACED_RANGE.x \
 						and spot.distance_to(pickup) <= JobBoard.MISPLACED_RANGE.y \
 						and JobBoard._clear_positions(test) and JobBoard.site_of(offer) in [JobBoard.CEDAR, JobBoard.JUNIPER]
-				pays_match = pays_match and JobBoard.event_pays(offer) == (event.id == "rush") \
+				pays_match = pays_match and JobBoard.event_pays(offer) == (event.id in ["rush", "safety"]) \
 					and not offer.get("two_crew", false)
 	var share := float(events) / offers
-	print("events %d of %d offers (%.2f), rush %d, fragile %d, blocked %d, misplaced %d"
-		% [events, offers, share, rushes, fragiles, blocks, misplaced])
+	print("events %d of %d offers (%.2f), rush %d, fragile %d, blocked %d, misplaced %d, safety %d"
+		% [events, offers, share, rushes, fragiles, blocks, misplaced, safety])
 	print(families)
 	_expect(blocks > 0 and blocked_ok, "Blocked aisles roll only on Cedar floor work with another aisle open")
 	_expect(misplaced > 0 and misplaced_ok, "Misplaced pallets roll only where a free floor spot is nearby")
+	_expect(safety > 0 and safety_ok, "Safety walks roll only at Cedar, on loops clear of racks, closures and the shift's loads")
 	_expect(same, "The same seed and day roll the same board and events")
 	_expect(share > 0.22 and share < 0.40, "About one shift in three has an event")
-	_expect(rushes > 0 and fragiles > 0 and pays_match, "Both types roll, only Rush pays, never on two-crew shifts")
+	_expect(rushes > 0 and fragiles > 0 and pays_match, "Events roll, only Rush and Safety walk pay, never on two-crew shifts")
 
 	var rush := _find("rush")
 	var fragile := _find("fragile")
@@ -199,6 +211,7 @@ func _run() -> void:
 	_close(game)
 	await _blocked_aisle()
 	await _misplaced_pallet()
+	await _safety_walk()
 	print("shift_events: %d failures" % _failures)
 	quit(1 if _failures > 0 else 0)
 
@@ -364,8 +377,9 @@ func _misplaced_pallet() -> void:
 		and load.global_position.distance_to(offer.pickups[index]) > 1.5, "The load starts in the wrong spot")
 	await _until(func() -> bool: return not game.shift.notice().is_empty(), 3.0)
 	var told: String = game.shift.notice().get("text", "")
-	_expect(told == "Dispatch: Load %d isn't in its bay. Look around %s." % [index + 1, lost.area],
-		"Dispatch says which load and where to look")
+	_expect(told == "Load %d isn't in its bay. Look around %s." % [index + 1, lost.area]
+		and game.shift.notice().kind == PaidShift.Notice.RADIO, "Dispatch radios which load and where to look")
+	_expect(game.hud._notice_from.visible and game.hud._notice_from.text == "DISPATCH", "The notice reads as a radio call")
 	_expect(game.hud._notice_panel.visible and game.hud._notice_text.text == told, "The HUD shows it")
 	var signs := game._markers.find_children("*", "Label3D", true, false).filter(func(label: Label3D) -> bool:
 		return label.text == "LOAD %d?" % (index + 1))
@@ -384,3 +398,148 @@ func _misplaced_pallet() -> void:
 	_expect(receipt.delivered == count and receipt.net == offer.callout + count * offer.rate + receipt.bonus
 		- quote.running - quote.transport, "A Misplaced pallet pays as normal")
 	_close(game)
+
+
+## True when every leg of the walk keeps clear of the racks, the closure's aisle and the shift's
+## pickups, drops and stands.
+func _route_clear(offer: Dictionary, route: Array) -> bool:
+	var points: Array = offer.pickups + offer.drops
+	var closed := LaneGraph.aisle_of(Vector3(offer.closure.x, 0, -5.0)) if offer.has("closure") else ""
+	for index: int in route.size():
+		var from: Vector3 = route[index]
+		var to: Vector3 = route[(index + 1) % route.size()]
+		for step: int in 41:
+			var at := from.lerp(to, step / 40.0)
+			if not _walkable(at, closed):
+				return false
+			if points.any(func(point: Vector3) -> bool: return Vector2(point.x, point.z).distance_to(
+					Vector2(at.x, at.z)) < JobBoard.SAFETY_CLEAR - 0.01):
+				return false
+	return true
+
+
+## Outside every rack row by the inspector's half width, out of the closed aisle and on Cedar's floor.
+func _walkable(at: Vector3, closed: String) -> bool:
+	for rack: Rect2 in RACKS:
+		if rack.grow(0.25).has_point(Vector2(at.x, at.z)):
+			return false
+	return absf(at.x) < 9.6 and at.z > -12.0 and at.z < 10.0 and (closed.is_empty() or LaneGraph.aisle_of(at) != closed)
+
+
+## Safety walk: the inspector walks the loop and never through a rack or another body, a fast pass
+## near them is one fine however long it lasts, a slow pass is none, contact is an incident,
+## and a clean walk is a credit. Both show on the invoice.
+func _safety_walk() -> void:
+	var found := _find("safety")
+	_expect(not found.is_empty(), "A board with a Safety walk can be found")
+	if found.is_empty():
+		return
+	var offer: Dictionary = found.board[found.id]
+	var walk_event: Dictionary = offer.event
+	var game := await _open(found, "i", false)
+	_expect(game.career.contract_for(found.id).event == walk_event, "A reopened career keeps the Safety walk")
+	_expect(game.hud._job_event.visible, "The card says Possible extra work for a Safety walk")
+	game.start_or_restart()
+	await _steps(3)
+	var walk: SafetyWalk = game.shift.safety_walk
+	_expect(walk != null and not walk.inspector.visible and walk.state == "", "The inspector waits for the walk's start")
+	# Park the truck clear of the loop and bring the walk forward.
+	var ride: float = Truck.PROFILES[Truck.STARTER].get("ride_height", 0.407)
+	Delivery.reset_body(game.truck, Vector3(-4.0, ride, 6.2), true)
+	walk.start = game.shift._clock + 0.2
+	walk.length = 200.0
+	await _until(func() -> bool: return walk.state == "walking", 2.0)
+	_expect(walk.inspector.visible and game.shift.notice().get("kind") == PaidShift.Notice.RADIO
+		and game.shift.notice().text.begins_with("Safety walk on the floor"), "Dispatch radios the start of the walk")
+	var space := game.get_world_3d().direct_space_state
+	var probe := PhysicsShapeQueryParameters3D.new()
+	var body := CapsuleShape3D.new()
+	body.radius = 0.22
+	body.height = 1.7
+	probe.shape = body
+	probe.exclude = [game.truck.get_rid()]
+	var clear := true
+	var corners := 0
+	var last_next := walk._next
+	for frame: int in roundi(52.0 * 60.0):
+		await physics_frame
+		var at := walk.inspector.global_position
+		probe.transform = Transform3D(Basis.IDENTITY, at + Vector3.UP * 0.9)
+		if not _walkable(at, "") or not space.intersect_shape(probe, 4).is_empty():
+			clear = false
+		if walk._next != last_next:
+			corners += 1
+			last_next = walk._next
+	_expect(clear, "The inspector stays out of racks, walls and loads")
+	_expect(corners >= walk.route.size(), "The inspector walks the whole loop")
+	_expect(walk.incidents == 0, "A parked truck draws no write-ups")
+
+	# A slow pass alongside: no fine.
+	await _pass(game, walk, 0.8)
+	_expect(walk.incidents == 0, "A slow pass near the inspector is no incident")
+	# A fast pass: one fine, however long it is in range.
+	await _pass(game, walk, 2.6)
+	var told: Array = game.shift._notices.filter(func(notice: Dictionary) -> bool:
+		return notice.kind == PaidShift.Notice.RADIO and notice.text.begins_with("Inspector caught you speeding"))
+	_expect(walk.incidents == 1 and told.size() == 1, "A fast pass near the inspector is one incident and one radio call")
+	# Contact once the cooldown is over.
+	await _steps(roundi(SafetyWalk.COOLDOWN * 60.0) + 5)
+	Delivery.reset_body(game.truck, walk.inspector.global_position + Vector3(0, ride, 0.9), true)
+	await _until(func() -> bool: return walk.incidents == 2, 1.0)
+	_expect(walk.incidents == 2, "Contact with the inspector is an incident")
+	_expect(not RACKS.any(func(rack: Rect2) -> bool:
+		return rack.has_point(Vector2(walk.inspector.global_position.x, walk.inspector.global_position.z))),
+		"Stepping aside keeps the inspector out of the racks")
+	Delivery.reset_body(game.truck, Vector3(-4.0, ride, 6.2), true)
+	var count: int = offer.pickups.size()
+	await _deliver(game, 0, count)
+	await _until(func() -> bool: return game.phase == Dispatch.Phase.FINISHED, 20.0)
+	var receipt := game.career.pending_invoice()
+	var quote := Economy.equipment_quote(offer, Truck.STARTER, false)
+	_expect(receipt.get("event_label") == "Safety walk fines" and receipt.get("event_pay") == -2 * SafetyWalk.FINE
+		and receipt.get("event_note") == "2 incidents", "The fines are their own invoice line")
+	_expect(receipt.net == offer.callout + count * offer.rate + receipt.bonus - quote.running - quote.transport
+		- 2 * SafetyWalk.FINE, "Fines come off the net pay")
+	_expect(game.hud._clock.text.contains("Safety walk fines"), "The invoice shows the fines")
+	_close(game)
+
+	# A clean walk: the credit.
+	game = await _start(found, "j")
+	walk = game.shift.safety_walk
+	Delivery.reset_body(game.truck, Vector3(-4.0, ride, 6.2), true)
+	walk.start = game.shift._clock + 0.2
+	walk.length = 3.0
+	await _until(func() -> bool: return walk.state == "done", 5.0)
+	_expect(walk.state == "done" and not walk.inspector.visible, "The inspector leaves when the walk is over")
+	await _deliver(game, 0, count)
+	await _until(func() -> bool: return game.phase == Dispatch.Phase.FINISHED, 20.0)
+	receipt = game.career.pending_invoice()
+	_expect(receipt.get("event_label") == "Safety walk credit" and receipt.get("event_pay") == SafetyWalk.CREDIT,
+		"A clean walk is a credit on the invoice")
+	_expect(receipt.net == offer.callout + count * offer.rate + receipt.bonus - quote.running - quote.transport
+		+ SafetyWalk.CREDIT, "The credit adds to the net pay")
+	_expect(game.hud._clock.text.contains("Safety walk credit"), "The invoice shows the credit")
+	_close(game)
+
+
+## Drives the truck past the inspector at `speed`, 1.4 m off their line, without touching anything else.
+func _pass(game: Dispatch, walk: SafetyWalk, speed: float) -> void:
+	var truck: RigidBody3D = game.truck
+	var lane: Vector3 = (walk.route[walk._next] - walk._line).normalized()
+	var side := Vector3(-lane.z, 0, lane.x)
+	var from: Vector3 = walk.inspector.global_position - lane * 4.5 + side * 1.4
+	var layer := truck.collision_layer
+	var mask := truck.collision_mask
+	truck.collision_layer = 0
+	truck.collision_mask = 0
+	truck.gravity_scale = 0.0
+	var heading := atan2(-lane.x, -lane.z)
+	Delivery.reset_body(truck, from + Vector3.UP * 0.6, false, heading)
+	for frame: int in roundi(9.0 / speed * 60.0):
+		truck.linear_velocity = lane * speed
+		truck.angular_velocity = Vector3.ZERO
+		await physics_frame
+	Delivery.reset_body(truck, Vector3(-4.0, 0.407, 6.2), true)
+	truck.collision_layer = layer
+	truck.collision_mask = mask
+	truck.gravity_scale = 1.0

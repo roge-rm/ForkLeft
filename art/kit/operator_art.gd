@@ -99,6 +99,8 @@ var _looking_back := false
 ## Neck and head poses before look_back turns them.
 var _neck_rest := Quaternion.IDENTITY
 var _head_rest := Quaternion.IDENTITY
+## Leg poses before stride swings them, taken on the first stride after each pose.
+var _stride_rest := {}
 
 
 static func read_profile(options: ConfigFile) -> Dictionary:
@@ -151,6 +153,46 @@ func stand() -> void:
 	_seat = -1
 	if _skeleton != null:
 		_pose()
+
+
+## Sets one paint surface ("hat", "vest", "workwear" and so on), after dress().
+func tint(surface: String, colour: Color) -> void:
+	if _materials.has(surface):
+		_materials[surface].albedo_color = colour
+
+
+## Swings the legs for a walking step from the standing pose. `phase` is in radians, one step
+## per half turn; `amount` 0 stands still and 1 is a full stride.
+func stride(phase: float, amount: float) -> void:
+	if _skeleton == null:
+		return
+	if _stride_rest.is_empty():
+		for bone: String in ["thigh_l", "thigh_r", "calf_l", "calf_r"]:
+			var index := _skeleton.find_bone(bone)
+			if index >= 0:
+				_stride_rest[index] = _skeleton.get_bone_pose_rotation(index)
+	for index: int in _stride_rest:
+		_skeleton.set_bone_pose_rotation(index, _stride_rest[index])
+	if amount <= 0.0 or _stride_rest.size() < 4:
+		return
+	for side: float in [-1.0, 1.0]:
+		var s := "_l" if side < 0.0 else "_r"
+		var swing := sin(phase) * side * amount
+		_turn(_skeleton.find_bone("thigh" + s), Vector3.RIGHT, swing * 0.42)
+		# The knee bends as the leg comes through.
+		_turn(_skeleton.find_bone("calf" + s), Vector3.RIGHT, -maxf(cos(phase) * side, 0.0) * amount * 0.55)
+
+
+## A bone's position in this node's frame, for hanging props on the posed body.
+func bone_point(bone: String) -> Vector3:
+	if _skeleton == null or _skeleton.find_bone(bone) < 0:
+		return Vector3.ZERO
+	var frame := Transform3D.IDENTITY
+	var node: Node = _skeleton
+	while node != self:
+		frame = (node as Node3D).transform * frame
+		node = node.get_parent()
+	return frame * _global(_skeleton.find_bone(bone)).origin
 
 
 func look_back(behind: bool) -> void:
@@ -250,6 +292,7 @@ func _pose() -> void:
 		if short < 0.01:
 			break
 		extra += short
+	_stride_rest.clear()
 	_neck_rest = _skeleton.get_bone_pose_rotation(_skeleton.find_bone("neck_01"))
 	_head_rest = _skeleton.get_bone_pose_rotation(_skeleton.find_bone("head"))
 	look_back(_looking_back)

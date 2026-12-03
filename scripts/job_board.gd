@@ -30,6 +30,7 @@ const EVENTS := [
 	{"id": "fragile", "weight": 2, "pays": false},
 	{"id": "blocked", "weight": 2, "pays": false},
 	{"id": "misplaced", "weight": 2, "pays": false},
+	{"id": "safety", "weight": 2, "pays": true},
 ]
 const RUSH_FAMILIES := ["morning_receiving", "floor_returns", "packing_transfer", "dock_staging",
 	"outbound_resort", "yard_outbound", "gate_collection", "yard_sort", "shed_resort"]
@@ -40,6 +41,14 @@ const BLOCKED_FAMILIES := ["morning_receiving", "floor_returns", "packing_transf
 	"cedar_route", "shelf_top_up", "shelf_rotation", "glass_stock"]
 # Misplaced pallet: the load waits in a free floor spot this far from its marked one, in metres.
 const MISPLACED_RANGE := Vector2(2.0, 9.0)
+# Safety walk: a loop of Cedar's lanes up two aisles and along the cross aisles at these z, or
+# back and forth along the south cross aisle, kept this far from every pickup, drop and stand.
+# Start and length are in seconds of shift.
+const SAFETY_LANES := Vector2(1.9, -11.25)
+const SAFETY_CLEAR := 1.3
+const SAFETY_AISLE_X := {"west": -6.6, "centre": 0.0, "east": 6.6}
+const SAFETY_START := Vector2(20.0, 45.0)
+const SAFETY_LENGTH := Vector2(120.0, 180.0)
 
 # Floor positions are grouped by work area. The first row is Cedar's inbound door.
 const CEDAR_NORTH := [
@@ -294,7 +303,63 @@ static func _event_for(id: String, offer: Dictionary, picker: RandomNumberGenera
 			return _blocked_event(offer, picker)
 		"misplaced":
 			return _misplaced_event(offer, picker)
+		"safety":
+			return _safety_event(offer, picker)
 	return {}
+
+
+## An inspector walks a loop up two open Cedar aisles, or back and forth along the south cross
+## aisle where fewer aisles are free. Only where the walk stays clear of the shift's pickups, drops,
+## stands and closure.
+static func _safety_event(offer: Dictionary, picker: RandomNumberGenerator) -> Dictionary:
+	if site_of(offer) != CEDAR or offer.get("high_bay", false) or offer.get("dock_check_in", false):
+		return {}
+	var first := picker.randi_range(0, 2)
+	var second := picker.randi_range(1, 2)
+	var reverse := picker.randi_range(0, 1) == 1
+	var start := snappedf(lerpf(SAFETY_START.x, SAFETY_START.y, picker.randf()), 0.5)
+	var length := snappedf(lerpf(SAFETY_LENGTH.x, SAFETY_LENGTH.y, picker.randf()), 5.0)
+	var open := []
+	for aisle: String in LaneGraph.CEDAR_AISLES:
+		if offer.has("closure") and LaneGraph.aisle_of(Vector3(offer.closure.x, 0, -5.0)) == aisle:
+			continue
+		var x: float = SAFETY_AISLE_X[aisle]
+		var lane := [Vector3(x, 0, SAFETY_LANES.x), Vector3(x, 0, SAFETY_LANES.y)]
+		if _lane_clear(offer, lane):
+			open.append(x)
+	var route := []
+	if open.size() >= 2:
+		var a: float = open[first % open.size()]
+		var b: float = open[(first + second) % open.size()]
+		if a == b:
+			b = open[(open.find(a) + 1) % open.size()]
+		route = [Vector3(a, 0, SAFETY_LANES.x), Vector3(b, 0, SAFETY_LANES.x),
+			Vector3(b, 0, SAFETY_LANES.y), Vector3(a, 0, SAFETY_LANES.y)]
+		if not _lane_clear(offer, route.slice(0, 2)) or not _lane_clear(offer, route.slice(2, 4)):
+			route = []
+	if route.is_empty():
+		for end: float in [6.6, 4.8]:
+			var lane := [Vector3(-end, 0, SAFETY_LANES.x), Vector3(end, 0, SAFETY_LANES.x)]
+			if _lane_clear(offer, lane):
+				route = lane
+				break
+	if route.is_empty():
+		return {}
+	if reverse:
+		route.reverse()
+	return {"id": "safety", "route": route, "start": start, "length": length}
+
+
+## True when the segment from lane[0] to lane[1] passes no pickup, drop or closure within SAFETY_CLEAR.
+static func _lane_clear(offer: Dictionary, lane: Array) -> bool:
+	var points: Array = offer.pickups + offer.drops
+	if offer.has("closure"):
+		points.append(offer.closure)
+	var from := Vector2(lane[0].x, lane[0].z)
+	var to := Vector2(lane[1].x, lane[1].z)
+	return points.all(func(at: Vector3) -> bool:
+		return Geometry2D.get_closest_point_to_segment(Vector2(at.x, at.z), from, to).distance_to(
+			Vector2(at.x, at.z)) >= SAFETY_CLEAR)
 
 
 ## One Cedar aisle closes partway through. Only aisles with no pickup or drop in them, and only
