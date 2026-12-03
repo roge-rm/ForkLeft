@@ -7,6 +7,7 @@ extends RefCounted
 const NIGHT_NODE := &"NightSite"
 const CULLED := &"night_culled"
 const DAY_SETTINGS := &"day_settings"
+const LIT_ROOT := &"night_root"
 # Sites with a roof over the work area. These keep more ambient light and no moon.
 const INDOOR := ["cedar", "alder", "pine", "northline", "foundry", "meridian"]
 const REAL_LIGHTS := 2
@@ -47,6 +48,7 @@ static func apply(environment: Environment, sun: DirectionalLight3D, root: Node3
 	sun.light_energy = MOON_ENERGY
 	sun.shadow_enabled = false
 
+	environment.set_meta(LIT_ROOT, root)
 	var centre := _centre(work)
 	var night_site := Node3D.new()
 	night_site.name = NIGHT_NODE
@@ -121,8 +123,18 @@ static func _restore(environment: Environment, sun: DirectionalLight3D, root: No
 		sun.light_energy = day.energy
 		sun.shadow_enabled = day.shadow
 		sun.remove_meta(DAY_SETTINGS)
-	if root == null:
-		return
+	# The last lit site may not be the one given, when the next shift is somewhere else.
+	if environment.has_meta(LIT_ROOT):
+		var lit: Variant = environment.get_meta(LIT_ROOT)
+		environment.remove_meta(LIT_ROOT)
+		if is_instance_valid(lit) and lit != root:
+			_restore_site(lit)
+	if root != null:
+		_restore_site(root)
+
+
+## Turns the site's own lamps back on and removes the night fixtures.
+static func _restore_site(root: Node3D) -> void:
 	if root.has_meta(CULLED):
 		for light: Light3D in root.get_meta(CULLED):
 			if is_instance_valid(light):

@@ -375,15 +375,13 @@ func _check_wear_in_game() -> void:
 	var id := _owned_offer(Career.new(path))
 	var game := await _open(path)
 	game.select_contract(id)
-	await process_frame
-	await process_frame
+	await _settle(game)
 	_expect("Compact at 30%: lift slower, costs more to run" in game.hud._career_note.text,
 		"The job card warns about a worn truck, got %s" % game.hud._career_note.text)
 	_expect(game.hud._service.disabled and "Condition 30%" in game.hud._condition_label.text,
 		"Service is disabled without the cash for it")
 	game.start_or_restart()
-	await process_frame
-	await process_frame
+	await _settle(game)
 	_expect(game.phase == Dispatch.Phase.RUNNING and is_equal_approx(game.mast.lift_scale, Economy.wear_lift(30)),
 		"A worn truck lifts slower, got %.3f" % game.mast.lift_scale)
 	game.shift.warn("rack", 3.0)
@@ -392,19 +390,17 @@ func _check_wear_in_game() -> void:
 	_expect(Career.new(path).condition(Truck.COMPACT) == 30, "A shift left unfinished doesn't wear the truck")
 	game = await _open(path)
 	game.start_or_restart()
-	await process_frame
-	await process_frame
+	await _settle(game)
 	_expect(game.phase == Dispatch.Phase.RUNNING and game.shift.wear == 0, "The restarted shift starts with no wear")
 	game.shift.warn("post", 1.2)
 	game.shift.warn("post", 4.5)
 	_expect(game.shift.wear == 3 and game.shift.contacts == 1, "One contact counts its hardest hit, got %d" % game.shift.wear)
 	game._clock_out_shift()
-	await process_frame
+	await _settle(game)
 	_expect(game.career.condition(Truck.COMPACT) == 27 and "Truck wear  −3 · now 27%" in game.hud._clock.text
 		and "(wear " in game.hud._clock.text, "The invoice shows the wear, got %s" % game.hud._clock.text)
 	game._return_to_dispatch()
-	await process_frame
-	await process_frame
+	await _settle(game)
 	_expect(game.career.condition(Truck.COMPACT) == 27, "Leaving the invoice doesn't wear the truck again")
 	await _close(game)
 	_set_cash(path, 2000)
@@ -413,8 +409,7 @@ func _check_wear_in_game() -> void:
 	_expect(not game.hud._service.disabled and game.hud._wear_note.visible,
 		"Service is open for a worn truck with the cash")
 	game.hud.dealer_service.emit()
-	await process_frame
-	await process_frame
+	await _settle(game)
 	_expect(game.career.condition(Truck.COMPACT) == 100 and game.career.cash() == 2000 - price
 		and game.hud._service.disabled and "Condition 100%" in game.hud._condition_label.text
 		and not game.hud._wear_note.visible,
@@ -450,15 +445,13 @@ func _check_rental() -> void:
 	_write_day(path, Contracts.REACH_DAY, 46, 1700)
 	var game := await _open(path)
 	game.select_contract(id)
-	await process_frame
-	await process_frame
+	await _settle(game)
 	career = game.career
 	var quote := career.quote(id)
 	_expect(quote.truck == Truck.REACH and career.cash() == 1700, "Preview quotes rental without charging")
 	_expect("Rent & start" in game.hud._action.text, "The button discloses rental before booking")
 	game.start_or_restart()
-	await process_frame
-	await process_frame
+	await _settle(game)
 	_expect(game.truck.profile_index == Truck.REACH and career.cash() == 1700 - quote.rental
 		and not career.owns(Truck.REACH), "Paid shift spawns the rented truck without adding it to the fleet")
 	_expect(career.accept(id, true) == OK and career.cash() == 1700 - quote.rental, "Booking retry cannot double-charge")
@@ -467,17 +460,15 @@ func _check_rental() -> void:
 	_expect(game.truck.profile_index == Truck.REACH and game.career.quote(id) == quote, "Reopen uses the booked quote and truck")
 	_expect(game.hud._action.text == "Start shift", "A saved rental starts without a second charge")
 	game.start_or_restart()
-	await process_frame
-	await process_frame
+	await _settle(game)
 	game._clock_out_shift()
-	await process_frame
+	await _settle(game)
 	var receipt := game.career.pending_invoice()
 	_expect(receipt.rental == quote.rental and game.career.cash() == 1700 + receipt.net
 		and receipt.callout == 0 and receipt.net == -quote.rental - quote.running - quote.transport,
 		"Clocking out applies the rental, running and transport once")
 	game._return_to_dispatch()
-	await process_frame
-	await process_frame
+	await _settle(game)
 	_expect(game.truck.profile_index == Truck.STARTER, "Rental is returned after the shift")
 	await _close(game)
 
@@ -487,8 +478,7 @@ func _check_rental() -> void:
 	game = await _open(path)
 	var ordinary: String = game.career.offers()[0]
 	game.hud._job_board.pressed.emit()
-	await process_frame
-	await process_frame
+	await _settle(game)
 	var card: Button = game.hud._contract_buttons[0]
 	for pressed: bool in [true, false]:
 		var mouse := InputEventMouseButton.new()
@@ -496,16 +486,14 @@ func _check_rental() -> void:
 		mouse.button_index = MOUSE_BUTTON_LEFT
 		mouse.pressed = pressed
 		root.push_input(mouse, true)
-	await process_frame
-	await process_frame
+	await _settle(game)
 	var cash := 1700 - int(quote.rental)
 	_expect(game.shift.contract.id == ordinary and game.hud._job_title.text == game.shift.contract.name
 		and game.career.accepted() == id and game.career.cash() == cash
 		and game.hud._action.text == "Start shift" and "already paid" in game.hud._job_warning.text,
 		"Clicking another card updates the preview, label and rental warning before committing")
 	game.hud._action.pressed.emit()
-	await process_frame
-	await process_frame
+	await _settle(game)
 	_expect(game.phase == Dispatch.Phase.RUNNING and game.career.accepted() == ordinary
 		and game.career.cash() == cash and game.career.quote(ordinary).rental == 0
 		and Career.new(path).accepted() == ordinary,
@@ -521,8 +509,19 @@ func _open(path: String) -> Dispatch:
 	game.options_path = path + ".options"
 	game.best_path = path + ".record"
 	root.add_child(game)
-	await process_frame
+	await _settle(game)
 	return game
+
+
+## Waits for Dispatch to apply a pending job or start, which happens on a physics tick, then
+## one more frame for the HUD. Without --fixed-fps a frame can pass with no physics tick.
+func _settle(game: Dispatch) -> void:
+	for frame: int in 240:
+		await physics_frame
+		if game._pending_job < 0 and game._pending_profile < 0:
+			await process_frame
+			return
+	_expect(false, "Dispatch still had a pending job after 240 physics frames")
 
 
 func _close(game: Dispatch) -> void:

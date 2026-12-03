@@ -17,6 +17,8 @@ const CAB_NODE := &"CabRain"
 const DRY_SETTINGS := &"dry_settings"
 const WET_MATERIALS := &"rain_wet"
 const RAIN_ROOT := &"rain_root"
+# Render layer of the cab drops, left out of the fork camera's cull mask.
+const LAYER := 19
 # Falling streaks in a box around the camera, in metres. Lifetime covers the fall from the top.
 const STREAKS := 520
 const STREAK_BOX := Vector3(9.0, 0.6, 9.0)
@@ -83,8 +85,11 @@ static func apply(environment: Environment, sun: DirectionalLight3D, root: Node3
 		sun.shadow_opacity = 0.5
 		sun.sky_mode = DirectionalLight3D.SKY_MODE_LIGHT_ONLY
 
+	# The ground and paint materials are shared with every other site, so the wet look goes on
+	# copies set as overrides on this site's meshes. Clear puts the old overrides back.
 	var wet := WetGround.new()
-	var wetted: Array[ShaderMaterial] = []
+	var copies := {}
+	var swapped: Array[Dictionary] = []
 	for found: Node in root.find_children("*", "MeshInstance3D", true, false):
 		var art := found as MeshInstance3D
 		if art.mesh == null or not art.is_visible_in_tree():
@@ -94,13 +99,21 @@ static func apply(environment: Environment, sun: DirectionalLight3D, root: Node3
 			if made == null:
 				continue
 			var paint := Kit.is_paint(made)
-			if paint or made.shader == Kit.FLOOR or made.shader == Ground:
-				if not wetted.has(made):
-					made.set_shader_parameter("wetness", 1.0)
-					wetted.append(made)
 			if paint and (made.get_shader_parameter("albedo") as Color).get_luminance() > 0.45:
 				wet.add_mesh(art.mesh, surface, art.global_transform, WetGround.PAINT)
-	root.set_meta(WET_MATERIALS, wetted)
+			if not paint and made.shader != Kit.FLOOR and made.shader != Ground:
+				continue
+			if not copies.has(made):
+				var copy := made.duplicate() as ShaderMaterial
+				copy.set_shader_parameter("wetness", 1.0)
+				copies[made] = copy
+			if art.material_override == made:
+				swapped.append({"art": art, "surface": -1, "old": made})
+				art.material_override = copies[made]
+				break
+			swapped.append({"art": art, "surface": surface, "old": art.get_surface_override_material(surface)})
+			art.set_surface_override_material(surface, copies[made])
+	root.set_meta(WET_MATERIALS, swapped)
 	for found: Node in root.find_children("*", "StaticBody3D", true, false):
 		found.set_meta(WetGround.RAIN, wet)
 
@@ -121,6 +134,7 @@ static func apply(environment: Environment, sun: DirectionalLight3D, root: Node3
 	cab.mesh = quad
 	cab.extra_cull_margin = 16384.0
 	cab.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	cab.layers = 1 << (LAYER - 1)
 	var drops_material := ShaderMaterial.new()
 	drops_material.shader = CabShader
 	drops_material.set_shader_parameter("night", 1.0 if is_night else 0.0)
@@ -162,8 +176,14 @@ static func clear(environment: Environment, sun: DirectionalLight3D, view: Camer
 	environment.remove_meta(RAIN_ROOT)
 	if not is_instance_valid(root):
 		return
-	for made: ShaderMaterial in (root as Node).get_meta(WET_MATERIALS, []):
-		made.set_shader_parameter("wetness", 0.0)
+	for swap: Dictionary in (root as Node).get_meta(WET_MATERIALS, []):
+		var art: Variant = swap.art
+		if not is_instance_valid(art):
+			continue
+		if swap.surface < 0:
+			(art as MeshInstance3D).material_override = swap.old
+		else:
+			(art as MeshInstance3D).set_surface_override_material(swap.surface, swap.old)
 	(root as Node).remove_meta(WET_MATERIALS)
 	for found: Node in (root as Node).find_children("*", "StaticBody3D", true, false):
 		if found.has_meta(WetGround.RAIN):

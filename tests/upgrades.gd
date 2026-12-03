@@ -17,6 +17,7 @@ const TruckLights := preload("res://art/kit/truck_lights.gd")
 const TruckPaint := preload("res://art/kit/truck_paint.gd")
 const ForkCamera := preload("res://art/kit/fork_camera.gd")
 const ForkLaser := preload("res://art/kit/fork_laser.gd")
+const Rain := preload("res://art/kit/rain.gd")
 const Sound := preload("res://scripts/work_audio_clips.gd").Sound
 const PROFILE := Truck.COUNTERBALANCE
 
@@ -59,6 +60,9 @@ func _fitted(found: Dictionary) -> void:
 	_expect(camera != null, "The fork camera is there in cab view")
 	if camera != null:
 		var picture := camera.get_node(^"Picture") as Control
+		_expect(_cab_rain_layers() & camera.eye.cull_mask == 0
+			and _cab_rain_layers() & game.camera_rig.camera.cull_mask != 0,
+			"Cab rain drops show in the main view and not in the fork camera")
 		_expect(picture.visible and camera.view.size == ForkCamera.RENDER_SIZE
 			and camera.view.size.x * camera.view.size.y <= 256 * 144, "The fork camera shows a small picture while driving")
 		for size: Vector2i in [Vector2i(1280, 720), Vector2i(1600, 720)]:
@@ -268,6 +272,21 @@ func _open(found: Dictionary, suffix: String, garage: Dictionary) -> Dispatch:
 func _close(game: Dispatch) -> void:
 	root.remove_child(game)
 	game.free()
+
+
+## Render layers of the cab rain quad, from rain set up on a scratch site.
+func _cab_rain_layers() -> int:
+	var environment := Environment.new()
+	var sun := DirectionalLight3D.new()
+	var site := Node3D.new()
+	var view := Camera3D.new()
+	Rain.apply(environment, sun, site, view, [], [], 1, false)
+	var cab := view.get_node_or_null(NodePath(Rain.CAB_NODE)) as VisualInstance3D
+	var layers := cab.layers if cab != null else 0
+	Rain.clear(environment, sun, view)
+	for node: Node in [sun, site, view]:
+		node.free()
+	return layers
 
 
 func _steps(count: int) -> void:

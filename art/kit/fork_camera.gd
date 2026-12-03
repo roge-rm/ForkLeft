@@ -3,6 +3,8 @@ extends Node3D
 ## small SubViewport about 20 times a second with a short draw distance and no light shadows of
 ## its own, to keep phones fast. The camera follows the forks through lift, tilt and side shift.
 
+const CabRain := preload("res://art/kit/rain.gd")
+
 const NODE := &"ForkCamera"
 # Render size in pixels and shown size in HUD units (800 x 450 base), both 16:9.
 const RENDER_SIZE := Vector2i(208, 117)
@@ -50,6 +52,7 @@ func _ready() -> void:
 	eye.fov = FOV
 	eye.near = 0.02
 	eye.far = FAR
+	eye.set_cull_mask_value(CabRain.LAYER, false)
 	view.add_child(eye)
 	# Drawn before the drive controls and the HUD, which come later in the scene.
 	var frame := PanelContainer.new()
@@ -81,6 +84,7 @@ func _ready() -> void:
 		tick.offset_top = -1.0
 		tick.offset_bottom = 1.0
 		picture.add_child(tick)
+	set_shown(false)
 	_follow()
 
 

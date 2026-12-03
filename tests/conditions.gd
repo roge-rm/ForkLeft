@@ -16,6 +16,8 @@ const Venues := preload("res://scripts/venue_catalogue.gd")
 const NightLighting := preload("res://art/kit/night_lighting.gd")
 const TruckLights := preload("res://art/kit/truck_lights.gd")
 const Rain := preload("res://art/kit/rain.gd")
+const Kit := preload("res://art/kit/service_kit.gd")
+const Ground := preload("res://art/shaders/yard_ground.gdshader")
 const WetGround := preload("res://scripts/wet_ground.gd")
 const JobHUD := preload("res://scripts/job_hud.gd")
 const Sound := preload("res://scripts/work_audio_clips.gd").Sound
@@ -40,6 +42,8 @@ func _run() -> void:
 	await _holt_night()
 	await _rain_shift()
 	await _rain_sites()
+	await _night_elsewhere()
+	await _rain_left_mid_shift()
 	for suffix: String in ["a", "b", "c", "d"]:
 		for extra: String in ["", ".options", ".record"]:
 			DirAccess.remove_absolute(_path + suffix + extra)
@@ -296,6 +300,73 @@ func _texts(node: Node) -> String:
 	for child: Node in node.get_children():
 		text += _texts(child)
 	return text
+
+
+## A night shift at Cedar, then a day job in the yard: Cedar's own lamps come back on and its
+## night fixtures go.
+func _night_elsewhere() -> void:
+	var found := _find(JobBoard.CEDAR, JobBoard.NIGHT)
+	var game := await _open(found, "d")
+	game.start_or_restart()
+	await _steps(3)
+	var cedar: Node3D = game._active_layout()
+	_expect(cedar.has_node(NodePath(NightLighting.NIGHT_NODE)), "Cedar is lit for night")
+	var yard_job := -1
+	for index: int in game.jobs.size():
+		if game.jobs[index].get("yard", false):
+			yard_job = index
+			break
+	_expect(yard_job >= 0, "There is a yard job")
+	game._reset_job(yard_job, false)
+	await _steps(3)
+	_expect(game._active_layout() != cedar, "The yard job is at another layout")
+	var dark := 0
+	for found_light: Node in cedar.find_children("*", "Light3D", true, false):
+		if not (found_light as Light3D).visible:
+			dark += 1
+	_expect(not cedar.has_node(NodePath(NightLighting.NIGHT_NODE)) and not cedar.has_meta(NightLighting.CULLED)
+		and dark == 0, "A night layout is put back after a day job somewhere else, %d lamps still off" % dark)
+	_close(game)
+
+
+## Leaving a rain shift for the main menu, then Practice: no paint or floor anywhere looks wet.
+func _rain_left_mid_shift() -> void:
+	var found := _find(JobBoard.JUNIPER, JobBoard.RAIN)
+	var game := await _open(found, "d")
+	game.start_or_restart()
+	await _steps(6)
+	_expect(_wettest(game._active_layout()) == 1.0, "The rain site looks wet")
+	_expect(_wettest_paint() == 0.0, "Rain leaves the shared paint dry")
+	_close(game)
+	game = await _open(found, "d")
+	game._reset_job(0, true)
+	await _steps(3)
+	_expect(_wettest(game.warehouse) == 0.0 and _wettest(game.yard) == 0.0 and _wettest_paint() == 0.0,
+		"Practice after leaving a rain shift has dry paint and floors")
+	_close(game)
+
+
+## The highest wetness on any paint, floor or ground material under `root`.
+func _wettest(root: Node) -> float:
+	var most := 0.0
+	for found: Node in root.find_children("*", "MeshInstance3D", true, false):
+		var art := found as MeshInstance3D
+		if art.mesh == null:
+			continue
+		for surface: int in art.mesh.get_surface_count():
+			var made := art.get_active_material(surface) as ShaderMaterial
+			if made != null and (Kit.is_paint(made) or made.shader == Kit.FLOOR or made.shader == Ground):
+				var wet: Variant = made.get_shader_parameter("wetness")
+				most = maxf(most, float(wet) if wet != null else 0.0)
+	return most
+
+
+func _wettest_paint() -> float:
+	var most := 0.0
+	for made: ShaderMaterial in Kit._paints.values():
+		var wet: Variant = made.get_shader_parameter("wetness")
+		most = maxf(most, float(wet) if wet != null else 0.0)
+	return most
 
 
 ## A priced board with an offer at the site, set to the condition. Crew finds a two-crew offer anywhere.

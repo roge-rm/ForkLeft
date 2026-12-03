@@ -267,6 +267,11 @@ func _ready() -> void:
 func _notification(what: int) -> void:
 	if what == NOTIFICATION_APPLICATION_PAUSED and is_node_ready() and phase == Phase.RUNNING:
 		_set_paused(true)
+	elif what == NOTIFICATION_EXIT_TREE and is_node_ready():
+		# The environment resource can outlive this scene, so put back the dry day look on the way out.
+		var environment: Environment = $WorldEnvironment.environment
+		Rain.clear(environment, $Sun, camera_rig.camera)
+		NightLighting.apply(environment, $Sun, null, "", [], false)
 
 
 func _android_back() -> void:
@@ -1117,7 +1122,10 @@ func _fit_fork_camera() -> void:
 	var fitted: bool = camera_rig.in_cab and "fork_camera" in _kit.upgrades
 	var current := truck.get_node_or_null(NodePath(ForkCamera.NODE))
 	if fitted and current == null:
+		# It starts hidden; the HUD update shows it during an active shift.
 		current = ForkCamera.of(truck)
+		if is_node_ready():
+			_update_hud()
 	elif not fitted and current != null:
 		truck.remove_child(current)
 		current.queue_free()
