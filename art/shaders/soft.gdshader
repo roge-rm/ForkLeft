@@ -10,6 +10,8 @@ uniform float specular_amount = 0.22;
 // Brightness at floor level, rising to full at shade_height metres.
 uniform float base_shade = 0.8;
 uniform float shade_height = 1.2;
+// 0 dry, 1 rained on. Only floor paint sets it.
+uniform float wetness = 0.0;
 
 varying float height;
 
@@ -19,8 +21,8 @@ void vertex() {
 
 void fragment() {
 	float lift = smoothstep(0.0, shade_height, height);
-	ALBEDO = albedo * mix(base_shade, 1.0, lift);
-	ROUGHNESS = roughness;
-	SPECULAR = specular_amount;
+	ALBEDO = albedo * mix(base_shade, 1.0, lift) * (1.0 - 0.22 * wetness);
+	ROUGHNESS = mix(roughness, 0.2, wetness);
+	SPECULAR = mix(specular_amount, 0.5, wetness);
 	METALLIC = 0.0;
 }

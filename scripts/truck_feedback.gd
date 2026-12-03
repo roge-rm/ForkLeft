@@ -36,12 +36,14 @@ var _site_props: Array[RigidBody3D] = []
 var _last_load_velocity: Dictionary[Pallet, Vector3] = {}
 var _tine_contacts: Array[Pallet] = []
 var _warning_time := 0.0
+# Rain loop on rain shifts, set by Dispatch with the shift's condition.
+var rain := false
 
 
 func _ready() -> void:
 	name = "TruckFeedback"
 	for sound: int in [Sound.IDLE, Sound.POWER, Sound.PUMP, Sound.LOWER,
-			Sound.ROLL, Sound.SCRUB, Sound.VENT, Sound.AIR, Sound.ELECTRIC, Sound.DIESEL_IDLE, Sound.DIESEL_POWER]:
+			Sound.ROLL, Sound.SCRUB, Sound.VENT, Sound.AIR, Sound.ELECTRIC, Sound.DIESEL_IDLE, Sound.DIESEL_POWER, Sound.RAIN]:
 		var player := AudioStreamPlayer.new()
 		player.bus = AudioMix.EFFECTS
 		_loops[sound] = player
@@ -182,6 +184,9 @@ func _update_truck_mix(delta: float, sound: bool, lifting: bool, lowering: bool,
 
 
 func _update_site_mix(delta: float, sound: bool) -> void:
+	# A touch quieter in cab view, under the guard.
+	_mix(Sound.RAIN, (0.34 if _controls.cab_view else 0.42) if sound and rain else 0.0,
+		1.0 + 0.01 * sin(_age * 0.21), delta)
 	if _shop_ambience:
 		var proximity := 1.0 - clampf(_truck.global_position.distance_to(_dock.position) / 14.0, 0.0, 1.0)
 		_mix(Sound.VENT, 0.09 + 0.13 * proximity if sound else 0.0, 0.78 + 0.012 * sin(_age * 0.39), delta)

@@ -11,6 +11,8 @@ uniform float joint_width = 0.012;
 uniform float mottle = 0.05;
 uniform float trowel = 0.03;
 uniform float roughness = 0.8;
+// 0 dry, 1 rained on: darker, with glossy patches where water lies.
+uniform float wetness = 0.0;
 
 varying vec3 world_pos;
 
@@ -48,7 +50,8 @@ void fragment() {
 	vec2 dist = abs(fract(p / joint_size - 0.5) - 0.5) * joint_size;
 	vec2 lines = 1.0 - smoothstep(vec2(joint_width) - blur, vec2(joint_width) + blur, dist);
 	colour = mix(colour, joint_colour, max(lines.x, lines.y) * mix(0.35, 1.0, fade));
-	ALBEDO = colour;
-	ROUGHNESS = roughness;
-	SPECULAR = 0.12;
+	float sheen = wetness * smoothstep(0.28, 0.62, noise(p * 0.45) * 0.7 + noise(p * 1.9) * 0.3);
+	ALBEDO = colour * (1.0 - 0.34 * wetness - 0.08 * sheen);
+	ROUGHNESS = mix(roughness, 0.16, max(sheen, wetness * 0.35));
+	SPECULAR = mix(0.12, 0.5, max(sheen, wetness * 0.4));
 }

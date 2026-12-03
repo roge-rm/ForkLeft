@@ -4,6 +4,8 @@ render_mode cull_back;
 uniform vec3 gravel_colour : source_color = vec3(0.58, 0.49, 0.37);
 uniform vec3 mud_region;
 uniform vec3 mud_colour : source_color = vec3(0.37, 0.29, 0.23);
+// 0 dry, 1 rained on: darker gravel with glossy wet patches.
+uniform float wetness = 0.0;
 
 varying vec2 ground;
 
@@ -34,6 +36,8 @@ void fragment() {
 	float rut = 1.0 - smoothstep(0.08, 0.36, min(abs(ground.x - 3.5), abs(ground.x - 5.0)));
 	float patches = muddy * damp * rut;
 	ALBEDO = mix(gravel_colour, mud_colour, muddy) * (0.84 + 0.25 * wide + detail * 0.26 * fine - 0.19 * patches);
-	ROUGHNESS = mix(mix(0.96, 0.86, muddy), 0.39, patches);
-	SPECULAR = 0.18;
+	float sheen = wetness * max(smoothstep(0.45, 0.7, wide), muddy * 0.8);
+	ALBEDO *= 1.0 - 0.3 * wetness;
+	ROUGHNESS = mix(mix(mix(0.96, 0.86, muddy), 0.39, patches), 0.22, sheen);
+	SPECULAR = mix(0.18, 0.45, sheen);
 }

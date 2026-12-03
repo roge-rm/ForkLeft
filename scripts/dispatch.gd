@@ -22,6 +22,7 @@ const Venues := preload("res://scripts/venue_catalogue.gd")
 const WorkVenue := preload("res://scripts/work_venue.gd")
 const NightLighting := preload("res://art/kit/night_lighting.gd")
 const TruckLights := preload("res://art/kit/truck_lights.gd")
+const Rain := preload("res://art/kit/rain.gd")
 const Contracts := preload("res://scripts/contracts.gd")
 const Career := preload("res://scripts/career.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
@@ -1027,11 +1028,20 @@ func _reset_layout(start_now: bool) -> void:
 	_apply_condition()
 
 
-## Night lighting for night shifts: site, sky and truck lights. Everything else is a day shift.
+## Night lighting for night shifts and rain for rain shifts: sky, site, truck lights, wet ground
+## and the rain loop. Everything else is a dry day shift.
 func _apply_condition() -> void:
-	var night := job_index == JobHUD.PAID_SHIFT and _orientation == null and JobBoard.is_night(_contract)
+	var paid := job_index == JobHUD.PAID_SHIFT and _orientation == null
+	var night := paid and JobBoard.is_night(_contract)
+	var rain := paid and JobBoard.is_rain(_contract)
+	var environment: Environment = $WorldEnvironment.environment
 	var points: Array = _contract.pickups + _contract.drops if night else []
-	NightLighting.apply($WorldEnvironment.environment, $Sun, _active_layout(), JobBoard.site_of(_contract), points, night)
+	Rain.clear(environment, $Sun, camera_rig.camera)
+	NightLighting.apply(environment, $Sun, _active_layout(), JobBoard.site_of(_contract), points, night)
+	if rain:
+		Rain.apply(environment, $Sun, _active_layout(), camera_rig.camera, _contract.pickups, _contract.drops,
+			hash(_contract_id), night)
+	feedback.rain = rain
 	if night or truck.has_node(NodePath(TruckLights.NODE)):
 		TruckLights.of(truck).set_lit(night, true)
 	if holt != null:

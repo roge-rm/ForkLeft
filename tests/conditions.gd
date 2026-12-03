@@ -1,7 +1,7 @@
 extends SceneTree
 
-## Shift conditions: the night and rain roll, saving, the card, the night premium on the invoice
-## and the light budget for night shifts at every site.
+## Shift conditions: the night and rain roll, saving, the card, the night and rain premiums on the
+## invoice, the light budget for night shifts at every site and rain at the outdoor sites.
 
 const Main := preload("res://scenes/main.tscn")
 const Career := preload("res://scripts/career.gd")
@@ -15,6 +15,10 @@ const Truck := preload("res://scripts/truck.gd")
 const Venues := preload("res://scripts/venue_catalogue.gd")
 const NightLighting := preload("res://art/kit/night_lighting.gd")
 const TruckLights := preload("res://art/kit/truck_lights.gd")
+const Rain := preload("res://art/kit/rain.gd")
+const WetGround := preload("res://scripts/wet_ground.gd")
+const JobHUD := preload("res://scripts/job_hud.gd")
+const Sound := preload("res://scripts/work_audio_clips.gd").Sound
 const MAX_LIGHTS := 4
 const SITES := [JobBoard.CEDAR, JobBoard.JUNIPER, JobBoard.ALDER, JobBoard.WILLOW, Venues.PINE, Venues.RIVERBEND,
 	Venues.NORTHLINE, Venues.FOUNDRY, Venues.GRANITE, Venues.MERIDIAN, Venues.REDSTONE, Venues.PORT_MASON]
@@ -34,6 +38,8 @@ func _run() -> void:
 	await _lights()
 	await _day_after_night()
 	await _holt_night()
+	await _rain_shift()
+	await _rain_sites()
 	for suffix: String in ["a", "b", "c", "d"]:
 		for extra: String in ["", ".options", ".record"]:
 			DirAccess.remove_absolute(_path + suffix + extra)
@@ -189,6 +195,89 @@ func _day_after_night() -> void:
 	_expect(environment.sky != NightLighting.night_sky() and environment.sky != null and game.get_node("Sun").visible and not lights.visible
 		and not game.warehouse.has_node(NodePath(NightLighting.NIGHT_NODE))
 		and not game.warehouse.has_meta(NightLighting.CULLED), "Practice after a night shift is a day again")
+	_close(game)
+
+
+## A rain shift at Juniper: the card, the rain, puddles, plates, wet grip and sound, the invoice
+## line, then a dry day again in Practice.
+func _rain_shift() -> void:
+	var found := _find(JobBoard.JUNIPER, JobBoard.RAIN)
+	var offer: Dictionary = found.board[found.id]
+	var game := await _open(found, "d")
+	_expect(game.hud._job_condition.visible and game.hud._condition_text.text.begins_with("Rain shift")
+		and game.hud._condition_icon.rain and not game.hud._condition_icon.night, "The card shows Rain")
+	var listed := false
+	for button: Button in game.hud._contract_buttons:
+		listed = listed or (button.visible and _texts(button).contains("· Rain"))
+	_expect(listed, "The board list says Rain")
+	var environment: Environment = game.get_node("WorldEnvironment").environment
+	game.start_or_restart()
+	game.controls.sound_enabled = true
+	await _steps(20)
+	var layout: Node3D = game._active_layout()
+	var site := layout.get_node_or_null(NodePath(Rain.NODE))
+	_expect(site != null and site.has_node("Streaks") and site.get_node("Puddles").get_child_count() >= 4
+		and site.get_node("RoadPlates").get_child_count() >= 1, "Rain, puddles and road plates at Juniper")
+	if site != null:
+		print("rain at Juniper: %d streaks, %d puddles, %d plates" % [site.get_node("Streaks").amount,
+			site.get_node("Puddles").get_child_count(), site.get_node("RoadPlates").get_child_count()])
+		for puddle: Node3D in site.get_node("Puddles").get_children() + site.get_node("RoadPlates").get_children():
+			for at: Vector3 in offer.pickups + offer.drops:
+				_expect(Vector2(puddle.global_position.x, puddle.global_position.z).distance_to(Vector2(at.x, at.z))
+					> Rain.WORK_CLEARANCE, "Puddles and plates stay off the work")
+	_expect(environment.sky == Rain.overcast_sky() and environment.fog_enabled, "Rain has an overcast sky and haze")
+	_expect(game.camera_rig.camera.has_node(NodePath(Rain.CAB_NODE)), "Cab view has drops on the guard")
+	_expect(game.feedback.rain and game.feedback._loops[Sound.RAIN].playing, "The rain loop plays")
+	var floor: Node = game.yard.get_node("YardFloor")
+	_expect(game.truck._rain_grip(floor, Vector3(30, 0, 0)) < 1.0 and floor.has_meta(WetGround.RAIN)
+		and not (floor.get_meta(WetGround.RAIN) as WetGround).is_empty(), "Rain lowers grip, more on paint and plates")
+	_expect(_count_lights(game) <= MAX_LIGHTS, "No more than four lights in rain at Juniper")
+	game.controls.sound_enabled = false
+	var count: int = game.shift.load_count()
+	await _deliver(game, 0, count)
+	await _until(func() -> bool: return game.phase == Dispatch.Phase.FINISHED, 20.0)
+	var receipt := game.career.pending_invoice()
+	_expect(receipt.get("condition_pay") == offer.condition_pay and offer.condition_pay > 0
+		and game.hud._clock.text.contains("Rain premium  " + Economy.money(offer.condition_pay)),
+		"The invoice shows the rain premium line")
+	game._reset_job(0, false)
+	await _steps(3)
+	_expect(not layout.has_node(NodePath(Rain.NODE)) and not game.warehouse.has_node(NodePath(Rain.NODE))
+		and not game.camera_rig.camera.has_node(NodePath(Rain.CAB_NODE)) and not game.feedback.rain
+		and environment.sky != Rain.overcast_sky() and environment.sky != null and not environment.fog_enabled
+		and not game.yard.get_node("YardFloor").has_meta(WetGround.RAIN), "Practice after rain is dry again")
+	_close(game)
+	_expect(JobHUD.condition_name({"condition": JobBoard.NIGHT_RAIN}) == "Night and rain"
+		and JobHUD.condition_name({"condition": JobBoard.RAIN}) == "Rain", "Rain names its premium line")
+
+
+## Rain and night rain at each outdoor site keep the light budget; a day shift there is dry.
+func _rain_sites() -> void:
+	for site: String in JobBoard.RAIN_SITES:
+		for condition: String in [JobBoard.RAIN, JobBoard.NIGHT_RAIN]:
+			var found := _find(site, condition)
+			if found.is_empty():
+				_expect(false, "No offer found at " + site)
+				continue
+			var game := await _open(found, "d")
+			game.start_or_restart()
+			await _steps(6)
+			var layout: Node3D = game._active_layout()
+			var rain := layout.get_node_or_null(NodePath(Rain.NODE))
+			var count := _count_lights(game)
+			print("%s at %s: %d lights, %d puddles, %d plates" % [condition, site, count,
+				rain.get_node("Puddles").get_child_count() if rain != null else -1,
+				rain.get_node("RoadPlates").get_child_count() if rain != null else -1])
+			_expect(rain != null and rain.get_node("Puddles").get_child_count() >= 3, "Rain and puddles at " + site)
+			_expect(count <= MAX_LIGHTS, "No more than four lights in %s at %s" % [condition, site])
+			_expect((condition == JobBoard.NIGHT_RAIN) == layout.has_node(NodePath(NightLighting.NIGHT_NODE)),
+				"Night rain is dark, day rain is not at " + site)
+			_close(game)
+	var dry := _find(JobBoard.WILLOW, JobBoard.DAY)
+	var game := await _open(dry, "d")
+	game.start_or_restart()
+	await _steps(6)
+	_expect(not game._active_layout().has_node(NodePath(Rain.NODE)) and not game.feedback.rain, "A day shift is dry")
 	_close(game)
 
 

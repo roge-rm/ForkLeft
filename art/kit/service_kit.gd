@@ -70,6 +70,10 @@ static func paint(colour: Color) -> ShaderMaterial:
 	return _paints[colour]
 
 
+static func is_paint(made: Material) -> bool:
+	return made != null and _paints.values().has(made)
+
+
 ## Polished concrete with trowel marks and expansion joints every `joint` metres.
 static func floor_material(colour: Color = CONCRETE, joint := 4.0) -> ShaderMaterial:
 	var made := ShaderMaterial.new()

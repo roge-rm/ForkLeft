@@ -3,6 +3,7 @@ extends SceneTree
 const Truck := preload("res://scripts/truck.gd")
 const TruckScene := preload("res://scenes/truck.tscn")
 const PalletScene := preload("res://scenes/pallet.tscn")
+const WetGround := preload("res://scripts/wet_ground.gd")
 const TURN_STEPS := 15
 const BRAKE_STEPS := 18
 
@@ -57,6 +58,7 @@ func _run() -> void:
 	await _check_crawl_turns()
 	await _check_rear_axle()
 	await _check_cross_slope_braking()
+	await _check_wet_grip()
 	print("Truck response: yaw after 0.25 s %.3f/%.3f rad, speed after 0.30 s %.2f/%.2f/%.2f m/s"
 		% [shallow_turn, full_turn, coast, light, full])
 	print("Coasting speed after 1 s: %.2f m/s" % coast_after_second)
@@ -204,6 +206,72 @@ func _check_cross_slope_braking() -> void:
 	_controls.brake_amount = 0.0
 	await _steps(120)
 	_expect(_truck.position.x < held - 0.12, "Releasing the brake permits downhill drift")
+
+
+## Rain: braking from 3 m/s on wet paint and steel plate takes longer than dry, a normal turn
+## at driving speed still follows the wheel, and a dry floor is unchanged.
+func _check_wet_grip() -> void:
+	var dry := await _braking_distance(-1.0)
+	var concrete := await _braking_distance(WetGround.CONCRETE)
+	var paint := await _braking_distance(WetGround.PAINT)
+	var plate := await _braking_distance(WetGround.STEEL)
+	var tires := await _braking_distance(WetGround.STEEL, 1.15)
+	_expect(dry.x > 0.2 and concrete.x >= dry.x and concrete.x < dry.x * 1.15,
+		"Wet concrete brakes a little longer than dry (%.2f vs %.2f m)" % [concrete.x, dry.x])
+	_expect(paint.x > dry.x * 1.2 and paint.x < dry.x * 1.6, "Wet paint brakes longer, within reason")
+	_expect(plate.x > paint.x and plate.x < dry.x * 1.8, "Wet steel plate brakes longest, within reason")
+	_expect(tires.x < plate.x, "A higher wet grip factor shortens the stop")
+	var dry_turn := await _wet_turn(-1.0)
+	var wet_turn := await _wet_turn(WetGround.STEEL)
+	_expect(wet_turn.x > dry_turn.x * 0.75 and wet_turn.y < dry_turn.y * 1.3 and wet_turn.z < 0.25,
+		"A normal turn on a wet plate follows the wheel and settles (yaw %.2f vs %.2f rad, slip %.2f vs %.2f m/s, spin %.2f rad/s)"
+			% [wet_turn.x, dry_turn.x, wet_turn.y, dry_turn.y, wet_turn.z])
+	print("Braking from 3 m/s: dry %.2f m in %.2f s, wet concrete %.2f m, wet paint %.2f m, wet plate %.2f m, plate with grip 1.15 %.2f m"
+		% [dry.x, dry.y, concrete.x, paint.x, plate.x, tires.x])
+	print("Turn at 0.55 drive, 0.6 steer for 1 s: dry yaw %.2f rad slip %.2f m/s, wet plate yaw %.2f rad slip %.2f m/s"
+		% [dry_turn.x, dry_turn.y, wet_turn.x, wet_turn.y])
+
+
+## The fixture floor in rain with the whole floor at `grip`, or dry when grip is below zero.
+func _wet_floor(grip: float) -> void:
+	if grip < 0.0:
+		return
+	var wet := WetGround.new()
+	if grip < WetGround.CONCRETE:
+		wet.add_rect(Vector3.ZERO, Vector2(80, 80), 0.0, grip)
+	for found: Node in _fixture.find_children("*", "StaticBody3D", true, false):
+		found.set_meta(WetGround.RAIN, wet)
+
+
+func _braking_distance(grip: float, wet_grip := 1.0) -> Vector2:
+	await _setup()
+	_wet_floor(grip)
+	_truck.wet_grip = wet_grip
+	_truck.linear_velocity = Vector3.FORWARD * 3.0
+	_controls.brake_amount = 1.0
+	var start := _truck.position.z
+	for frame in range(1, 181):
+		await physics_frame
+		if absf(_truck.linear_velocity.z) < 0.05:
+			return Vector2(start - _truck.position.z, frame / 60.0)
+	return Vector2(INF, INF)
+
+
+## Yaw after a second of steering, the most sideways slip and the spin left a second after centring.
+func _wet_turn(grip: float) -> Vector3:
+	await _setup()
+	_wet_floor(grip)
+	_controls.drive = 0.55
+	await _steps(95)
+	_controls.steer = 0.6
+	var slip := 0.0
+	for frame in 60:
+		await physics_frame
+		slip = maxf(slip, _truck.tire_scrub)
+	var yaw := absf(_truck.rotation.y)
+	_controls.steer = 0.0
+	await _steps(60)
+	return Vector3(yaw, slip, absf(_truck.angular_velocity.y))
 
 
 func _setup(profile := 0, flat_floor := true) -> void:

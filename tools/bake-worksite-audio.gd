@@ -4,7 +4,7 @@ extends SceneTree
 const Bank := preload("res://scripts/work_audio_clips.gd")
 const Sound := Bank.Sound
 const RATE := 22050
-const DURATIONS: Array[float] = [4.0, 5.0, 3.0, 4.0, 5.0, 3.0, 8.0, 7.0, 1.2, 0.58, 0.55, 0.43, 0.78, 0.36, 5.0, 5.0, 6.0, 0.80, 0.46]
+const DURATIONS: Array[float] = [4.0, 5.0, 3.0, 4.0, 5.0, 3.0, 8.0, 7.0, 1.2, 0.58, 0.55, 0.43, 0.78, 0.36, 5.0, 5.0, 6.0, 0.80, 0.46, 8.0]
 
 
 func _initialize() -> void:
@@ -23,6 +23,8 @@ func _initialize() -> void:
 
 
 static func _render(sound: Sound, variant: int, indoor: bool) -> AudioStreamWAV:
+	if sound == Sound.RAIN:
+		return _render_rain()
 	var length := DURATIONS[sound]
 	var frames := roundi(RATE * length)
 	var loop := Bank.is_loop(sound)
@@ -125,6 +127,63 @@ static func _render(sound: Sound, variant: int, indoor: bool) -> AudioStreamWAV:
 	if loop:
 		stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
 		stream.loop_end = frames
+	return stream
+
+
+## Steady rain: a soft hiss with fine patter and the odd heavier drip off the guard. Rendered
+## long and crossfaded end into start, so the loop has no seam and no dip.
+static func _render_rain() -> AudioStreamWAV:
+	var frames := roundi(RATE * DURATIONS[Sound.RAIN])
+	var overlap := roundi(RATE * 0.5)
+	var total := frames + overlap
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 90417
+	var samples := PackedFloat32Array()
+	samples.resize(total)
+	var low := 0.0
+	var mid := 0.0
+	var high := 0.0
+	for index: int in total:
+		var t := float(index) / RATE
+		var noise := rng.randf_range(-1.0, 1.0)
+		low = lerpf(low, noise, 0.02)
+		mid = lerpf(mid, noise, 0.22)
+		high = lerpf(high, noise - mid, 0.6)
+		var swell := 0.86 + 0.09 * sin(TAU * t / 4.0) + 0.05 * sin(TAU * t / 1.6 + 1.3)
+		samples[index] = ((mid - low) * 0.34 + high * 0.30 + low * 0.10) * swell
+	# Patter: many tiny ticks of filtered noise, and a few drips with a short ring.
+	for drop: int in roundi(total / float(RATE) * 70.0):
+		var start := rng.randi_range(0, total - 1)
+		var size := rng.randf_range(0.03, 0.12)
+		var decay := rng.randf_range(260.0, 520.0)
+		var smooth := 0.0
+		for step: int in mini(roundi(RATE * 0.03), total - start):
+			smooth = lerpf(smooth, rng.randf_range(-1.0, 1.0), 0.5)
+			samples[start + step] += smooth * size * exp(-decay * step / RATE)
+	for drip: int in roundi(total / float(RATE) * 2.5):
+		var start := rng.randi_range(0, total - 1)
+		var pitch := rng.randf_range(1300.0, 2600.0)
+		var size := rng.randf_range(0.04, 0.09)
+		for step: int in mini(roundi(RATE * 0.08), total - start):
+			var at := float(step) / RATE
+			samples[start + step] += sin(TAU * pitch * at * (1.0 + at * 3.0)) * size * minf(1.0, at * 3000.0) * exp(-55.0 * at)
+	var data := PackedByteArray()
+	data.resize(frames * 2)
+	for index: int in frames:
+		var sample := samples[index]
+		if index < overlap:
+			# Equal-power crossfade from the rendered tail into the start.
+			var blend := float(index) / overlap
+			sample = samples[index] * sin(blend * PI * 0.5) + samples[frames + index] * cos(blend * PI * 0.5)
+		data.encode_s16(index * 2, roundi(clampf(sample, -1.0, 1.0) * 32767.0))
+	# Godot 4.7.2 may mix the frame at loop_end before wrapping.
+	data.append_array(data.slice(0, 2))
+	var stream := AudioStreamWAV.new()
+	stream.format = AudioStreamWAV.FORMAT_16_BITS
+	stream.mix_rate = RATE
+	stream.data = data
+	stream.loop_mode = AudioStreamWAV.LOOP_FORWARD
+	stream.loop_end = frames
 	return stream
 
 

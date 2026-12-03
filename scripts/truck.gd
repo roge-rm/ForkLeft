@@ -4,6 +4,7 @@ signal fork_struck(at: Vector3, strength: float)
 signal hazard_struck(kind: String)
 
 const RackFrame := preload("res://scripts/rack_frame.gd")
+const WetGround := preload("res://scripts/wet_ground.gd")
 # One step's contact impulse per kg of truck that counts as a hard hit. Full drive against a wall is under 0.05.
 const HAZARD_STRIKE := 0.30
 const POST_NAMES: Array[String] = ["Guard", "Bollard", "Column", "Post"]
@@ -188,6 +189,9 @@ var support_margin := 1.0
 var tire_scrub := 0.0
 var drive_effort := 0.0
 var grounded := false
+# Tire grip on wet ground: rain's grip multiplier is scaled by this and capped at dry grip.
+# 1.0 is a standard tire; Grip tires raise it.
+var wet_grip := 1.0
 var _steer_limit := REAR_STEER
 var _body_contact := false
 var _reach_legs: Array[CollisionShape3D] = []
@@ -447,7 +451,7 @@ func _physics_process(delta: float) -> void:
 		var speed := velocity.dot(forward)
 		var lateral: float = -velocity.dot(sideways) * lateral_damping * profile.get("side_damping", 1.0)
 		var surface: Object = hit.collider
-		var grip := support * _ground_grip(surface, profile)
+		var grip := support * _ground_grip(surface, profile) * _rain_grip(surface, contact)
 		var rolling_drag: float = ROLLING_DAMPING * profile.get("rolling_scale", 1.0)
 		var driven := wheel == _rear_right if reach_truck else (all_wheel_drive or not is_rear)
 		var traction := -speed * rolling_drag
@@ -509,6 +513,13 @@ func _ground_grip(surface: Object, profile: Dictionary) -> float:
 	if surface.get_meta("wet_paving", false):
 		return 0.64 if profile_index == PNEUMATIC or profile.has("mud_grip") else 0.29
 	return 0.95
+
+
+## Grip left in rain at a tire contact: 1.0 on dry ground.
+func _rain_grip(surface: Object, at: Vector3) -> float:
+	if not surface.has_meta(WetGround.RAIN):
+		return 1.0
+	return minf(1.0, (surface.get_meta(WetGround.RAIN) as WetGround).grip_at(at, surface) * wet_grip)
 
 
 func _rear_axle_demand(space: PhysicsDirectSpaceState3D, up: Vector3, travel: float) -> float:
