@@ -22,6 +22,7 @@ func _run() -> void:
 			_simulate(seed_value, strategy)
 	_check_grades()
 	_check_migration()
+	_check_upgrades()
 	await _check_rental()
 	if _failures == 0:
 		print("Career economy passed: purchase timing, damage recovery, safe migration and rental restart.")
@@ -187,6 +188,85 @@ func _check_migration() -> void:
 	_expect(booked.acknowledge_invoice() == OK and booked.cash() == 5040
 		and booked.contract_for(booked.offers()[0]).has("callout"), "Reprice the next board after showing the old invoice")
 	DirAccess.remove_absolute(path)
+
+
+## Per-truck upgrades and paint: prices, cash, saving, old saves, rentals and the Mini trade-in.
+func _check_upgrades() -> void:
+	var path := _path + ".upgrades"
+	_write_day(path, 9, 442, 0)
+	var old := Career.new(path)
+	_expect(old.error == OK and old.truck_kit(Truck.STARTER) == {"upgrades": [], "paint": 0},
+		"A save from before upgrades opens with none fitted and factory paint")
+	var save := ConfigFile.new()
+	save.load(path)
+	var state: Dictionary = save.get_value("career", "state")
+	state.fleet = [Truck.STARTER, Truck.COMPACT]
+	state.truck = Truck.COMPACT
+	save.set_value("career", "state", state)
+	save.save(path)
+	_expect(Economy.upgrade_price("fork_camera", Truck.COMPACT) == 900 and Economy.upgrade_price("quiet_drive", Truck.STARTER) == 200
+		and Economy.paint_price(Truck.COMPACT) == 150 and Economy.upgrade_price("fork_camera", Truck.HANDLER) == 1350
+		and Economy.upgrade_price("grip_tires", Truck.PNEUMATIC) == 720 and Economy.paint_price(Truck.INDUSTRIAL) == 230,
+		"Upgrade prices rise a little for bigger trucks")
+	var total := 0
+	for id: String in Economy.UPGRADES:
+		total += Economy.upgrade_price(id, Truck.COMPACT)
+	_set_cash(path, total + Economy.paint_price(Truck.COMPACT) - 1)
+	var career := Career.new(path)
+	for id: String in Economy.UPGRADES:
+		var cash := career.cash()
+		_expect(career.buy_upgrade(Truck.COMPACT, id) == OK and career.cash() == cash - Economy.upgrade_price(id, Truck.COMPACT)
+			and career.has_upgrade(Truck.COMPACT, id), "Buying %s costs its price" % id)
+		_expect(career.buy_upgrade(Truck.COMPACT, id) == ERR_INVALID_PARAMETER, "%s can only be bought once" % id)
+	_expect(career.cash() == Economy.paint_price(Truck.COMPACT) - 1 and career.repaint(Truck.COMPACT, 1) == ERR_UNAVAILABLE
+		and career.truck_kit(Truck.COMPACT).paint == 0, "Paint needs enough cash")
+	_expect(career.buy_upgrade(Truck.STARTER, "fork_laser") == ERR_UNAVAILABLE and not career.has_upgrade(Truck.STARTER, "fork_laser"),
+		"An upgrade needs enough cash")
+	_expect(career.buy_upgrade(Truck.COUNTERBALANCE, "fork_laser") == ERR_INVALID_PARAMETER
+		and career.repaint(Truck.COUNTERBALANCE, 1) == ERR_INVALID_PARAMETER
+		and career.truck_kit(Truck.COUNTERBALANCE) == {"upgrades": [], "paint": 0}, "A rental truck has no upgrades and can't get any")
+	_expect(career.buy_upgrade(Truck.COMPACT, "turbo") == ERR_INVALID_PARAMETER, "Unknown upgrades are refused")
+	_set_cash(path, 1000)
+	career = Career.new(path)
+	_expect(career.error == OK and career.truck_kit(Truck.COMPACT).upgrades.size() == Economy.UPGRADES.size()
+		and career.truck_kit(Truck.STARTER).upgrades.is_empty(), "Upgrades are saved with each truck")
+	_expect(career.repaint(Truck.COMPACT, 2) == OK and career.cash() == 1000 - Economy.paint_price(Truck.COMPACT)
+		and career.repaint(Truck.COMPACT, 2) == ERR_INVALID_PARAMETER and career.repaint(Truck.COMPACT, 4) == ERR_INVALID_PARAMETER,
+		"A new colour costs the paint price once")
+	_expect(career.buy_upgrade(Truck.STARTER, "blue_spot") == OK and career.repaint(Truck.STARTER, 3) == OK,
+		"The Mini takes upgrades and paint of its own")
+	career = Career.new(path)
+	_expect(career.truck_kit(Truck.COMPACT).paint == 2 and career.truck_kit(Truck.STARTER) == {"upgrades": ["blue_spot"], "paint": 3},
+		"Paint and upgrades survive a reload")
+	# Trading the Mini in drops its upgrades and paint; the trade credit stays the same.
+	save.load(path)
+	state = save.get_value("career", "state")
+	state.fleet = [Truck.STARTER]
+	state.truck = Truck.STARTER
+	state.cash = Career.COMPACT_PRICE - Career.MINI_TRADE
+	state.garage.erase(Truck.COMPACT)
+	save.set_value("career", "state", state)
+	save.save(path)
+	career = Career.new(path)
+	_expect(career.buy_compact(true) == OK and career.cash() == 0 and career.truck_kit(Truck.STARTER).upgrades.is_empty()
+		and not Career.new(path)._state.garage.has(Truck.STARTER), "A traded Mini takes its upgrades with it")
+	for bad: Variant in [{Truck.COMPACT: {"upgrades": ["turbo"]}}, {Truck.COMPACT: {"upgrades": ["fork_laser", "fork_laser"]}},
+			{Truck.COMPACT: {"paint": 9}}, {"compact": {}}, []]:
+		state = save.get_value("career", "state")
+		state.garage = bad
+		save.set_value("career", "state", state)
+		save.save(path)
+		_expect(Career.new(path).error == ERR_INVALID_DATA, "A damaged garage is refused: %s" % str(bad))
+	DirAccess.remove_absolute(path)
+
+
+func _set_cash(path: String, cash: int) -> void:
+	var save := ConfigFile.new()
+	save.load(path)
+	var state: Dictionary = save.get_value("career", "state")
+	state.cash = cash
+	save.set_value("career", "state", state)
+	save.save(path)
 
 
 func _check_rental() -> void:

@@ -26,6 +26,7 @@ const Holt := preload("res://scripts/holt.gd")
 const ORIENTATION_PENDING := "pending"
 const ORIENTATION_DONE := "done"
 const Hints := preload("res://scripts/shift_hints.gd")
+const TruckPaint := preload("res://art/kit/truck_paint.gd")
 
 var error: Error = OK
 var _path: String
@@ -329,7 +330,8 @@ func _valid(state: Dictionary) -> bool:
 		and state.get("receipts") is Array and state.receipts.all(_valid_receipt) \
 		and state.get("invoice_pending") is bool \
 		and (not state.invoice_pending or not state.receipts.is_empty()) \
-		and _valid_board(state) and _valid_fleet(state) and _valid_economy(state) and _valid_bests(state) \
+		and _valid_board(state) and _valid_fleet(state) and _valid_garage(state) and _valid_economy(state) \
+		and _valid_bests(state) \
 		and state.get("orientation", ORIENTATION_DONE) in [ORIENTATION_PENDING, ORIENTATION_DONE] \
 		and state.get("hints_seen", {}) is Dictionary \
 		and state.get("save_version", 1) in [1, SAVE_VERSION] \
@@ -382,6 +384,26 @@ func _valid_fleet(state: Dictionary) -> bool:
 		and active is int and active in fleet
 
 
+## Per-truck kit: {profile: {"upgrades": [ids], "paint": colour index}}. Saves from before
+## upgrades have no garage, which reads as no upgrades and factory paint on every truck.
+func _valid_garage(state: Dictionary) -> bool:
+	var garage: Variant = state.get("garage", {})
+	if not garage is Dictionary:
+		return false
+	for profile: Variant in garage:
+		var kit: Variant = garage[profile]
+		if not profile is int or profile < 0 or profile >= Truck.PROFILES.size() or not kit is Dictionary:
+			return false
+		var fitted: Variant = kit.get("upgrades", [])
+		if not fitted is Array or not fitted.all(func(id: Variant) -> bool:
+				return id is String and Economy.UPGRADES.has(id) and fitted.count(id) == 1):
+			return false
+		var paint: Variant = kit.get("paint", 0)
+		if not paint is int or paint < 0 or paint >= TruckPaint.count(profile):
+			return false
+	return true
+
+
 func _valid_receipt(value: Variant) -> bool:
 	if not value is Dictionary:
 		return false
@@ -412,6 +434,53 @@ func owns(profile: int) -> bool:
 	return profile in _state.get("fleet", [Truck.STARTER])
 
 
+## Upgrades and paint on an owned truck: {"upgrades": [ids], "paint": colour index}.
+## Rentals and trucks not in the fleet have none.
+func truck_kit(profile: int) -> Dictionary:
+	if not owns(profile):
+		return {"upgrades": [], "paint": 0}
+	var kit: Dictionary = _state.get("garage", {}).get(profile, {})
+	return {"upgrades": kit.get("upgrades", []).duplicate(), "paint": kit.get("paint", 0)}
+
+
+func has_upgrade(profile: int, id: String) -> bool:
+	return id in truck_kit(profile).upgrades
+
+
+func buy_upgrade(profile: int, id: String) -> Error:
+	if not can_change_truck() or not owns(profile) or not Economy.UPGRADES.has(id) or has_upgrade(profile, id):
+		return ERR_INVALID_PARAMETER
+	var price := Economy.upgrade_price(id, profile)
+	if cash() < price:
+		return ERR_UNAVAILABLE
+	var next := _state.duplicate(true)
+	next.cash -= price
+	var kit := _garage_entry(next, profile)
+	kit.upgrades = kit.get("upgrades", []) + [id]
+	return _commit(next)
+
+
+func repaint(profile: int, index: int) -> Error:
+	if not can_change_truck() or not owns(profile) or index < 0 or index >= TruckPaint.count(profile) \
+			or truck_kit(profile).paint == index:
+		return ERR_INVALID_PARAMETER
+	var price := Economy.paint_price(profile)
+	if cash() < price:
+		return ERR_UNAVAILABLE
+	var next := _state.duplicate(true)
+	next.cash -= price
+	_garage_entry(next, profile).paint = index
+	return _commit(next)
+
+
+static func _garage_entry(state: Dictionary, profile: int) -> Dictionary:
+	var garage: Dictionary = state.get("garage", {})
+	state.garage = garage
+	if not garage.has(profile):
+		garage[profile] = {"upgrades": [], "paint": 0}
+	return garage[profile]
+
+
 func can_change_truck() -> bool:
 	return not _state.invoice_pending and accepted().is_empty()
 
@@ -426,7 +495,9 @@ func buy_compact(trade: bool) -> Error:
 	next.cash -= price
 	next.fleet = next.get("fleet", [Truck.STARTER])
 	if trade:
+		# The Mini goes back to the dealer with its upgrades and paint. The trade credit is the same.
 		next.fleet.erase(Truck.STARTER)
+		next.get("garage", {}).erase(Truck.STARTER)
 	next.fleet.append(Truck.COMPACT)
 	next.truck = Truck.COMPACT
 	return _commit(next)

@@ -44,17 +44,27 @@ static func of(truck: RigidBody3D) -> Node3D:
 
 
 ## On with a real spot light for the player's truck, or with a painted pool for others.
-func set_lit(on: bool, real_light: bool) -> void:
+## `blue_by_day` keeps the blue spot showing when the rest is off (the Blue spot upgrade).
+func set_lit(on: bool, real_light: bool, blue_by_day := false) -> void:
 	_real = real_light
-	visible = on
-	_headlight.visible = real_light
+	var blue := on or blue_by_day
+	visible = blue
+	_headlight.visible = on and real_light
+	for lamp: MeshInstance3D in _lamps:
+		lamp.visible = on
+	_beacon.visible = on
 	_pool.visible = on and not real_light
-	_blue.visible = on
-	set_physics_process(on)
+	_blue.visible = blue
+	set_physics_process(blue)
 	set_process(on)
-	if on:
+	if blue:
 		_fit()
 		_place_floor_spots()
+
+
+## True while the blue floor spot is showing.
+func blue_showing() -> bool:
+	return visible and _blue.visible
 
 
 func _ready() -> void:
@@ -159,11 +169,13 @@ func _place_floor_spots() -> void:
 	if not is_inside_tree():
 		return
 	_place(_blue, BLUE_AHEAD)
-	if not _real:
+	if not _real and _beacon.visible:
 		_place(_pool, POOL_AHEAD)
 
 
 func _place(spot: MeshInstance3D, ahead: float) -> void:
+	if _truck.profile_index != _fitted:
+		_fit()
 	var frame := _truck.global_transform
 	var at := frame * Vector3(0, 0, _front - ahead)
 	var query := PhysicsRayQueryParameters3D.create(at + Vector3.UP * 1.2, at + Vector3.DOWN * 2.0)

@@ -38,6 +38,9 @@ var _tine_contacts: Array[Pallet] = []
 var _warning_time := 0.0
 # Rain loop on rain shifts, set by Dispatch with the shift's condition.
 var rain := false
+# Quiet drive upgrade: engine and motor loops play at this share of their level.
+const QUIET_DRIVE := 0.5
+var quiet_drive := false
 
 
 func _ready() -> void:
@@ -156,21 +159,22 @@ func _update_truck_mix(delta: float, sound: bool, lifting: bool, lowering: bool,
 	var rpm := clampf(travel * 0.63 + effort * 0.72, 0.0, 1.0)
 	var drift := 0.014 * sin(_age * 0.74) + 0.007 * sin(_age * 1.77)
 	var cab_gain := 1.06 if _controls.cab_view else 0.91
+	var engine_gain := cab_gain * (QUIET_DRIVE if quiet_drive else 1.0)
 	var lpg: bool = sound and _truck.profile_index == Truck.COUNTERBALANCE
-	_mix(Sound.IDLE, (0.44 - rpm * 0.26) * cab_gain if lpg else 0.0, 0.99 + rpm * 0.50 + drift, delta)
-	_mix(Sound.POWER, rpm * (0.14 + effort * 0.25) * cab_gain if lpg else 0.0,
+	_mix(Sound.IDLE, (0.44 - rpm * 0.26) * engine_gain if lpg else 0.0, 0.99 + rpm * 0.50 + drift, delta)
+	_mix(Sound.POWER, rpm * (0.14 + effort * 0.25) * engine_gain if lpg else 0.0,
 		0.83 + 0.66 * rpm + drift, delta)
 	var diesel: bool = sound and Truck.PROFILES[_truck.profile_index].get("diesel", false)
 	var diesel_pitch: float = {Truck.ROUGH_HEAVY: 0.87, Truck.INDUSTRIAL: 0.80,
 		Truck.HANDLER: 0.72}.get(_truck.profile_index, 1.0)
-	_mix(Sound.DIESEL_IDLE, (0.48 - rpm * 0.31) * cab_gain if diesel else 0.0,
+	_mix(Sound.DIESEL_IDLE, (0.48 - rpm * 0.31) * engine_gain if diesel else 0.0,
 		(0.94 + 0.58 * rpm) * diesel_pitch + drift * 1.4, delta)
-	_mix(Sound.DIESEL_POWER, rpm * (0.16 + effort * 0.29) * cab_gain if diesel else 0.0,
+	_mix(Sound.DIESEL_POWER, rpm * (0.16 + effort * 0.29) * engine_gain if diesel else 0.0,
 		(0.81 + 0.57 * rpm) * diesel_pitch + drift, delta)
 	var compact: bool = _truck.profile_index == Truck.COMPACT
 	var electric: bool = sound and Truck.PROFILES[_truck.profile_index].get("electric", false)
 	var whine := clampf((speed - 0.09) / (4.91 if compact else 3.11), 0.0, 1.0)
-	var motor_gain: float = (whine * 0.19 + _truck.drive_effort * 0.13) * cab_gain
+	var motor_gain: float = (whine * 0.19 + _truck.drive_effort * 0.13) * engine_gain
 	_mix(Sound.ELECTRIC, motor_gain if electric else 0.0,
 		(0.56 if compact else 0.64) + whine * 0.86 + _truck.drive_effort * 0.08 + drift, delta)
 	var pump := (0.24 + 0.16 * payload) if lifting else (0.15 if trimming else 0.0)

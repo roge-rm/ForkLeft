@@ -67,8 +67,9 @@ func wake_props_near(at: Vector3) -> void:
 	Props.wake_near(equipment, at)
 
 
-# Staff yield at the kerb while a truck occupies the crossing.
-func update_crossing(delta: float, truck_at: Vector3) -> bool:
+# Staff yield at the kerb while a truck occupies the crossing. They stop short further out for a
+# truck with a blue spot.
+func update_crossing(delta: float, truck_at: Vector3, blue_spot := false) -> bool:
 	if _walker == null:
 		return false
 	var at := to_local(truck_at)
@@ -77,7 +78,8 @@ func update_crossing(delta: float, truck_at: Vector3) -> bool:
 		_waiting -= delta
 	elif walking or not Venues.PINE_CROSSING.grow(2.7).has_point(Vector2(at.x, at.z)):
 		# Stop short if a truck crowds the footpath.
-		if absf(at.z - _walker.position.z) > 1.30 or absf(at.x - _walker.position.x) > 2.0:
+		var give_way := 1.5 if blue_spot else 1.0
+		if absf(at.z - _walker.position.z) > 1.30 * give_way or absf(at.x - _walker.position.x) > 2.0 * give_way:
 			var direction := signf(_walking_to - _walker.position.x)
 			_walker.rotation.y = direction * PI * 0.5
 			_walker.position.x = move_toward(_walker.position.x, _walking_to, 1.28 * delta)

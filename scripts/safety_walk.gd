@@ -2,7 +2,8 @@ extends Node3D
 ## Safety walk: an inspector walks the event's loop of lanes for part of the shift. Driving over
 ## SPEED_LIMIT within NEAR of them, or touching them with the truck, is an incident: a fine and a
 ## radio call, then COOLDOWN before the next one counts. A walk with no incidents earns CREDIT.
-## The inspector stops for a truck that comes close and steps off the lane line away from it.
+## The inspector stops for a truck that comes close and steps off the lane line away from it,
+## sooner for a truck with the Blue spot upgrade.
 
 const Inspector := preload("res://art/kit/inspector_art.gd")
 const Economy := preload("res://scripts/career_economy.gd")
@@ -19,6 +20,8 @@ const WALK_SPEED := 1.1
 # The inspector stops with a truck this close and steps up to ASIDE off the lane line,
 # which stays clear of racks and pallets on Cedar's lanes.
 const STOP_RANGE := 3.2
+# With the Blue spot upgrade the inspector stops this far out instead.
+const BLUE_SPOT_RANGE := 5.0
 const ASIDE := 0.45
 const ASIDE_SPEED := 1.4
 
@@ -87,15 +90,20 @@ func tick(delta: float, clock: float, truck: RigidBody3D) -> String:
 		message = "Contact with the inspector." if touching else "Inspector caught you speeding."
 		if fine > 0:
 			message += " %s fine." % Economy.money(fine)
-	_move(delta, gap)
+	_move(delta, gap, stop_range(truck))
 	return message
 
 
-func _move(delta: float, gap: Vector3) -> void:
+## How close a truck gets before the inspector stops and steps aside.
+static func stop_range(truck: Node) -> float:
+	return BLUE_SPOT_RANGE if truck.get(&"blue_spot") == true else STOP_RANGE
+
+
+func _move(delta: float, gap: Vector3, stop_at: float) -> void:
 	var lane: Vector3 = route[_next] - _line
 	var side := Vector3(-lane.z, 0, lane.x).normalized()
 	var walked := 0.0
-	if gap.length() < STOP_RANGE:
+	if gap.length() < stop_at:
 		# Stand still and step off the line, away from the truck.
 		var away := -signf(gap.dot(side)) if absf(gap.dot(side)) > 0.05 else 1.0
 		_aside = move_toward(_aside, away * ASIDE, ASIDE_SPEED * delta)

@@ -368,10 +368,25 @@ func fork_contacts(pallet: Pallet) -> bool:
 func tine_tips() -> PackedVector3Array:
 	var tips := PackedVector3Array()
 	for tine in _tines:
-		if tine.disabled:
+		if tine.disabled or not tine.is_inside_tree():
 			continue
 		tips.append(tine.to_global(Vector3(0, _tine_size.y * 0.5, -_tine_size.z * 0.5)))
 	return tips
+
+
+## Global frame at the fork tips, between the tines, level with the fork tops. -Z points along
+## the forks, so it follows lift, tilt and side shift. Call only when tine_tips() isn't empty.
+func fork_tip_frame() -> Transform3D:
+	var tips := tine_tips()
+	var centre := Vector3.ZERO
+	for tip: Vector3 in tips:
+		centre += tip
+	var tine: CollisionShape3D = _tines[0]
+	for each: CollisionShape3D in _tines:
+		if not each.disabled and each.is_inside_tree():
+			tine = each
+			break
+	return Transform3D(tine.global_basis.orthonormalized(), centre / maxf(1.0, tips.size()))
 
 
 func _update_shapes() -> void:

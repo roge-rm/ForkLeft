@@ -4,6 +4,8 @@ signal job_selected(index: int)
 signal contract_selected(id: String)
 signal dealer_purchase(profile: int, trade: bool)
 signal dealer_truck_selected(index: int)
+signal dealer_upgrade(id: String)
+signal dealer_paint(index: int)
 signal action_pressed
 signal truck_pressed
 signal sound_pressed
@@ -36,6 +38,18 @@ const Clients := preload("res://scripts/clients.gd")
 const Holt := preload("res://scripts/holt.gd")
 const StandingPips := preload("res://scripts/standing_pips.gd")
 const ConditionIcon := preload("res://scripts/condition_icon.gd")
+const TruckPaint := preload("res://art/kit/truck_paint.gd")
+const UPGRADE_TITLES := {
+	"fork_camera": "Fork camera", "fork_laser": "Fork laser", "blue_spot": "Blue spot",
+	"grip_tires": "Grip tires", "quiet_drive": "Quiet drive",
+}
+const UPGRADE_WIDTH := 300
+const FLEET_NAMES := {
+	Truck.STARTER: "Mini Electric", Truck.COMPACT: "Compact", Truck.COUNTERBALANCE: "LPG",
+	Truck.REACH: "Reach", Truck.PNEUMATIC: "Diesel",
+	Truck.ROUGH_NIMBLE: "Nimble", Truck.ROUGH_HEAVY: "Heavy", Truck.STAND_UP: "Stand-up",
+	Truck.INDUSTRIAL: "Heavy Diesel", Truck.HANDLER: "Container",
+}
 const DISPATCH_ART := preload("res://art/menu/dispatch-office.jpg")
 const FIRST_LESSON := 3
 const SWITCHBACK := 6
@@ -126,7 +140,17 @@ var _client_rows: VBoxContainer
 var _message_rows: VBoxContainer
 var _message_card: PanelContainer
 var _message_lines: VBoxContainer
+var _dealer_page: HBoxContainer
 var _dealer_panel: VBoxContainer
+var _upgrade_panel: VBoxContainer
+var _upgrade_title: Label
+## Condition readout and Service button for the truck in use, hidden until truck wear is in.
+var _care_row: HBoxContainer
+var _condition_label: Label
+var _service: Button
+var _upgrade_buttons: Dictionary[String, Button]
+var _paint_label: Label
+var _swatches: Array[Button] = []
 var _dealer_scroll: ScrollContainer
 var _dealer_offers: VBoxContainer
 var _dealer: Button
@@ -455,8 +479,11 @@ func _set_board_offer(offer: Button, title: String, terms: String, selected: boo
 
 
 func _build_dealer(parent: Control) -> void:
-	_dealer_panel = _column(parent)
-	_dealer_panel.hide()
+	_dealer_page = _row(parent)
+	_dealer_page.add_theme_constant_override("separation", 14)
+	_dealer_page.hide()
+	_dealer_panel = _column(_dealer_page)
+	_dealer_panel.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_dealer_note = Label.new()
 	_dealer_note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	_dealer_note.add_theme_color_override("font_color", TEXT_COLOUR)
@@ -495,17 +522,92 @@ func _build_dealer(parent: Control) -> void:
 	fleet.add_theme_constant_override("h_separation", 5)
 	fleet.add_theme_constant_override("v_separation", 5)
 	_dealer_panel.add_child(fleet)
-	var names := {
-		Truck.STARTER: "Mini Electric", Truck.COMPACT: "Compact", Truck.COUNTERBALANCE: "LPG",
-		Truck.REACH: "Reach", Truck.PNEUMATIC: "Diesel",
-		Truck.ROUGH_NIMBLE: "Nimble", Truck.ROUGH_HEAVY: "Heavy", Truck.STAND_UP: "Stand-up",
-		Truck.INDUSTRIAL: "Heavy Diesel", Truck.HANDLER: "Container",
-	}
-	for profile: int in names:
-		var button := _button(fleet, names[profile])
+	for profile: int in FLEET_NAMES:
+		var button := _button(fleet, FLEET_NAMES[profile])
 		button.accessibility_name = Truck.PROFILES[profile].name
 		button.pressed.connect(func() -> void: dealer_truck_selected.emit(profile))
 		_fleet_buttons[profile] = button
+	_build_upgrades(_dealer_page)
+
+
+## Upgrades and paint for the truck in use, beside the dealer's stock.
+func _build_upgrades(parent: Control) -> void:
+	_upgrade_panel = _column(parent)
+	_upgrade_panel.custom_minimum_size.x = UPGRADE_WIDTH
+	_upgrade_panel.add_theme_constant_override("separation", 6)
+	_upgrade_title = _board_label(_upgrade_panel, 17, BOARD_ACCENT)
+	_care_row = _row(_upgrade_panel)
+	_care_row.hide()
+	_condition_label = _board_label(_care_row, 15, TEXT_COLOUR)
+	_condition_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_condition_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	_service = _button(_care_row, "Service")
+	_service.size_flags_horizontal = Control.SIZE_SHRINK_END
+	_service.custom_minimum_size.x = 130
+	var grid := GridContainer.new()
+	grid.columns = 2
+	grid.add_theme_constant_override("h_separation", 6)
+	grid.add_theme_constant_override("v_separation", 6)
+	_upgrade_panel.add_child(grid)
+	for id: String in Economy.UPGRADES:
+		var button := _button(grid, UPGRADE_TITLES[id])
+		button.custom_minimum_size.y = 52
+		button.add_theme_font_size_override("font_size", 15)
+		button.pressed.connect(func() -> void: dealer_upgrade.emit(id))
+		_upgrade_buttons[id] = button
+	var paint := _row(_upgrade_panel)
+	paint.add_theme_constant_override("separation", 6)
+	_paint_label = _board_label(paint, 15, TEXT_COLOUR)
+	_paint_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	_paint_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	for index: int in 4:
+		var swatch := Button.new()
+		swatch.focus_mode = Control.FOCUS_NONE
+		swatch.custom_minimum_size = Vector2(44, 44)
+		swatch.pressed.connect(func() -> void: dealer_paint.emit(index))
+		paint.add_child(swatch)
+		_swatches.append(swatch)
+
+
+func _show_upgrades(career: Career) -> void:
+	var profile := career.truck()
+	var kit := career.truck_kit(profile)
+	_upgrade_title.text = "%s upgrades" % FLEET_NAMES[profile]
+	for id: String in _upgrade_buttons:
+		var button := _upgrade_buttons[id]
+		var price := Economy.upgrade_price(id, profile)
+		var fitted: bool = id in kit.upgrades
+		button.text = "%s\n%s" % [UPGRADE_TITLES[id], "Fitted" if fitted else _money(price)]
+		button.disabled = fitted or career.cash() < price
+		if fitted:
+			button.add_theme_color_override("font_disabled_color", BOARD_ACCENT)
+		else:
+			button.remove_theme_color_override("font_disabled_color")
+		button.accessibility_name = "%s %s" % [UPGRADE_TITLES[id], "fitted" if fitted else "for " + _money(price)]
+	var price := Economy.paint_price(profile)
+	_paint_label.text = "Paint · " + _money(price)
+	for index: int in _swatches.size():
+		var swatch := _swatches[index]
+		swatch.visible = index < TruckPaint.count(profile)
+		if not swatch.visible:
+			continue
+		var current: bool = kit.paint == index
+		var colour := TruckPaint.colour(profile, index)
+		for state: String in ["normal", "hover", "pressed", "disabled"]:
+			swatch.add_theme_stylebox_override(state, _swatch_style(colour, current, state == "hover"))
+		swatch.disabled = current or career.cash() < price
+		swatch.modulate.a = 1.0 if current or career.cash() >= price else 0.45
+		swatch.accessibility_name = "%s paint%s" % [TruckPaint.colour_name(profile, index),
+			", current" if current else " for " + _money(price)]
+
+
+func _swatch_style(colour: Color, current: bool, hover: bool) -> StyleBoxFlat:
+	var style := StyleBoxFlat.new()
+	style.bg_color = colour.lightened(0.08) if hover else colour
+	style.set_corner_radius_all(7)
+	style.set_border_width_all(3 if current else 1)
+	style.border_color = TEXT_COLOUR if current else MENU_COLOUR
+	return style
 
 
 func _build_specialist_offer(profile: int, spec: String, price: int) -> void:
@@ -538,7 +640,7 @@ func _show_dispatch_page() -> void:
 	var clients := _career_page == CareerPage.CLIENTS
 	_career_panel.visible = board
 	_clients_panel.visible = clients
-	_dealer_panel.visible = dealer
+	_dealer_page.visible = dealer
 	_clock.hide()
 	_objective.visible = not board and not clients
 	_message_card.visible = lobby and _message_lines.get_child_count() > 0
@@ -564,6 +666,8 @@ func _show_dispatch_page() -> void:
 	_main_menu.visible = _dispatch_mode_locked and lobby
 	_dispatch_panel.size_flags_horizontal = Control.SIZE_SHRINK_BEGIN if lobby else Control.SIZE_SHRINK_CENTER
 	_dispatch_panel.custom_minimum_size.x = LOBBY_WIDTH if lobby else 440
+	if dealer and _upgrade_panel.visible:
+		_dispatch_panel.custom_minimum_size.x = 440 + UPGRADE_WIDTH + 14
 	_objective.text = "Dispatch" if lobby else "Dealer"
 	_objective.add_theme_font_size_override("font_size", 37 if lobby else 22)
 	_objective.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT if lobby else HORIZONTAL_ALIGNMENT_CENTER
@@ -1113,7 +1217,7 @@ func show_job(index: int, elapsed: float, best: float, objective: String, action
 		_reset_board_action()
 		_career_panel.hide()
 		_dealer.hide()
-		_dealer_panel.hide()
+		_dealer_page.hide()
 		_action.show()
 		_action.disabled = false
 		_truck.show()
@@ -1452,6 +1556,7 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 		var truck_button := _fleet_buttons[profile]
 		truck_button.visible = career.owns(profile) and (fleet_count > 1 or profile != Truck.STARTER)
 		truck_button.disabled = career.truck() == profile
+	_show_upgrades(career)
 
 
 func _choose_offer(slot: int) -> void:

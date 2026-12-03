@@ -35,6 +35,18 @@ const STOCK := {
 	Truck.HANDLER: [132000, Contracts.HANDLER_DAY, 1950, 680],
 }
 
+# Per-truck upgrades at the Dealer: base price for a light truck, in the order the Dealer lists them.
+const UPGRADES := {
+	"fork_camera": 900, "fork_laser": 350, "blue_spot": 400, "grip_tires": 600, "quiet_drive": 200,
+}
+# A new coat of paint, any colour including the factory one.
+const PAINT_PRICE := 150
+# Upgrade and paint prices go up a little for bigger trucks.
+const UPGRADE_SCALE := {
+	Truck.PNEUMATIC: 1.2, Truck.ROUGH_NIMBLE: 1.2, Truck.ROUGH_HEAVY: 1.2,
+	Truck.INDUSTRIAL: 1.5, Truck.HANDLER: 1.5,
+}
+
 
 static func money(amount: int) -> String:
 	var digits := str(absi(amount))
@@ -51,6 +63,15 @@ static func price(profile: int) -> int:
 
 static func dealer_day(profile: int) -> int:
 	return STOCK[profile][1]
+
+
+## Price of upgrade `id` for a truck, in tens.
+static func upgrade_price(id: String, profile: int) -> int:
+	return roundi(UPGRADES[id] * UPGRADE_SCALE.get(profile, 1.0) / 10.0) * 10
+
+
+static func paint_price(profile: int) -> int:
+	return roundi(PAINT_PRICE * UPGRADE_SCALE.get(profile, 1.0) / 10.0) * 10
 
 
 static func price_offer(offer: Dictionary) -> void:

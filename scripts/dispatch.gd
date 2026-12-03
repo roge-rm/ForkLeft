@@ -23,6 +23,9 @@ const WorkVenue := preload("res://scripts/work_venue.gd")
 const NightLighting := preload("res://art/kit/night_lighting.gd")
 const TruckLights := preload("res://art/kit/truck_lights.gd")
 const Rain := preload("res://art/kit/rain.gd")
+const TruckPaint := preload("res://art/kit/truck_paint.gd")
+const ForkCamera := preload("res://art/kit/fork_camera.gd")
+const ForkLaser := preload("res://art/kit/fork_laser.gd")
 const Contracts := preload("res://scripts/contracts.gd")
 const Career := preload("res://scripts/career.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
@@ -172,6 +175,8 @@ var hints_enabled := true
 var _shift_mechanics: Array[String] = []
 var _drive_held := 0.0
 var _hints_shown := {}
+## Upgrades and paint on the truck in use: {"upgrades": [ids], "paint": colour index}.
+var _kit := {"upgrades": [], "paint": 0}
 
 
 func _ready() -> void:
@@ -195,7 +200,9 @@ func _ready() -> void:
 	controls.look_straight.connect(func() -> void: _operator.look_back(controls.looking_back))
 	truck.hazard_struck.connect(_warn_shift)
 	camera_rig.set_cab_view(bool(_options.get_value("play", "cab", false)))
-	camera_rig.view_changed.connect(func(_cab: bool) -> void: _save_options())
+	camera_rig.view_changed.connect(func(_cab: bool) -> void:
+		_save_options()
+		_fit_fork_camera())
 	hud.job_selected.connect(select_job)
 	hud.action_pressed.connect(start_or_restart)
 	hud.truck_pressed.connect(cycle_truck)
@@ -219,6 +226,8 @@ func _ready() -> void:
 	hud.rush_answered.connect(_answer_rush)
 	hud.android_back.connect(_android_back)
 	hud.safe_area_changed.connect(controls.update_layout)
+	controls.resized.connect(_fit_fork_camera)
+	hud.safe_area_changed.connect(_fit_fork_camera)
 	if from_main_menu:
 		hud.use_main_menu()
 		hud.main_menu_pressed.connect(func() -> void: main_menu_requested.emit())
@@ -228,6 +237,8 @@ func _ready() -> void:
 		hud.contract_selected.connect(select_contract)
 		hud.dealer_purchase.connect(_buy_career_truck)
 		hud.dealer_truck_selected.connect(_select_career_truck)
+		hud.dealer_upgrade.connect(_buy_career_upgrade)
+		hud.dealer_paint.connect(_paint_career_truck)
 		hud.orientation_start_pressed.connect(_start_orientation)
 		hud.orientation_skip_pressed.connect(_skip_orientation)
 		hud.hints_pressed.connect(_toggle_hints)
@@ -414,6 +425,26 @@ func _select_career_truck(index: int) -> void:
 		return
 	var result := career.select_truck(index)
 	_save_notice = "" if result == OK else "Could not select that truck. Try again."
+	if result == OK:
+		_pending_job = JobHUD.PAID_SHIFT
+	else:
+		_update_hud()
+
+
+func _buy_career_upgrade(id: String) -> void:
+	if not _can_use_dealer():
+		return
+	_dealer_result(career.buy_upgrade(career.truck(), id), "Upgrade unavailable. Check your cash.")
+
+
+func _paint_career_truck(index: int) -> void:
+	if not _can_use_dealer():
+		return
+	_dealer_result(career.repaint(career.truck(), index), "Paint unavailable. Check your cash.")
+
+
+func _dealer_result(result: Error, failed: String) -> void:
+	_save_notice = "" if result == OK else failed
 	if result == OK:
 		_pending_job = JobHUD.PAID_SHIFT
 	else:
@@ -622,7 +653,7 @@ func _physics_process(delta: float) -> void:
 			shift.wake_near(truck.global_position)
 	if _is_yard() and shift == null and (rival.lift != 0.0 or rival.tilt != 0.0):
 		yard.wake_props_near(rival.truck.global_position)
-	_crossing_wait = work_venue != null and work_venue.update_crossing(delta, truck.position)
+	_crossing_wait = work_venue != null and work_venue.update_crossing(delta, truck.position, truck.blue_spot)
 	var shift_delta := minf(delta, maxf(0.0, shift.contract.deadline - elapsed)) if shift != null else delta
 	elapsed += shift_delta
 	var job := jobs[job_index]
@@ -817,6 +848,7 @@ func _reset_job(index: int, start_now: bool) -> void:
 		if _orientation != null:
 			profile = Truck.STARTER
 	truck.apply_profile(profile)
+	_apply_kit(profile)
 	_reset_layout(start_now)
 	if shift != null:
 		remove_child(shift)
@@ -1042,10 +1074,55 @@ func _apply_condition() -> void:
 		Rain.apply(environment, $Sun, _active_layout(), camera_rig.camera, _contract.pickups, _contract.drops,
 			hash(_contract_id), night)
 	feedback.rain = rain
-	if night or truck.has_node(NodePath(TruckLights.NODE)):
-		TruckLights.of(truck).set_lit(night, true)
+	var blue: bool = "blue_spot" in _kit.upgrades
+	if night or blue or truck.has_node(NodePath(TruckLights.NODE)):
+		TruckLights.of(truck).set_lit(night, true, blue)
 	if holt != null:
 		TruckLights.of(holt.truck).set_lit(night, false)
+
+
+## Fits the upgrades and paint of the truck in use. Only owned trucks on a paid shift have any.
+func _apply_kit(profile: int) -> void:
+	_kit = {"upgrades": [], "paint": 0}
+	if job_index == JobHUD.PAID_SHIFT and _orientation == null and career != null and career.error == OK:
+		_kit = career.truck_kit(profile)
+	var fitted: Array = _kit.upgrades
+	var grip := "grip_tires" in fitted
+	truck.wet_grip = Truck.GRIP_TIRES_WET if grip else 1.0
+	truck.loose_grip = Truck.GRIP_TIRES_LOOSE if grip else 1.0
+	truck.blue_spot = "blue_spot" in fitted
+	feedback.quiet_drive = "quiet_drive" in fitted
+	TruckPaint.apply(truck.get_node(^"TruckArt"), profile, _kit.paint)
+	var laser := truck.get_node_or_null(NodePath(ForkLaser.NODE))
+	if "fork_laser" in fitted and laser == null:
+		ForkLaser.of(truck)
+	elif "fork_laser" not in fitted and laser != null:
+		truck.remove_child(laser)
+		laser.queue_free()
+	_fit_fork_camera()
+
+
+## The fork camera is there only in cab view on a truck that has it.
+func _fit_fork_camera() -> void:
+	var fitted: bool = camera_rig.in_cab and "fork_camera" in _kit.upgrades
+	var current := truck.get_node_or_null(NodePath(ForkCamera.NODE))
+	if fitted and current == null:
+		current = ForkCamera.of(truck)
+	elif not fitted and current != null:
+		truck.remove_child(current)
+		current.queue_free()
+		current = null
+	if current != null:
+		_place_fork_camera(current)
+
+
+## The picture sits on the left, above Steer and the warning strip over it, clear of the
+## shift panel at the top.
+func _place_fork_camera(camera: Node3D) -> void:
+	var steer: Rect2 = controls._regions.get("steer", Rect2())
+	var unit: float = controls._control_scale
+	var height := (ForkCamera.SHOWN_SIZE.y + 6.0) * unit
+	camera.place(Vector2(steer.position.x, steer.position.y - 38.0 * unit - height), unit)
 
 
 func _reset_holt(start_now: bool) -> void:
@@ -1251,6 +1328,9 @@ func _update_hud() -> void:
 	elif phase != Phase.READY:
 		status = JobHUD.Status.RESULTS
 	controls.set_race_hud_visible(status == JobHUD.Status.ACTIVE and _dock_stamp < 0)
+	var fork_camera := truck.get_node_or_null(NodePath(ForkCamera.NODE))
+	if fork_camera != null:
+		fork_camera.set_shown(status == JobHUD.Status.ACTIVE)
 	hud.show_dock_stamp(status == JobHUD.Status.ACTIVE and _can_stamp())
 	if shift != null:
 		var shift_objective := shift.objective(truck, elapsed) if phase == Phase.RUNNING else _contract.name as String

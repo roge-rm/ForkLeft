@@ -9,6 +9,10 @@ const WetGround := preload("res://scripts/wet_ground.gd")
 const HAZARD_STRIKE := 0.30
 const POST_NAMES: Array[String] = ["Guard", "Bollard", "Column", "Post"]
 const CROSSING_LAYER := 8
+const DRY_GRIP := 0.95
+# Grip tires upgrade: wet_grip and loose_grip while fitted.
+const GRIP_TIRES_WET := 1.15
+const GRIP_TIRES_LOOSE := 1.1
 const ReachArt := preload("res://art/kit/reach_truck.gd")
 
 const COUNTERBALANCE := 0
@@ -192,6 +196,10 @@ var grounded := false
 # Tire grip on wet ground: rain's grip multiplier is scaled by this and capped at dry grip.
 # 1.0 is a standard tire; Grip tires raise it.
 var wet_grip := 1.0
+# Grip on gravel and mud is scaled by this and capped at dry concrete grip.
+var loose_grip := 1.0
+# Blue spot upgrade: workers and the inspector give way sooner.
+var blue_spot := false
 var _steer_limit := REAR_STEER
 var _body_contact := false
 var _reach_legs: Array[CollisionShape3D] = []
@@ -507,12 +515,12 @@ func _physics_process(delta: float) -> void:
 func _ground_grip(surface: Object, profile: Dictionary) -> float:
 	match surface.get_meta("ground", &""):
 		&"gravel":
-			return profile.get("gravel_grip", 0.52 if profile_index == PNEUMATIC else 0.42)
+			return minf(DRY_GRIP, profile.get("gravel_grip", 0.52 if profile_index == PNEUMATIC else 0.42) * loose_grip)
 		&"mud":
-			return profile.get("mud_grip", 0.35 if profile_index == PNEUMATIC else 0.23)
+			return minf(DRY_GRIP, profile.get("mud_grip", 0.35 if profile_index == PNEUMATIC else 0.23) * loose_grip)
 	if surface.get_meta("wet_paving", false):
 		return 0.64 if profile_index == PNEUMATIC or profile.has("mud_grip") else 0.29
-	return 0.95
+	return DRY_GRIP
 
 
 ## Grip left in rain at a tire contact: 1.0 on dry ground.
