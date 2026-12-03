@@ -1,7 +1,8 @@
 extends RigidBody3D
 
 signal fork_struck(at: Vector3, strength: float)
-signal hazard_struck(kind: String)
+## Severity is the contact impulse over HAZARD_STRIKE, 1.0 at the threshold.
+signal hazard_struck(kind: String, severity: float)
 
 const RackFrame := preload("res://scripts/rack_frame.gd")
 const WetGround := preload("res://scripts/wet_ground.gd")
@@ -210,13 +211,18 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	var strength := 0.0
 	var at := Vector3.ZERO
 	var hazard := ""
+	var severity := 0.0
 	for index: int in state.get_contact_count():
 		var shape := state.get_contact_local_shape(index)
 		var owner := shape_owner_get_owner(shape_find_owner(shape))
 		if owner == _chassis_collision or owner == _guard_collision:
 			_body_contact = true
-		if hazard.is_empty() and state.get_contact_impulse(index).length() > mass * HAZARD_STRIKE:
-			hazard = _hazard_kind(state.get_contact_collider_object(index))
+		var impulse := state.get_contact_impulse(index).length()
+		if impulse > mass * HAZARD_STRIKE:
+			var kind := _hazard_kind(state.get_contact_collider_object(index))
+			if not kind.is_empty() and (hazard.is_empty() or kind == hazard):
+				hazard = kind
+				severity = maxf(severity, impulse / (mass * HAZARD_STRIKE))
 		if owner == null or not owner.has_meta("fork_tine"):
 			continue
 		var body := state.get_contact_collider_object(index) as PhysicsBody3D
@@ -229,7 +235,7 @@ func _integrate_forces(state: PhysicsDirectBodyState3D) -> void:
 	if strength > 15.0:
 		fork_struck.emit.call_deferred(at, clampf(strength / 180.0, 0.15, 1.0))
 	if not hazard.is_empty():
-		hazard_struck.emit.call_deferred(hazard)
+		hazard_struck.emit.call_deferred(hazard, severity)
 
 
 static func _hazard_kind(body: Object) -> String:

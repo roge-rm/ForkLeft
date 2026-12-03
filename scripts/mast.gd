@@ -37,6 +37,8 @@ var height := MIN_HEIGHT
 var max_height := MAX_HEIGHT
 var tilt_back_limit := TILT_BACK
 var tilt := 0.0
+## Lift speed multiplier, below 1.0 on a worn truck.
+var lift_scale := 1.0
 var side_shift := 0.0
 var half_spacing := TINE_SPACING
 var shift_limit := 0.0
@@ -243,7 +245,7 @@ func _physics_process(delta: float) -> void:
 		next_tilt = 0.0
 	var lift_speed := 0.96 if spreader != null else (REACH_LIFT_SPEED if has_reach else LIFT_SPEED)
 	var floor_height := HEAVY_MIN_HEIGHT if _heavy and spreader == null else MIN_HEIGHT
-	var next_height := clampf(height + controls.lift * lift_speed * delta, floor_height, max_height)
+	var next_height := clampf(height + controls.lift * lift_speed * lift_scale * delta, floor_height, max_height)
 	var next_reach := reach_extension
 	var sway_changed := false
 	if has_reach:

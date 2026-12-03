@@ -6,6 +6,7 @@ signal dealer_purchase(profile: int, trade: bool)
 signal dealer_truck_selected(index: int)
 signal dealer_upgrade(id: String)
 signal dealer_paint(index: int)
+signal dealer_service
 signal action_pressed
 signal truck_pressed
 signal sound_pressed
@@ -144,9 +145,10 @@ var _dealer_page: HBoxContainer
 var _dealer_panel: VBoxContainer
 var _upgrade_panel: VBoxContainer
 var _upgrade_title: Label
-## Condition readout and Service button for the truck in use, hidden until truck wear is in.
+## Condition readout and Service button for the truck in use.
 var _care_row: HBoxContainer
 var _condition_label: Label
+var _wear_note: Label
 var _service: Button
 var _upgrade_buttons: Dictionary[String, Button]
 var _paint_label: Label
@@ -537,13 +539,16 @@ func _build_upgrades(parent: Control) -> void:
 	_upgrade_panel.add_theme_constant_override("separation", 6)
 	_upgrade_title = _board_label(_upgrade_panel, 17, BOARD_ACCENT)
 	_care_row = _row(_upgrade_panel)
-	_care_row.hide()
 	_condition_label = _board_label(_care_row, 15, TEXT_COLOUR)
 	_condition_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_condition_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	_service = _button(_care_row, "Service")
 	_service.size_flags_horizontal = Control.SIZE_SHRINK_END
 	_service.custom_minimum_size.x = 130
+	_service.add_theme_font_size_override("font_size", 15)
+	_service.pressed.connect(func() -> void: dealer_service.emit())
+	_wear_note = _board_label(_upgrade_panel, 14, NOTICE_COLOURS[1])
+	_wear_note.text = "Lift slower, costs more to run"
 	var grid := GridContainer.new()
 	grid.columns = 2
 	grid.add_theme_constant_override("h_separation", 6)
@@ -584,6 +589,16 @@ func _show_upgrades(career: Career) -> void:
 		else:
 			button.remove_theme_color_override("font_disabled_color")
 		button.accessibility_name = "%s %s" % [UPGRADE_TITLES[id], "fitted" if fitted else "for " + _money(price)]
+	var condition: int = kit.condition
+	var service := career.service_price(profile)
+	_condition_label.text = "Condition %d%%" % condition
+	_wear_note.visible = condition < Economy.WEAR_FLOOR
+	_condition_label.add_theme_color_override("font_color",
+		TEXT_COLOUR if condition >= Economy.WEAR_FLOOR else NOTICE_COLOURS[1])
+	_service.text = "Service\n%s" % ("Done" if condition >= 100 else _money(service))
+	_service.disabled = condition >= 100 or career.cash() < service
+	_service.accessibility_name = "Service, condition %d%%%s" % [condition,
+		"" if condition >= 100 else ", for " + _money(service)]
 	var price := Economy.paint_price(profile)
 	_paint_label.text = "Paint · " + _money(price)
 	for index: int in _swatches.size():
@@ -1332,7 +1347,10 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 				lines.append("Labour  %s    Time bonus  %s" % [_money(invoice.labour), _money(invoice.bonus)])
 			if invoice.has("callout"):
 				lines.append("Call-out  " + _money(invoice.callout))
-				lines.append("Running  %s    Transport  %s" % [_money(-invoice.running), _money(-invoice.transport)])
+				var running := _money(-invoice.running)
+				if invoice.get("wear_cost", 0) > 0:
+					running += " (wear %s)" % _money(invoice.wear_cost)
+				lines.append("Running  %s    Transport  %s" % [running, _money(-invoice.transport)])
 				if invoice.rental > 0:
 					lines.append("Rental paid at booking  " + _money(-invoice.rental))
 			if invoice.has("event_label"):
@@ -1349,6 +1367,8 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 				lines.append("Two crews  You %d · Holt %d · %s" % [delivered, invoice.holt_loads, outcome])
 				if invoice.crew_bonus > 0:
 					lines.append("Two-crew bonus  " + _money(invoice.crew_bonus))
+			if invoice.get("wear", 0) > 0 and invoice.has("truck_condition"):
+				lines.append("Truck wear  −%d · now %d%%" % [invoice.wear, invoice.truck_condition])
 			if invoice.charges > 0:
 				lines.append("Stock charges  " + _money(-invoice.charges))
 				lines.append_array(PackedStringArray(invoice.losses))
@@ -1481,6 +1501,9 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 			_career_note.text += " · %s transport" % _money(quote.transport)
 		if quote.rental > 0:
 			_career_note.text += " · %s rental" % _money(quote.rental)
+		var condition := career.condition(quote.truck) if quote.rental == 0 else 100
+		if condition < Economy.WEAR_FLOOR:
+			_career_note.text += "\n%s at %d%%: lift slower, costs more to run" % [FLEET_NAMES[quote.truck], condition]
 	else:
 		var gross: int = total * contract.rate + int(contract.get("callout", 0))
 		_job_pay.text = "%s gross" % _money(gross)

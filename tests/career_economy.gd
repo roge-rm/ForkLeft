@@ -23,6 +23,8 @@ func _run() -> void:
 	_check_grades()
 	_check_migration()
 	_check_upgrades()
+	_check_wear()
+	await _check_wear_in_game()
 	await _check_rental()
 	if _failures == 0:
 		print("Career economy passed: purchase timing, damage recovery, safe migration and rental restart.")
@@ -195,7 +197,7 @@ func _check_upgrades() -> void:
 	var path := _path + ".upgrades"
 	_write_day(path, 9, 442, 0)
 	var old := Career.new(path)
-	_expect(old.error == OK and old.truck_kit(Truck.STARTER) == {"upgrades": [], "paint": 0},
+	_expect(old.error == OK and old.truck_kit(Truck.STARTER) == {"upgrades": [], "paint": 0, "condition": 100},
 		"A save from before upgrades opens with none fitted and factory paint")
 	var save := ConfigFile.new()
 	save.load(path)
@@ -224,7 +226,7 @@ func _check_upgrades() -> void:
 		"An upgrade needs enough cash")
 	_expect(career.buy_upgrade(Truck.COUNTERBALANCE, "fork_laser") == ERR_INVALID_PARAMETER
 		and career.repaint(Truck.COUNTERBALANCE, 1) == ERR_INVALID_PARAMETER
-		and career.truck_kit(Truck.COUNTERBALANCE) == {"upgrades": [], "paint": 0}, "A rental truck has no upgrades and can't get any")
+		and career.truck_kit(Truck.COUNTERBALANCE) == {"upgrades": [], "paint": 0, "condition": 100}, "A rental truck has no upgrades and can't get any")
 	_expect(career.buy_upgrade(Truck.COMPACT, "turbo") == ERR_INVALID_PARAMETER, "Unknown upgrades are refused")
 	_set_cash(path, 1000)
 	career = Career.new(path)
@@ -236,7 +238,7 @@ func _check_upgrades() -> void:
 	_expect(career.buy_upgrade(Truck.STARTER, "blue_spot") == OK and career.repaint(Truck.STARTER, 3) == OK,
 		"The Mini takes upgrades and paint of its own")
 	career = Career.new(path)
-	_expect(career.truck_kit(Truck.COMPACT).paint == 2 and career.truck_kit(Truck.STARTER) == {"upgrades": ["blue_spot"], "paint": 3},
+	_expect(career.truck_kit(Truck.COMPACT).paint == 2 and career.truck_kit(Truck.STARTER) == {"upgrades": ["blue_spot"], "paint": 3, "condition": 100},
 		"Paint and upgrades survive a reload")
 	# Trading the Mini in drops its upgrades and paint; the trade credit stays the same.
 	save.load(path)
@@ -251,13 +253,175 @@ func _check_upgrades() -> void:
 	_expect(career.buy_compact(true) == OK and career.cash() == 0 and career.truck_kit(Truck.STARTER).upgrades.is_empty()
 		and not Career.new(path)._state.garage.has(Truck.STARTER), "A traded Mini takes its upgrades with it")
 	for bad: Variant in [{Truck.COMPACT: {"upgrades": ["turbo"]}}, {Truck.COMPACT: {"upgrades": ["fork_laser", "fork_laser"]}},
-			{Truck.COMPACT: {"paint": 9}}, {"compact": {}}, []]:
+			{Truck.COMPACT: {"paint": 9}}, {"compact": {}}, [], {Truck.COMPACT: {"condition": 101}},
+			{Truck.COMPACT: {"condition": -1}}, {Truck.COMPACT: {"condition": 50.0}}]:
 		state = save.get_value("career", "state")
 		state.garage = bad
 		save.set_value("career", "state", state)
 		save.save(path)
 		_expect(Career.new(path).error == ERR_INVALID_DATA, "A damaged garage is refused: %s" % str(bad))
 	DirAccess.remove_absolute(path)
+
+
+## A save on the Reach day with the Compact owned and in use at `condition`.
+func _write_worn(path: String, condition: int, cash: int) -> void:
+	_write_day(path, Contracts.REACH_DAY, 46, cash)
+	var save := ConfigFile.new()
+	save.load(path)
+	var state: Dictionary = save.get_value("career", "state")
+	state.fleet = [Truck.STARTER, Truck.COMPACT]
+	state.truck = Truck.COMPACT
+	state.garage = {Truck.COMPACT: {"upgrades": [], "paint": 0, "condition": condition}}
+	save.set_value("career", "state", state)
+	save.save(path)
+
+
+## An offer the truck in use can work without a rental, or "".
+func _owned_offer(career: Career) -> String:
+	for id: String in career.offers():
+		var quote := career.quote(id)
+		if not quote.is_empty() and quote.rental == 0 and quote.truck == career.truck():
+			return id
+	return ""
+
+
+func _check_wear() -> void:
+	_expect(Economy.contact_wear(1.0) == 1 and Economy.contact_wear(2.4) == 1 and Economy.contact_wear(2.6) == 2
+		and Economy.contact_wear(4.1) == 3 and Economy.contact_wear(10.0) == 3, "A hard contact wears 1 to 3 points by impact")
+	_expect(is_equal_approx(Economy.wear_lift(100), 1.0) and is_equal_approx(Economy.wear_lift(60), 1.0)
+		and is_equal_approx(Economy.wear_lift(30), 0.925) and is_equal_approx(Economy.wear_lift(0), 0.85),
+		"Lift slows below 60, down to 85% at 0")
+	_expect(Economy.wear_running(100, 60) == 0 and Economy.wear_running(100, 30) == 15 and Economy.wear_running(100, 0) == 30,
+		"Running cost rises below 60, up to 30% more at 0")
+	_expect(Economy.service_price(Truck.COMPACT, 50) == 600 and Economy.service_price(Truck.INDUSTRIAL, 90) == 180
+		and Economy.service_price(Truck.COMPACT, 100) == 0, "Service costs C$12 a point, scaled for big trucks")
+
+	var path := _path + ".wear"
+	_write_day(path, Contracts.REACH_DAY, 46, 0)
+	_expect(Career.new(path).condition(Truck.STARTER) == 100, "A save from before wear opens at condition 100")
+	_write_worn(path, 70, 0)
+	var career := Career.new(path)
+	var id := _owned_offer(career)
+	_expect(not id.is_empty(), "The Compact has work it can do")
+	if id.is_empty():
+		return
+	var offer := career.contract_for(id)
+	var fresh := Economy.equipment_quote(offer, Truck.COMPACT, false)
+	_expect(career.quote(id) == fresh, "Above 60 the running cost is the truck's own")
+	var count: int = offer.pickups.size()
+	var invoice := _invoice(count, 0, 0)
+	invoice.wear = 4
+	var cash := career.cash()
+	_expect(career.accept(id, true) == OK and career.condition(Truck.COMPACT) == 70
+		and career.settle(id, career.day(), invoice) == OK, "Settle a shift with four points of wear")
+	var receipt := career.pending_invoice()
+	_expect(career.condition(Truck.COMPACT) == 96 - 30 and receipt.wear == 4 and receipt.truck_condition == 66
+		and career.cash() == cash + receipt.net, "Wear is taken off the truck when the invoice is settled")
+	_expect(career.settle(id, career.day() - 1, invoice) != OK and career.condition(Truck.COMPACT) == 66,
+		"A second settle can't wear the truck again")
+	_expect(career.acknowledge_invoice() == OK and Career.new(path).condition(Truck.COMPACT) == 66,
+		"Condition is saved with the invoice")
+
+	# Below 60 the quote carries a wear share on running cost.
+	_write_worn(path, 30, 0)
+	career = Career.new(path)
+	id = _owned_offer(career)
+	offer = career.contract_for(id)
+	fresh = Economy.equipment_quote(offer, Truck.COMPACT, false)
+	var worn := career.quote(id)
+	_expect(worn.running == fresh.running + Economy.wear_running(fresh.running, 30) and worn.wear_cost > 0
+		and worn.net == fresh.net - worn.wear_cost, "Under 60 running cost rises by the wear share")
+	invoice = _invoice(offer.pickups.size(), 0, 0)
+	_expect(career.accept(id, true) == OK and career.settle(id, career.day(), invoice) == OK
+		and career.pending_invoice().wear_cost == worn.wear_cost and career.pending_invoice().running == worn.running,
+		"The invoice shows the wear share of running cost")
+	_expect(career.acknowledge_invoice() == OK and career.condition(Truck.COMPACT) == 30, "No contacts, no wear")
+
+	# A rental doesn't wear and its quote ignores the condition of owned trucks.
+	_write_day(path, Contracts.REACH_DAY, 46, 5000)
+	career = Career.new(path)
+	id = ""
+	for offer_id: String in career.offers():
+		if career.contract_for(offer_id).get("high_bay", false):
+			id = offer_id
+	var rental := career.quote(id)
+	_expect(rental.rental > 0 and not rental.has("wear_cost"), "A rental quote has no wear share")
+	invoice = _invoice(career.contract_for(id).pickups.size(), 0, 0)
+	invoice.wear = 6
+	_expect(career.accept(id, true) == OK and career.settle(id, career.day(), invoice) == OK
+		and not career.pending_invoice().has("truck_condition") and career.pending_invoice().get("wear", 0) == 0
+		and career.condition(rental.truck) == 100 and career.condition(Truck.STARTER) == 100,
+		"A rental doesn't wear and nothing else does either")
+
+	# Service restores to 100 for a fee, and needs wear and cash.
+	_write_worn(path, 50, 599)
+	career = Career.new(path)
+	_expect(career.service_price(Truck.COMPACT) == 600 and career.service(Truck.COMPACT) == ERR_UNAVAILABLE
+		and career.condition(Truck.COMPACT) == 50 and career.cash() == 599, "Service needs enough cash")
+	_set_cash(path, 650)
+	career = Career.new(path)
+	_expect(career.service(Truck.COMPACT) == OK and career.cash() == 50 and career.condition(Truck.COMPACT) == 100
+		and Career.new(path).condition(Truck.COMPACT) == 100, "Service restores condition 100 for its fee")
+	_expect(career.service(Truck.COMPACT) == ERR_INVALID_PARAMETER and career.cash() == 50, "A truck at 100 can't be serviced")
+	_expect(career.service(Truck.REACH) == ERR_INVALID_PARAMETER, "A truck not in the fleet can't be serviced")
+	DirAccess.remove_absolute(path)
+
+
+## Wear in a real shift: slower lift, the job card note, no wear from an abandoned run and the
+## invoice line. Then a service from the Dealer.
+func _check_wear_in_game() -> void:
+	var path := _path + ".worn"
+	_write_worn(path, 30, 0)
+	var id := _owned_offer(Career.new(path))
+	var game := await _open(path)
+	game.select_contract(id)
+	await process_frame
+	await process_frame
+	_expect("Compact at 30%: lift slower, costs more to run" in game.hud._career_note.text,
+		"The job card warns about a worn truck, got %s" % game.hud._career_note.text)
+	_expect(game.hud._service.disabled and "Condition 30%" in game.hud._condition_label.text,
+		"Service is disabled without the cash for it")
+	game.start_or_restart()
+	await process_frame
+	await process_frame
+	_expect(game.phase == Dispatch.Phase.RUNNING and is_equal_approx(game.mast.lift_scale, Economy.wear_lift(30)),
+		"A worn truck lifts slower, got %.3f" % game.mast.lift_scale)
+	game.shift.warn("rack", 3.0)
+	_expect(game.shift.wear == 2, "A hard rack strike wears 2 points, got %d" % game.shift.wear)
+	await _close(game)
+	_expect(Career.new(path).condition(Truck.COMPACT) == 30, "A shift left unfinished doesn't wear the truck")
+	game = await _open(path)
+	game.start_or_restart()
+	await process_frame
+	await process_frame
+	_expect(game.phase == Dispatch.Phase.RUNNING and game.shift.wear == 0, "The restarted shift starts with no wear")
+	game.shift.warn("post", 1.2)
+	game.shift.warn("post", 4.5)
+	_expect(game.shift.wear == 3 and game.shift.contacts == 1, "One contact counts its hardest hit, got %d" % game.shift.wear)
+	game._clock_out_shift()
+	await process_frame
+	_expect(game.career.condition(Truck.COMPACT) == 27 and "Truck wear  −3 · now 27%" in game.hud._clock.text
+		and "(wear " in game.hud._clock.text, "The invoice shows the wear, got %s" % game.hud._clock.text)
+	game._return_to_dispatch()
+	await process_frame
+	await process_frame
+	_expect(game.career.condition(Truck.COMPACT) == 27, "Leaving the invoice doesn't wear the truck again")
+	await _close(game)
+	_set_cash(path, 2000)
+	game = await _open(path)
+	var price: int = game.career.service_price(Truck.COMPACT)
+	_expect(not game.hud._service.disabled and game.hud._wear_note.visible,
+		"Service is open for a worn truck with the cash")
+	game.hud.dealer_service.emit()
+	await process_frame
+	await process_frame
+	_expect(game.career.condition(Truck.COMPACT) == 100 and game.career.cash() == 2000 - price
+		and game.hud._service.disabled and "Condition 100%" in game.hud._condition_label.text
+		and not game.hud._wear_note.visible,
+		"Service from the Dealer restores the truck and disables the button")
+	await _close(game)
+	for suffix: String in ["", ".options", ".record"]:
+		DirAccess.remove_absolute(path + suffix)
 
 
 func _set_cash(path: String, cash: int) -> void:

@@ -384,8 +384,9 @@ func _valid_fleet(state: Dictionary) -> bool:
 		and active is int and active in fleet
 
 
-## Per-truck kit: {profile: {"upgrades": [ids], "paint": colour index}}. Saves from before
-## upgrades have no garage, which reads as no upgrades and factory paint on every truck.
+## Per-truck kit: {profile: {"upgrades": [ids], "paint": colour index, "condition": 0 to 100}}.
+## Saves from before upgrades have no garage, which reads as no upgrades, factory paint and
+## condition 100 on every truck.
 func _valid_garage(state: Dictionary) -> bool:
 	var garage: Variant = state.get("garage", {})
 	if not garage is Dictionary:
@@ -401,6 +402,9 @@ func _valid_garage(state: Dictionary) -> bool:
 		var paint: Variant = kit.get("paint", 0)
 		if not paint is int or paint < 0 or paint >= TruckPaint.count(profile):
 			return false
+		var condition: Variant = kit.get("condition", 100)
+		if not condition is int or condition < 0 or condition > 100:
+			return false
 	return true
 
 
@@ -415,7 +419,8 @@ func _valid_receipt(value: Variant) -> bool:
 		and value.get("customer") is String \
 		and value.get("reason") is String and value.get("losses") is Array and value.get("turn_credit", 0) is int \
 		and value.get("event_pay", 0) is int and value.get("event_note", "") is String \
-		and value.get("condition_pay", 0) is int
+		and value.get("condition_pay", 0) is int and value.get("wear", 0) is int \
+		and value.get("truck_condition", 100) is int and value.get("wear_cost", 0) is int
 
 
 func day() -> int:
@@ -434,13 +439,35 @@ func owns(profile: int) -> bool:
 	return profile in _state.get("fleet", [Truck.STARTER])
 
 
-## Upgrades and paint on an owned truck: {"upgrades": [ids], "paint": colour index}.
-## Rentals and trucks not in the fleet have none.
+## Upgrades, paint and condition on an owned truck: {"upgrades": [ids], "paint": colour index,
+## "condition": 0 to 100}. Rentals and trucks not in the fleet have none and full condition.
 func truck_kit(profile: int) -> Dictionary:
 	if not owns(profile):
-		return {"upgrades": [], "paint": 0}
+		return {"upgrades": [], "paint": 0, "condition": 100}
 	var kit: Dictionary = _state.get("garage", {}).get(profile, {})
-	return {"upgrades": kit.get("upgrades", []).duplicate(), "paint": kit.get("paint", 0)}
+	return {"upgrades": kit.get("upgrades", []).duplicate(), "paint": kit.get("paint", 0),
+		"condition": kit.get("condition", 100)}
+
+
+func condition(profile: int) -> int:
+	return truck_kit(profile).condition
+
+
+func service_price(profile: int) -> int:
+	return Economy.service_price(profile, condition(profile))
+
+
+## Restores an owned truck to condition 100 at the Dealer.
+func service(profile: int) -> Error:
+	if not can_change_truck() or not owns(profile) or condition(profile) >= 100:
+		return ERR_INVALID_PARAMETER
+	var price := service_price(profile)
+	if cash() < price:
+		return ERR_UNAVAILABLE
+	var next := _state.duplicate(true)
+	next.cash -= price
+	_garage_entry(next, profile).condition = 100
+	return _commit(next)
 
 
 func has_upgrade(profile: int, id: String) -> bool:
@@ -567,12 +594,12 @@ func quote(id: String, ignore_cash := false) -> Dictionary:
 	if offer.is_empty() or not offer.has("callout"):
 		return {}
 	if Contracts.equipment_requirement(offer, truck()).is_empty():
-		return Economy.equipment_quote(offer, truck(), false)
+		return Economy.equipment_quote(offer, truck(), false, condition(truck()))
 	var best := {}
 	for profile: int in Economy.STOCK:
 		if day() < Economy.dealer_day(profile) or not Contracts.equipment_requirement(offer, profile).is_empty():
 			continue
-		var candidate := Economy.equipment_quote(offer, profile, not owns(profile))
+		var candidate := Economy.equipment_quote(offer, profile, not owns(profile), condition(profile))
 		if ignore_cash or candidate.rental <= cash() or candidate.rental == 0:
 			if best.is_empty() or candidate.net > best.net:
 				best = candidate
@@ -768,6 +795,7 @@ func settle(id: String, shift_day: int, invoice: Dictionary) -> Error:
 			receipt.get("turn_credit", 0), receipt.charges, receipt.get("crew_bonus", 0),
 			receipt.get("event_pay", 0)), true)
 	next.erase("booking")
+	_apply_wear(next, receipt, booking)
 	if Economy.graded(contract) and receipt.get("stars") is int and receipt.get("time") is float:
 		_record_best(next, contract, receipt)
 	next.invoice_shift = contract if next.board.has(id) else {}
@@ -788,6 +816,21 @@ func settle(id: String, shift_day: int, invoice: Dictionary) -> Error:
 	next.accepted = ""
 	next.invoice_pending = true
 	return _commit(next)
+
+
+## Wears the owned truck that worked the shift by the invoice's wear points and records its
+## new condition on the receipt. Rentals don't wear. This runs once, when the invoice is settled.
+func _apply_wear(next: Dictionary, receipt: Dictionary, booking: Dictionary) -> void:
+	var points: int = maxi(0, int(receipt.get("wear", 0)))
+	receipt.erase("wear")
+	var profile: int = booking.get("truck", next.get("truck", Truck.STARTER))
+	if booking.get("rental", 0) > 0 or profile not in next.get("fleet", [Truck.STARTER]):
+		return
+	var kit := _garage_entry(next, profile)
+	var before: int = kit.get("condition", 100)
+	kit.condition = maxi(0, before - points)
+	receipt.wear = before - kit.condition
+	receipt.truck_condition = kit.condition
 
 
 func acknowledge_invoice() -> Error:

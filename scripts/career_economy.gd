@@ -29,10 +29,10 @@ const STOCK := {
 	Truck.REACH: [15500, Contracts.REACH_DAY, 260, 70],
 	Truck.PNEUMATIC: [24000, Contracts.PNEUMATIC_DAY, 320, 140],
 	Truck.ROUGH_NIMBLE: [34000, Contracts.TIMBER_NIMBLE_DAY, 430, 180],
-	Truck.ROUGH_HEAVY: [46000, Contracts.TIMBER_HEAVY_DAY, 560, 250],
+	Truck.ROUGH_HEAVY: [36000, Contracts.TIMBER_HEAVY_DAY, 560, 250],
 	Truck.STAND_UP: [12000, Contracts.STAND_UP_DAY, 190, 55],
-	Truck.INDUSTRIAL: [68000, Contracts.INDUSTRIAL_DAY, 1050, 350],
-	Truck.HANDLER: [132000, Contracts.HANDLER_DAY, 1950, 680],
+	Truck.INDUSTRIAL: [42000, Contracts.INDUSTRIAL_DAY, 1050, 350],
+	Truck.HANDLER: [90000, Contracts.HANDLER_DAY, 1950, 680],
 }
 
 # Per-truck upgrades at the Dealer: base price for a light truck, in the order the Dealer lists them.
@@ -46,6 +46,17 @@ const UPGRADE_SCALE := {
 	Truck.PNEUMATIC: 1.2, Truck.ROUGH_NIMBLE: 1.2, Truck.ROUGH_HEAVY: 1.2,
 	Truck.INDUSTRIAL: 1.5, Truck.HANDLER: 1.5,
 }
+# Truck wear: an owned truck's condition runs from 100 down. Below WEAR_FLOOR the lift slows and
+# running cost rises, reaching WEAR_LIFT and WEAR_RUNNING more at 0.
+const WEAR_FLOOR := 60
+const WEAR_LIFT := 0.85
+const WEAR_RUNNING := 0.30
+# Wear points for one hard contact: 1 for a bump just over the warning threshold, up to 3.
+const CONTACT_WEAR_MAX := 3
+# Severity (contact impulse over the warning threshold) for each extra wear point past the first.
+const CONTACT_WEAR_STEP := 1.5
+# Dealer service per point of condition restored on a light truck, scaled by UPGRADE_SCALE.
+const SERVICE_PER_POINT := 12
 
 
 static func money(amount: int) -> String:
@@ -72,6 +83,31 @@ static func upgrade_price(id: String, profile: int) -> int:
 
 static func paint_price(profile: int) -> int:
 	return roundi(PAINT_PRICE * UPGRADE_SCALE.get(profile, 1.0) / 10.0) * 10
+
+
+## Wear points for one hard contact. Severity is the contact impulse over the warning threshold, 1.0 at it.
+static func contact_wear(severity: float) -> int:
+	return clampi(1 + floori(clampf(severity - 1.0, 0.0, 10.0) / CONTACT_WEAR_STEP), 1, CONTACT_WEAR_MAX)
+
+
+## How far a truck is into wear: 0 at WEAR_FLOOR or above, 1 at condition 0.
+static func wear_share(condition: int) -> float:
+	return clampf(float(WEAR_FLOOR - condition) / WEAR_FLOOR, 0.0, 1.0)
+
+
+## Lift speed multiplier for a truck's condition.
+static func wear_lift(condition: int) -> float:
+	return 1.0 - (1.0 - WEAR_LIFT) * wear_share(condition)
+
+
+## Extra running cost from wear, on top of the truck's own running cost.
+static func wear_running(running: int, condition: int) -> int:
+	return roundi(running * WEAR_RUNNING * wear_share(condition))
+
+
+## Dealer service from `condition` back to 100.
+static func service_price(profile: int, condition: int) -> int:
+	return roundi(maxi(0, 100 - condition) * SERVICE_PER_POINT * UPGRADE_SCALE.get(profile, 1.0))
 
 
 static func price_offer(offer: Dictionary) -> void:
@@ -203,17 +239,23 @@ static func shift_bonus(offer: Dictionary, stars: int, elapsed: float) -> int:
 	return mini(minutes_saved * int(offer.bonus_rate), offer.bonus_cap)
 
 
-static func equipment_quote(offer: Dictionary, profile: int, rented: bool) -> Dictionary:
+## Condition is the owned truck's; rentals always run at 100. Running includes the wear share.
+static func equipment_quote(offer: Dictionary, profile: int, rented: bool, condition := 100) -> Dictionary:
 	var rental: int = STOCK[profile][2] if rented else 0
 	var running: int = STOCK[profile][3]
 	# Light work pays for the class of machine it needs.
 	if offer.callout == 160:
 		running = mini(running, 90)
+	var wear := 0 if rented else wear_running(running, condition)
+	running += wear
 	var gross: int = offer.callout + offer.rate * offer.pickups.size()
-	return {
+	var quote := {
 		"truck": profile, "rental": rental, "running": running,
 		"transport": offer.transport, "gross": gross, "net": gross - rental - running - offer.transport,
 	}
+	if wear > 0:
+		quote.wear_cost = wear
+	return quote
 
 
 ## Night or rain premium for the loads delivered, in tens. The full premium is frozen with the offer.
@@ -235,6 +277,7 @@ static func settlement(offer: Dictionary, quote: Dictionary, delivered: int, bon
 	return {
 		"labour": labour, "callout": callout, "running": quote.running,
 		"transport": quote.transport, "rental": quote.rental, "condition_pay": premium,
+		"wear_cost": quote.get("wear_cost", 0),
 		"net": callout + labour + bonus + dock_credit + crew_bonus + event_pay + premium - charges - quote.running
 			- quote.transport - quote.rental,
 	}

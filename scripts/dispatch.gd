@@ -28,6 +28,7 @@ const ForkCamera := preload("res://art/kit/fork_camera.gd")
 const ForkLaser := preload("res://art/kit/fork_laser.gd")
 const Contracts := preload("res://scripts/contracts.gd")
 const Career := preload("res://scripts/career.gd")
+const Economy := preload("res://scripts/career_economy.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
 const RackFrame := preload("res://scripts/rack_frame.gd")
 const MedalArt := preload("res://scripts/medal_art.gd")
@@ -175,8 +176,8 @@ var hints_enabled := true
 var _shift_mechanics: Array[String] = []
 var _drive_held := 0.0
 var _hints_shown := {}
-## Upgrades and paint on the truck in use: {"upgrades": [ids], "paint": colour index}.
-var _kit := {"upgrades": [], "paint": 0}
+## Upgrades, paint and condition of the truck in use, as Career.truck_kit() gives them.
+var _kit := {"upgrades": [], "paint": 0, "condition": 100}
 
 
 func _ready() -> void:
@@ -239,6 +240,7 @@ func _ready() -> void:
 		hud.dealer_truck_selected.connect(_select_career_truck)
 		hud.dealer_upgrade.connect(_buy_career_upgrade)
 		hud.dealer_paint.connect(_paint_career_truck)
+		hud.dealer_service.connect(_service_career_truck)
 		hud.orientation_start_pressed.connect(_start_orientation)
 		hud.orientation_skip_pressed.connect(_skip_orientation)
 		hud.hints_pressed.connect(_toggle_hints)
@@ -441,6 +443,12 @@ func _paint_career_truck(index: int) -> void:
 	if not _can_use_dealer():
 		return
 	_dealer_result(career.repaint(career.truck(), index), "Paint unavailable. Check your cash.")
+
+
+func _service_career_truck() -> void:
+	if not _can_use_dealer():
+		return
+	_dealer_result(career.service(career.truck()), "Service unavailable. Check your cash.")
 
 
 func _dealer_result(result: Error, failed: String) -> void:
@@ -971,17 +979,18 @@ func _reset_job(index: int, start_now: bool) -> void:
 	_update_hud()
 
 
-func _warn_shift(kind: String) -> void:
+func _warn_shift(kind: String, severity := 1.0) -> void:
 	if shift != null and phase == Phase.RUNNING and controls.driving_enabled:
-		shift.warn(kind)
+		shift.warn(kind, severity)
 
 
 func _warn_rack(_frame: RigidBody3D) -> void:
 	_warn_shift("rack")
 
 
+## Knocking a rack's supports out is the hardest contact there is.
 func _warn_rack_fall(_frame: RigidBody3D, _feet: Array[CollisionShape3D], _direction: Vector3) -> void:
-	_warn_shift("rack")
+	_warn_shift("rack", 10.0)
 
 
 func _play_notice(kind: PaidShift.Notice) -> void:
@@ -1083,7 +1092,7 @@ func _apply_condition() -> void:
 
 ## Fits the upgrades and paint of the truck in use. Only owned trucks on a paid shift have any.
 func _apply_kit(profile: int) -> void:
-	_kit = {"upgrades": [], "paint": 0}
+	_kit = {"upgrades": [], "paint": 0, "condition": 100}
 	if job_index == JobHUD.PAID_SHIFT and _orientation == null and career != null and career.error == OK:
 		_kit = career.truck_kit(profile)
 	var fitted: Array = _kit.upgrades
@@ -1092,6 +1101,7 @@ func _apply_kit(profile: int) -> void:
 	truck.loose_grip = Truck.GRIP_TIRES_LOOSE if grip else 1.0
 	truck.blue_spot = "blue_spot" in fitted
 	feedback.quiet_drive = "quiet_drive" in fitted
+	mast.lift_scale = Economy.wear_lift(_kit.condition)
 	TruckPaint.apply(truck.get_node(^"TruckArt"), profile, _kit.paint)
 	var laser := truck.get_node_or_null(NodePath(ForkLaser.NODE))
 	if "fork_laser" in fitted and laser == null:

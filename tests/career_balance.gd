@@ -16,6 +16,11 @@ const STRATEGIES := {
 	"losses": [Truck.COMPACT, Truck.COUNTERBALANCE, Truck.REACH, Truck.ROUGH_NIMBLE, Truck.STAND_UP],
 }
 
+# Average truck wear per shift worked. Every strategy scrapes now and then; a shift with lost
+# stock adds DAMAGE_WEAR on top. A truck under Economy.WEAR_FLOOR is serviced after the shift.
+const WEAR := {"starter": 1, "trade": 1, "keep_mini": 1, "highest_net": 1, "losses": 1}
+const DAMAGE_WEAR := 8
+
 
 class SimCareer extends Career:
 	func _init(seed_value: int) -> void:
@@ -95,6 +100,8 @@ func _simulate(strategy: String, seed_value: int) -> void:
 	var minimum_cash := 0
 	var first_week := {}
 	var damaged := 0
+	var services := 0
+	var service_cost := 0
 	for day: int in range(1, SHIFTS + 1):
 		var selected := ""
 		var best := -INF
@@ -207,12 +214,19 @@ func _simulate(strategy: String, seed_value: int) -> void:
 		var cash := game.cash()
 		if game.accept(selected, true) != OK or game.cash() != cash - quote.rental \
 				or game.settle(selected, day, {"delivered": count - lost, "total": count, "charges": charges,
-				"bonus": bonus, "reason": "Clocked out", "losses": [], "stars": grade, "crew_bonus": crew_bonus}) != OK \
+				"bonus": bonus, "reason": "Clocked out", "losses": [], "stars": grade, "crew_bonus": crew_bonus,
+				"wear": WEAR[strategy] + (DAMAGE_WEAR if lost > 0 else 0)}) != OK \
 				or game.cash() != cash + expected.net or game.acknowledge_invoice() != OK:
 			invalid += 1
 			break
 		if supply.has(quote.truck):
 			supply[quote.truck].jobs += 1
+		for profile: int in game._state.get("fleet", [Truck.STARTER]):
+			if game.condition(profile) < Economy.WEAR_FLOOR:
+				var fee := game.service_price(profile)
+				if game.service(profile) == OK:
+					services += 1
+					service_cost += fee
 		minimum_cash = mini(minimum_cash, game.cash())
 		for profile: int in purchases:
 			if profile in purchase_days:
@@ -225,8 +239,11 @@ func _simulate(strategy: String, seed_value: int) -> void:
 			if result == OK:
 				purchase_days[profile] = day
 			break
-	var rows: Dictionary = stats.get(strategy, {"purchases": {}, "min_cash": 0, "visits": {}, "damage": 0, "first_week_sites": []})
+	var rows: Dictionary = stats.get(strategy, {"purchases": {}, "min_cash": 0, "visits": {}, "damage": 0, "first_week_sites": [],
+		"services": 0, "service_cost": 0})
 	rows.min_cash = mini(rows.min_cash, minimum_cash)
+	rows.services += services
+	rows.service_cost += service_cost
 	rows.damage += damaged
 	rows.first_week_sites.append(first_week.size())
 	for profile: int in purchase_days:

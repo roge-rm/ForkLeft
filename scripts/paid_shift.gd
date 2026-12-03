@@ -60,6 +60,8 @@ var delivered := 0
 var invoice: Dictionary = {}
 ## Hard contacts this shift, counted once per warning gap like the notices.
 var contacts := 0
+## Truck wear points from hard contacts this shift. Each warning gap counts its hardest contact.
+var wear := 0
 ## Loads that left the forks and touched down outside their bay, even if picked up again.
 var drops := 0
 ## The offer as quoted. The shift's contract gets a copy with the rush load once it is taken.
@@ -89,6 +91,7 @@ var _notice_left := 0.0
 var _clock := 0.0
 var _last_warning := -INF
 var _last_contact := -INF
+var _contact_wear := 0
 
 
 func load_count() -> int:
@@ -418,11 +421,17 @@ func notice() -> Dictionary:
 	return _notices[0] if not _notices.is_empty() else {}
 
 
-func warn(kind: String) -> void:
+## Severity is the contact impulse over the warning threshold, 1.0 at it.
+func warn(kind: String, severity := 1.0) -> void:
 	if WARNINGS.has(kind):
+		var points := Economy.contact_wear(severity)
 		if _clock - _last_contact >= WARNING_GAP:
 			contacts += 1
 			_last_contact = _clock
+			_contact_wear = 0
+		if points > _contact_wear:
+			wear += points - _contact_wear
+			_contact_wear = points
 		_post(Notice.WARNING, WARNINGS[kind])
 
 
@@ -591,7 +600,7 @@ func settle(reason: String, elapsed: float, mast: Node3D, holt := {}) -> void:
 	invoice = {
 		"reason": reason, "delivered": delivered, "total": total, "labour": labour,
 		"bonus": bonus, "charges": charges, "net": labour + bonus + turn_credit + crew_bonus + event_pay + premium - charges,
-		"losses": _written_off.duplicate(),
+		"losses": _written_off.duplicate(), "wear": wear,
 	}
 	if premium > 0:
 		invoice.condition_pay = premium
