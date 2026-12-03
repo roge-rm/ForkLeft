@@ -166,3 +166,11 @@ build/godot/godot --headless --path . --fixed-fps 60 -s tests/paid_shift.gd
 ```
 
 They cover driving, lifting and dropping loads, every site and truck, the career, the economy, menus and the touch controls. `tests/career_balance.gd` simulates long careers to check pay and when each truck can be bought.
+
+## Licence
+
+ForkLeft is free software under the GNU General Public License, version 3 or later. See [LICENSE](LICENSE).
+
+Copyright © 2026 Dan Hunke.
+
+It uses the [Godot Engine](https://godotengine.org), under the MIT licence. The music in `audio/music` is mine and isn't covered by the GPL. See [CREDITS](audio/music/CREDITS.md).
