@@ -24,6 +24,7 @@ signal ghost_pressed
 signal hints_pressed
 signal orientation_start_pressed
 signal orientation_skip_pressed
+signal trial_truck_selected(profile: int)
 
 const Contracts := preload("res://scripts/contracts.gd")
 const JobBoard := preload("res://scripts/job_board.gd")
@@ -57,6 +58,14 @@ const SWITCHBACK := 6
 const FORK_FIT := 7
 const PAID_SHIFT := 8
 const LESSON_INDICES := [FIRST_LESSON, FIRST_LESSON + 1, FIRST_LESSON + 2, FORK_FIT]
+const SITE_TRIALS := [9, 10, 11, 12]
+const TRIAL_INDICES := [0, 1, 2, SWITCHBACK, 9, 10, 11, 12]
+## Short truck names for the Time trials truck row.
+const TRIAL_TRUCK_NAMES := {
+	Truck.COUNTERBALANCE: "LPG", Truck.COMPACT: "Compact", Truck.STARTER: "Mini", Truck.REACH: "Reach",
+	Truck.PNEUMATIC: "Diesel", Truck.ROUGH_HEAVY: "Heavy", Truck.ROUGH_NIMBLE: "Nimble",
+	Truck.STAND_UP: "Stand-up", Truck.INDUSTRIAL: "Heavy Diesel", Truck.HANDLER: "Handler",
+}
 const PANEL_COLOUR := Color(0.06, 0.105, 0.145, 0.91)
 const MENU_COLOUR := Color(0.06, 0.105, 0.145)
 const TEXT_COLOUR := Color(1.0, 0.97, 0.90)
@@ -85,6 +94,10 @@ var _practice: Button
 var _contracts: Button
 var _trials: Button
 var _trial_jobs: HBoxContainer
+var _site_jobs: HBoxContainer
+var _course_buttons: Dictionary[int, Button] = {}
+var _trial_trucks: HBoxContainer
+var _truck_buttons: Dictionary[int, Button] = {}
 var _lessons: HBoxContainer
 var _lesson_buttons: Array[Button]
 var _truck: Button
@@ -284,9 +297,27 @@ func _build_dispatch(parent: Control) -> void:
 	_raised = _job_button(_trial_jobs, "Raised", trial_group, 1)
 	_yard = _job_button(_trial_jobs, "Yard", trial_group, 2)
 	_switchback = _job_button(_trial_jobs, "Switchback", trial_group, SWITCHBACK)
-	for course: Button in [_floor, _raised, _yard, _switchback]:
+	_site_jobs = _row(column)
+	_course_buttons = {0: _floor, 1: _raised, 2: _yard, SWITCHBACK: _switchback}
+	var sites := ["Pine Market", "Northline", "Willow", "Port Mason"]
+	for site: int in SITE_TRIALS.size():
+		_course_buttons[SITE_TRIALS[site]] = _job_button(_site_jobs, sites[site], trial_group, SITE_TRIALS[site])
+	for course: Button in _course_buttons.values():
 		course.expand_icon = true
 		course.add_theme_constant_override("icon_max_width", 20)
+	# One button per truck; each course shows the ones that fit it.
+	_trial_trucks = _row(column)
+	var truck_group := ButtonGroup.new()
+	for profile: int in Truck.PROFILES.size():
+		var button := _button(_trial_trucks, TRIAL_TRUCK_NAMES[profile])
+		button.toggle_mode = true
+		button.button_group = truck_group
+		button.expand_icon = true
+		button.add_theme_constant_override("icon_max_width", 20)
+		button.add_theme_font_size_override("font_size", 15)
+		button.pressed.connect(func() -> void: trial_truck_selected.emit(profile))
+		button.hide()
+		_truck_buttons[profile] = button
 	_trial_extras = _row(column)
 	var tally := _medal_row(_trial_extras)
 	tally.size_flags_horizontal = Control.SIZE_EXPAND_FILL
@@ -1235,7 +1266,7 @@ func show_job(index: int, elapsed: float, best: float, objective: String, action
 		_dealer_page.hide()
 		_action.show()
 		_action.disabled = false
-		_truck.show()
+		_truck.visible = index in LESSON_INDICES
 		_truck.disabled = index == FORK_FIT
 		_truck.text = "%s (%d kg)" % [truck.name, truck.capacity]
 		_action.text = action
@@ -1256,8 +1287,10 @@ func show_job(index: int, elapsed: float, best: float, objective: String, action
 
 
 ## Medal targets for the selected course and truck, the medal for a finished run (-1 before
-## the finish), each course's best medal and the tally of best medals as gold, silver, bronze.
-func show_medals(targets: Array, run_medal: int, course_medals: Dictionary, tally: Array[int], slots: int) -> void:
+## the finish), each course's best medal, the tally of best medals as gold, silver, bronze, and
+## the best medal of each truck that fits the course, with the one in use.
+func show_medals(targets: Array, run_medal: int, course_medals: Dictionary, tally: Array[int], slots: int,
+		truck_medals := {}, current := -1) -> void:
 	var trial := targets.size() == 3
 	_medal_targets.visible = trial and _status == Status.DISPATCH
 	_medal_result.visible = trial and _status == Status.RESULTS and run_medal >= 0
@@ -1271,10 +1304,16 @@ func show_medals(targets: Array, run_medal: int, course_medals: Dictionary, tall
 		if run_medal < MedalArt.GOLD:
 			var next := run_medal + 1
 			_result_text.text += "  ·  %s %.1f s" % [MedalArt.NAMES[next], targets[MedalArt.GOLD - next]]
-	var courses := {0: _floor, 1: _raised, 2: _yard, SWITCHBACK: _switchback}
 	for index: int in course_medals:
 		var medal: int = course_medals[index]
-		courses[index].icon = MedalArt.texture(medal) if medal > MedalArt.NONE else null
+		_course_buttons[index].icon = MedalArt.texture(medal) if medal > MedalArt.NONE else null
+	_trial_trucks.visible = _trial_jobs.visible and not truck_medals.is_empty()
+	for profile: int in _truck_buttons:
+		var button := _truck_buttons[profile]
+		button.visible = truck_medals.has(profile)
+		var medal: int = truck_medals.get(profile, MedalArt.NONE)
+		button.icon = MedalArt.texture(medal) if medal > MedalArt.NONE else null
+		button.set_pressed_no_signal(profile == current)
 	for index: int in 3:
 		_tally_counts[index].text = str(tally[index])
 	_tally_total.text = "of %d" % slots
@@ -1598,11 +1637,12 @@ func _select_tab(index: int) -> void:
 	_practice.set_pressed_no_signal(training)
 	_trials.set_pressed_no_signal(trial)
 	_trial_jobs.visible = trial
+	_site_jobs.visible = trial
 	_trial_extras.visible = trial
-	_floor.set_pressed_no_signal(index == 0)
-	_raised.set_pressed_no_signal(index == 1)
-	_yard.set_pressed_no_signal(index == 2)
-	_switchback.set_pressed_no_signal(index == SWITCHBACK)
+	if not trial:
+		_trial_trucks.hide()
+	for course: int in _course_buttons:
+		_course_buttons[course].set_pressed_no_signal(index == course)
 	_lessons.visible = training
 	for lesson: int in _lesson_buttons.size():
 		_lesson_buttons[lesson].set_pressed_no_signal(index == LESSON_INDICES[lesson])

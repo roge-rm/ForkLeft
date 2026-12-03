@@ -36,12 +36,14 @@ const MedalArt := preload("res://scripts/medal_art.gd")
 const TrialGhost := preload("res://scripts/trial_ghost.gd")
 const OrientationSteps := preload("res://scripts/orientation.gd")
 const Hints := preload("res://scripts/shift_hints.gd")
+const AisleBlock := preload("res://scripts/aisle_block.gd")
 const Sound := preload("res://scripts/work_audio_clips.gd").Sound
 const DOCK_STAMP_STAND_UP := 2.2
 const DOCK_STAMP_SEATED := 6.0
 const Operator := preload("res://art/kit/operator_art.gd")
 const BEST_PATH := "user://best_times.cfg"
 const OPTIONS_PATH := "user://options.cfg"
+const PALLET_SCENE := preload("res://scenes/pallet.tscn")
 const START := Vector3(0, 0.407, 5)
 const BAY_HALF := Delivery.BAY_HALF
 const SETTLE_TIME := Delivery.SETTLE_TIME
@@ -98,17 +100,91 @@ const LESSONS: Array[Dictionary] = [
 	},
 ]
 const RECEIVING_JOB := {"id": "morning_receiving", "truck": Truck.STARTER}
-## Gold, silver and bronze times in seconds per course, for the Counterbalance then the Compact.
-## Provisional until a phone run: gold is about 1.2x a scripted run in timed_jobs.gd, silver 1.6x
-## and bronze 2.2x. Floor and Raised only have Counterbalance runs, so the Compact shares them.
+const PINE_X := 116.0
+const NORTHLINE_X := 184.0
+const PORT_X := 445.0
+## Time trials at career sites. Positions are world positions. "site" is the layout the course
+## borrows, "cargo" the load for each truck that runs it (any truck not listed takes "default").
+const PINE_JOB := {
+	"id": "pine_crossing", "name": "Pine Market crossing", "number": "B1",
+	"goal": "Take the produce across the crossing to Cooler B",
+	"pickup": Vector3(PINE_X + 3.6, 0, 9.4), "bay": Vector3(PINE_X + 1.2, 0, -12.2),
+	"start": Vector3(PINE_X + 3.6, 0.407, 12.75),
+	"route": [Vector3(PINE_X + 3.6, 0, 8.4), Vector3(PINE_X + 3.6, 0, 4.0), Vector3(PINE_X + 1.2, 0, -4.0),
+		Vector3(PINE_X + 1.2, 0, -12.2)],
+	"bay_half": Vector2(1.04, 0.88), "forward": true, "crossing_penalty": 5.0,
+	"site": {"id": "trial_pine_crossing", "venue": "pine", "pickups": [Vector3(PINE_X + 3.6, 0, 9.4)],
+		"drops": [Vector3(PINE_X + 1.2, 0, -12.2)]},
+	"cargo": {"default": {"cargo_kind": "produce", "cargo_colour": Color("788058"), "mass": 420.0}},
+}
+const NORTHLINE_JOB := {
+	"id": "northline_high_bay", "name": "Northline high bay", "number": "F2",
+	"goal": "Pull the top pallet from F2 and set it down by the freezer door",
+	"pickup": Vector3(NORTHLINE_X - 2.3, 4.10, -11.45), "bay": Vector3(NORTHLINE_X - 2.3, 0, -5.6),
+	"start": Vector3(NORTHLINE_X - 2.3, 0.437, -0.4),
+	"route": [Vector3(NORTHLINE_X - 2.3, 0, -9.6), Vector3(NORTHLINE_X - 2.3, 0, -5.6)],
+	"shelf": false,
+	"site": {"id": "trial_northline_high_bay", "venue": "northline",
+		"pickups": [Vector3(NORTHLINE_X - 2.3, 4.10, -11.45)], "drops": [Vector3(NORTHLINE_X - 2.3, 0, -5.6)]},
+	"cargo": {"default": {"cargo_kind": "wrapped", "cargo_colour": Color("789ca9"), "mass": 600.0}},
+}
+const WILLOW_JOB := {
+	"id": "willow_mud_lane", "name": "Willow mud lane", "number": "E1",
+	"goal": "Bring the load down the mud lane to pad E1",
+	"pickup": Vector3(Contracts.TIMBER_X + 4.2, 0, -7.45), "bay": Vector3(Contracts.TIMBER_X + 4.2, 0, 4.0),
+	"start": Vector3(Contracts.TIMBER_X + 4.2, 0.5, -2.4),
+	"route": [Vector3(Contracts.TIMBER_X + 4.2, 0, -6.4), Vector3(Contracts.TIMBER_X + 4.2, 0, 4.0)],
+	"site": {"id": "trial_willow_mud_lane", "timber_yard": true},
+	"cargo": {
+		"default": {"timber": true, "mass": 1150.0},
+		Truck.ROUGH_HEAVY: {"steel": true, "mass": 2200.0, "cargo_colour": Color("777b6e")},
+		Truck.INDUSTRIAL: {"cargo_kind": "machine_skid", "mass": 2600.0, "cargo_colour": Color("ac6b56")},
+	},
+}
+const PORT_JOB := {
+	"id": "port_mason_stack", "name": "Port Mason container stack", "number": "S1",
+	"goal": "Lock on the empty, lift it clear and stack it on S1",
+	"pickup": Vector3(PORT_X - 1.0, 0, 10.0), "bay": Vector3(PORT_X - 1.0, Pallet.CONTAINER_SIZE.y, -15.0),
+	"start": Vector3(PORT_X - 1.0, 0.8, 17.6),
+	"route": [Vector3(PORT_X - 1.0, 0, 6.0), Vector3(PORT_X - 1.0, 0, -15.0)],
+	"bay_half": Vector2(3.40, 1.59), "shelf": false,
+	"site": {"id": "trial_port_mason_stack", "venue": "port_mason", "stack": true,
+		"pickups": [Vector3(PORT_X - 1.0, 0, 10.0)], "drops": [Vector3(PORT_X - 1.0, Pallet.CONTAINER_SIZE.y, -15.0)]},
+	"cargo": {"default": {"cargo_kind": "container", "cargo_colour": Color("92704a"), "mass": 2250.0}},
+}
+## Gold, silver and bronze times in seconds per course and truck. The trucks listed are the ones
+## that fit the course. Gold is about 1.2x a scripted run in timed_jobs.gd, silver 1.6x and
+## bronze 2.2x. Trucks without a scripted run on a course are scaled from one that has one.
 const MEDAL_TIMES := {
-	"floor": [[27.5, 36.5, 50.0], [27.5, 36.5, 50.0]],
-	"raised": [[30.5, 41.0, 56.0], [30.5, 41.0, 56.0]],
-	"yard": [[20.0, 26.5, 36.5], [19.5, 26.0, 35.5]],
-	"switchback": [[43.0, 57.0, 78.5], [43.0, 57.5, 79.0]],
+	"floor": {
+		Truck.COUNTERBALANCE: [27.5, 36.5, 50.0], Truck.COMPACT: [27.5, 36.5, 50.0],
+		Truck.STARTER: [29.0, 38.5, 53.0], Truck.STAND_UP: [28.5, 38.0, 52.0],
+	},
+	"raised": {
+		Truck.COUNTERBALANCE: [30.5, 41.0, 56.0], Truck.COMPACT: [30.5, 41.0, 56.0],
+		Truck.STARTER: [32.0, 43.0, 59.0], Truck.STAND_UP: [31.5, 42.0, 58.0],
+	},
+	"yard": {
+		Truck.COUNTERBALANCE: [20.0, 26.5, 36.5], Truck.COMPACT: [19.5, 26.0, 35.5],
+		Truck.STARTER: [21.0, 28.0, 38.5], Truck.PNEUMATIC: [20.0, 26.5, 36.5],
+		Truck.ROUGH_NIMBLE: [20.5, 27.5, 37.5],
+	},
+	"switchback": {
+		Truck.COUNTERBALANCE: [43.0, 57.0, 78.5], Truck.COMPACT: [43.0, 57.5, 79.0],
+		Truck.STARTER: [45.0, 60.0, 82.5], Truck.STAND_UP: [44.5, 59.5, 81.5],
+	},
+	"pine_crossing": {
+		Truck.STARTER: [23.0, 30.5, 42.0], Truck.COMPACT: [18.0, 23.5, 32.5], Truck.STAND_UP: [22.5, 30.0, 41.0],
+	},
+	"northline_high_bay": {Truck.REACH: [35.0, 47.0, 64.5]},
+	"willow_mud_lane": {
+		Truck.ROUGH_NIMBLE: [19.0, 25.5, 35.0], Truck.ROUGH_HEAVY: [24.5, 32.5, 44.5],
+		Truck.INDUSTRIAL: [21.5, 28.5, 39.0],
+	},
+	"port_mason_stack": {Truck.HANDLER: [22.5, 30.0, 41.0]},
 }
 ## Bump when MEDAL_TIMES changes, so saved medals are worked out again from the saved best times.
-const MEDAL_TABLE := 2
+const MEDAL_TABLE := 3
 
 enum Phase { READY, RUNNING, FINISHED, RECOVERY }
 
@@ -116,6 +192,7 @@ enum Phase { READY, RUNNING, FINISHED, RECOVERY }
 @onready var truck: RigidBody3D = $Truck
 @onready var mast = $Truck/MastMount
 @onready var pallet: Pallet = $PracticePallet
+@onready var _practice_pallet: Pallet = $PracticePallet
 @onready var controls = $DriveInput
 @onready var feedback = $DriveInput/TruckFeedback
 @onready var hud = $JobHUD
@@ -171,6 +248,12 @@ var ghost_enabled := true
 var _recording := PackedFloat32Array()
 var _next_sample := 0.0
 var _run_medal := MedalArt.NONE
+## Load for a site course, used as `pallet` in place of the practice pallet, and the cargo it was made from.
+var _trial_load: Pallet
+var _trial_cargo := {}
+## Seconds added this run for driving onto a crossing in use, and whether the current pass already counted.
+var penalty := 0.0
+var _crossing_fault := false
 ## Step tracker while Orientation runs, otherwise null.
 var _orientation: OrientationSteps
 var hints_enabled := true
@@ -186,6 +269,7 @@ func _ready() -> void:
 	jobs.append(SWITCHBACK_JOB)
 	jobs.append(FORK_FIT_JOB)
 	jobs.append(RECEIVING_JOB)
+	jobs.append_array([PINE_JOB, NORTHLINE_JOB, WILLOW_JOB, PORT_JOB])
 	_best.load(best_path)
 	_seed_medals()
 	_options.load(options_path)
@@ -194,7 +278,7 @@ func _ready() -> void:
 	ghost = TrialGhost.new()
 	add_child(ghost)
 	AudioMix.apply(_options)
-	_selected_profile = clampi(int(_options.get_value("play", "truck", 0)), 0, Truck.STARTER - 1)
+	_selected_profile = clampi(int(_options.get_value("play", "truck", 0)), 0, Truck.PROFILES.size() - 1)
 	controls.sound_enabled = bool(_options.get_value("play", "sound", true))
 	_operator = Operator.new()
 	_operator.name = "Operator"
@@ -208,6 +292,7 @@ func _ready() -> void:
 	hud.job_selected.connect(select_job)
 	hud.action_pressed.connect(start_or_restart)
 	hud.truck_pressed.connect(cycle_truck)
+	hud.trial_truck_selected.connect(select_truck)
 	hud.show_sound(controls.sound_enabled)
 	hud.sound_pressed.connect(_toggle_sound)
 	_radio = shared_radio
@@ -628,13 +713,35 @@ func select_truck(index: int) -> void:
 		return
 	if shift != null and phase == Phase.RUNNING:
 		return
-	if index >= 0 and index < Truck.STARTER and index != _selected_profile:
+	var job := jobs[_pending_job if _pending_job >= 0 else job_index]
+	if index in trucks_for(job) and index != profile_for(job):
 		_pending_profile = index
 		_pending_start = false
 
 
 func cycle_truck() -> void:
-	select_truck((_selected_profile + 1) % Truck.STARTER)
+	var job := jobs[_pending_job if _pending_job >= 0 else job_index]
+	var trucks := trucks_for(job)
+	if trucks.size() > 1:
+		select_truck(trucks[(trucks.find(profile_for(job)) + 1) % trucks.size()])
+
+
+## Trucks that can run `job`: the course's medal list for a trial, the two starter trucks for a lesson.
+func trucks_for(job: Dictionary) -> Array[int]:
+	var trucks: Array[int] = []
+	if job.has("truck"):
+		trucks.append(job.truck)
+	elif MEDAL_TIMES.has(job.get("id", "")):
+		trucks.assign(MEDAL_TIMES[job.id].keys())
+	else:
+		trucks.assign([Truck.COUNTERBALANCE, Truck.COMPACT])
+	return trucks
+
+
+## The selected truck when it fits `job`, otherwise the first one that does.
+func profile_for(job: Dictionary) -> int:
+	var trucks := trucks_for(job)
+	return _selected_profile if _selected_profile in trucks else trucks[0]
 
 
 func _physics_process(delta: float) -> void:
@@ -710,15 +817,21 @@ func _physics_process(delta: float) -> void:
 	if job.get("reverse_only", false):
 		_check_finish(_parked_in(job.bay), delta)
 		return
+	_check_crossing(job)
 	var pickup: Vector3 = job.pickup
-	if not collected and pallet.position.y > pickup.y + 0.10 and mast.fork_contacts(pallet):
+	if not collected and pallet.position.y > pickup.y + 0.10 and (mast.fork_contacts(pallet) or pallet.container_locked):
 		collected = job_index != JobHUD.FORK_FIT or _fork_fit_adjustment().is_empty()
-	var centre_x := Yard.CENTRE if _is_yard() else 0.0
+	var centre_x := Yard.CENTRE if _is_yard() else (Contracts.TIMBER_X if _is_timber_yard() else 0.0)
 	var outside := pallet.position.y < -0.5 or absf(pallet.position.x - centre_x) > 10.5 or absf(pallet.position.z) > 11.5
-	if not _is_yard():
+	if work_venue != null:
+		outside = not Venues.contains_freight(work_venue.venue, pallet.position)
+	elif not (_is_yard() or _is_timber_yard()):
 		outside = not ReceivingShell.contains_freight(pallet.position)
 	if outside:
 		_recover("Load lost")
+		return
+	if pallet.cargo_damaged:
+		_recover("Load damaged")
 		return
 	if pallet.global_basis.y.y < 0.5 and pallet.linear_velocity.length() < 0.10 and pallet.angular_velocity.length() < 0.18:
 		_recover("Load overturned")
@@ -834,7 +947,53 @@ func _parked_in(bay: Vector3) -> bool:
 
 
 func _ready_to_deliver(bay: Vector3) -> bool:
-	return Delivery.is_ready(pallet, mast, bay)
+	return Delivery.is_ready(pallet, mast, bay, jobs[job_index].get("bay_half", BAY_HALF))
+
+
+## Adds the course's penalty once each time the truck rolls onto the crossing while staff are on it.
+func _check_crossing(job: Dictionary) -> void:
+	var cost: float = job.get("crossing_penalty", 0.0)
+	if cost <= 0.0 or work_venue == null:
+		return
+	var at := work_venue.to_local(truck.global_position)
+	var on_crossing := Venues.PINE_CROSSING.grow(0.5).has_point(Vector2(at.x, at.z))
+	if _crossing_wait and on_crossing and truck.linear_velocity.length() > 0.3:
+		if not _crossing_fault:
+			_crossing_fault = true
+			penalty += cost
+			elapsed += cost
+			feedback.play_cue(Sound.CAUTION)
+	elif not on_crossing:
+		_crossing_fault = false
+
+
+## Swaps the practice pallet for the course's own load on a site course, and back again.
+func _prepare_trial_load(job: Dictionary, profile: int) -> void:
+	var cargo := {}
+	if job_index != JobHUD.PAID_SHIFT and job.has("cargo"):
+		cargo = job.cargo.get(profile, job.cargo.default)
+	if _trial_load != null and (cargo != _trial_cargo or _trial_load.cargo_damaged):
+		remove_child(_trial_load)
+		_trial_load.queue_free()
+		_trial_load = null
+	_trial_cargo = cargo
+	if not cargo.is_empty() and _trial_load == null:
+		_trial_load = PALLET_SCENE.instantiate() as Pallet
+		_trial_load.name = "TrialLoad"
+		_trial_load.contract_stock = true
+		_trial_load.cargo_kind = cargo.get("cargo_kind", "")
+		_trial_load.timber_bundle = cargo.get("timber", false)
+		_trial_load.steel_stillage = cargo.get("steel", false)
+		_trial_load.load_centre = cargo.get("load_centre", 0.80)
+		_trial_load.cargo_colour = cargo.get("cargo_colour", Kit.INK_LIGHT if _trial_load.steel_stillage else Kit.CARTON)
+		_trial_load.freeze = true
+		add_child(_trial_load)
+	pallet = _trial_load if _trial_load != null else _practice_pallet
+	if pallet != _practice_pallet:
+		_practice_pallet.visible = false
+		_practice_pallet.collision_layer = 0
+		_practice_pallet.collision_mask = 0
+		_reset_body(_practice_pallet, Vector3(0, -20, 0), true)
 
 
 func _fork_fit_adjustment() -> String:
@@ -854,7 +1013,7 @@ func _reset_job(index: int, start_now: bool) -> void:
 	var changed: bool = _markers == null or index != job_index or (shift != null and shift.contract.id != _contract_id)
 	job_index = index
 	var job := jobs[index]
-	var profile: int = job.get("truck", _selected_profile)
+	var profile: int = profile_for(job)
 	if index == JobHUD.PAID_SHIFT and career != null and career.error == OK:
 		profile = career.truck()
 		if career.accepted() == _contract_id and not _contract_id.is_empty():
@@ -864,6 +1023,7 @@ func _reset_job(index: int, start_now: bool) -> void:
 	truck.apply_profile(profile)
 	_apply_kit(profile)
 	_reset_layout(start_now)
+	_prepare_trial_load(job, profile)
 	if shift != null:
 		remove_child(shift)
 		shift.queue_free()
@@ -903,12 +1063,12 @@ func _reset_job(index: int, start_now: bool) -> void:
 		mast._update_shapes()
 	var start: Vector3 = _contract.get("start", START) if shift != null else job.get("start", START)
 	start.y = Truck.PROFILES[profile].get("ride_height", start.y)
-	Delivery.reset_body(truck, start, not start_now, _contract.get("heading", 0.0) if shift != null else 0.0)
+	Delivery.reset_body(truck, start, not start_now, _contract.get("heading", 0.0) if shift != null else job.get("heading", 0.0))
 	truck.reset_wheel_pose()
 	var pickup: Vector3 = job.get("pickup", Vector3.ZERO)
 	var single_load := has_load and shift == null
 	pallet.set_narrow_slots(index == JobHUD.FORK_FIT)
-	pallet.mass = job.get("mass", Truck.PROFILES[truck.profile_index].warehouse_load)
+	pallet.mass = _trial_cargo.get("mass", job.get("mass", Truck.PROFILES[truck.profile_index].warehouse_load))
 	pallet.visible = single_load
 	pallet.collision_layer = 4 if single_load else 0
 	pallet.collision_mask = 31 if single_load else 0
@@ -973,6 +1133,8 @@ func _reset_job(index: int, start_now: bool) -> void:
 	_new_best = false
 	_reported_rival_time = 0.0
 	_run_medal = MedalArt.NONE
+	penalty = 0.0
+	_crossing_fault = false
 	_recording.clear()
 	_next_sample = 0.0
 	ghost.samples = PackedFloat32Array()
@@ -1015,8 +1177,10 @@ func _reset_layout(start_now: bool) -> void:
 	var in_yard := _is_yard()
 	var in_shop := _is_shop()
 	var in_timber := _is_timber_yard()
-	var venue: String = _contract.get("venue", "") if job_index == JobHUD.PAID_SHIFT else ""
-	if work_venue != null and (venue != work_venue.venue or work_venue.contract.id != _contract_id):
+	var layout := _layout_contract()
+	var venue: String = layout.get("venue", "")
+	var layout_id: String = _contract_id if job_index == JobHUD.PAID_SHIFT else layout.get("id", "")
+	if work_venue != null and (venue != work_venue.venue or work_venue.contract.get("id", "") != layout_id):
 		if is_instance_valid(_markers) and _markers.get_parent() == work_venue:
 			work_venue.remove_child(_markers)
 			_markers.queue_free()
@@ -1029,7 +1193,7 @@ func _reset_layout(start_now: bool) -> void:
 			work_venue = WorkVenue.new()
 			work_venue.name = "WorkVenue"
 			work_venue.venue = venue
-			work_venue.contract = _contract
+			work_venue.contract = layout
 			work_venue.position.x = Venues.SITES[venue].x
 			add_child(work_venue)
 		work_venue.reset(start_now)
@@ -1187,7 +1351,14 @@ func _is_shop() -> bool:
 
 
 func _is_timber_yard() -> bool:
-	return job_index == JobHUD.PAID_SHIFT and _contract.get("timber_yard", false)
+	return _layout_contract().get("timber_yard", false)
+
+
+## The contract whose site is on screen: the shift's on a paid shift, a site course's own, or none.
+func _layout_contract() -> Dictionary:
+	if job_index == JobHUD.PAID_SHIFT:
+		return _contract
+	return jobs[job_index].get("site", {})
 
 
 func _active_layout() -> Node3D:
@@ -1230,13 +1401,18 @@ func is_trial() -> bool:
 
 
 static func medal_for(id: String, profile: int, time: float) -> int:
-	if not MEDAL_TIMES.has(id) or time <= 0.0:
+	var targets := medal_targets(id, profile)
+	if targets.is_empty() or time <= 0.0:
 		return MedalArt.NONE
-	var targets: Array = MEDAL_TIMES[id][clampi(profile, 0, 1)]
 	for index: int in targets.size():
 		if time <= targets[index]:
 			return MedalArt.GOLD - index
 	return MedalArt.NONE
+
+
+## Gold, silver and bronze times for a course and truck, or none when the truck doesn't run it.
+static func medal_targets(id: String, profile: int) -> Array:
+	return MEDAL_TIMES.get(id, {}).get(profile, [])
 
 
 func best_medal(id: String, profile: int) -> int:
@@ -1255,17 +1431,18 @@ func _slot(id: String, profile: int) -> String:
 	return "%s_%d" % [id, profile]
 
 
-## Files from before medals only hold one time per course. It counts for both trucks.
-## Files from an older medal table get their medals worked out again from the best times.
+## Files from before medals only hold one time per course. It counts for both trucks of the time,
+## the Counterbalance and the Compact. Files from an older medal table get their medals worked out
+## again from the best times, keeping any better medal already saved.
 func _seed_medals() -> void:
 	var table := int(_best.get_value("file", "medals", 0))
 	if table >= MEDAL_TABLE:
 		return
 	for id: String in MEDAL_TIMES:
 		var time := float(_best.get_value("times", id, 0.0))
-		for profile: int in Truck.STARTER:
+		for profile: int in MEDAL_TIMES[id]:
 			var slot := _slot(id, profile)
-			if table < 1 and time > 0.0 and best_time(id, profile) <= 0.0:
+			if table < 1 and time > 0.0 and profile < Truck.STARTER and best_time(id, profile) <= 0.0:
 				_best.set_value("truck_times", slot, time)
 			var best := best_time(id, profile)
 			if best > 0.0:
@@ -1285,11 +1462,19 @@ func _update_ghost() -> void:
 func _medal_tally() -> Array[int]:
 	var tally: Array[int] = [0, 0, 0]
 	for id: String in MEDAL_TIMES:
-		for truck_index: int in Truck.STARTER:
+		for truck_index: int in MEDAL_TIMES[id]:
 			var medal := best_medal(id, truck_index)
 			if medal > MedalArt.NONE:
 				tally[MedalArt.GOLD - medal] += 1
 	return tally
+
+
+## Every course and truck pairing that can earn a medal.
+static func medal_slots() -> int:
+	var slots := 0
+	for id: String in MEDAL_TIMES:
+		slots += MEDAL_TIMES[id].size()
+	return slots
 
 
 func _clock_out_shift() -> void:
@@ -1404,20 +1589,28 @@ func _update_hud() -> void:
 			objective = job.name + "  ·  Bay " + job.number
 			if not job.get("reverse_only", false):
 				objective += "  ·  %d kg" % roundi(pallet.mass)
+			if job.has("goal"):
+				objective = job.goal
 			action = "Start"
 		Phase.RUNNING:
 			if job.get("reverse_only", false):
 				objective = "Reverse into bay " + job.number + " and stop"
 			elif _is_yard() and yard.crossing.warning_at(truck.position):
 				objective = "Cross traffic  ·  Wait"
+			elif _crossing_wait:
+				objective = "Staff on the crossing  ·  Wait"
+			elif collected and pallet.cargo_kind == "container":
+				objective = "Stack on " + job.number
 			elif collected:
 				objective = "Deliver to Bay " + job.number
+			elif pallet.cargo_kind == "container":
+				objective = "Lock on the container"
 			elif job_index == JobHUD.FORK_FIT:
 				objective = _fork_fit_adjustment()
 				if objective.is_empty():
 					objective = "Pick up pallet"
 			elif (job.pickup as Vector3).y > 0.0:
-				objective = "Shelf pickup  ·  0.90 m"
+				objective = "Shelf pickup  ·  %.2f m" % (job.pickup as Vector3).y
 			else:
 				objective = "Pick up pallet"
 		Phase.FINISHED:
@@ -1428,18 +1621,28 @@ func _update_hud() -> void:
 				objective = "Rival wins" if rival_time > 0.0 and rival_time < elapsed else "You win"
 				if _new_best:
 					objective += "  ·  New best"
+			if penalty > 0.0:
+				objective += "  ·  +%d s crossing" % roundi(penalty)
 			action = "Try again" if job.get("lesson", false) else "Race again"
 		Phase.RECOVERY:
 			objective = _recovery_message
 	hud.show_notice({})
 	hud.show_job(job_index, elapsed, best, objective, action, Truck.PROFILES[truck.profile_index],
 		rival_time, status, camera_rig.in_cab)
+	# Each course shows its best medal from any truck, each truck its medal on this course.
 	var course_medals := {}
-	for index: int in [0, 1, 2, JobHUD.SWITCHBACK]:
-		course_medals[index] = best_medal(jobs[index].id, truck.profile_index)
-	var targets: Array = MEDAL_TIMES.get(job.id, [[], []])[clampi(truck.profile_index, 0, 1)]
+	for index: int in JobHUD.TRIAL_INDICES:
+		var best_any := MedalArt.NONE
+		for profile: int in MEDAL_TIMES[jobs[index].id]:
+			best_any = maxi(best_any, best_medal(jobs[index].id, profile))
+		course_medals[index] = best_any
+	var truck_medals := {}
+	if is_trial():
+		for profile: int in trucks_for(job):
+			truck_medals[profile] = best_medal(job.id, profile)
+	var targets := medal_targets(job.id, truck.profile_index)
 	hud.show_medals(targets, _run_medal if phase == Phase.FINISHED else -1, course_medals,
-		_medal_tally(), MEDAL_TIMES.size() * Truck.STARTER)
+		_medal_tally(), medal_slots(), truck_medals, truck.profile_index)
 
 
 func _build_markers(job: Dictionary) -> void:
@@ -1467,26 +1670,62 @@ func _build_markers(job: Dictionary) -> void:
 			job.number)
 	var last: Vector3 = route[route.size() - 1]
 	var approach := (last - (route[route.size() - 2] as Vector3)).normalized()
-	_bay_outline(paint, bay, BAY_HALF, approach, job.number)
-	_route(paint, route, bay, approach)
+	_bay_outline(paint, bay, job.get("bay_half", BAY_HALF), approach, job.number)
+	_route(paint, route, bay * Vector3(1, 0, 1), approach)
 	if job_index == JobHUD.FORK_FIT:
 		for side: float in [-1.0, 1.0]:
 			paint.box(Vector3(side * 0.73, 0.012, 1.9), Vector3(0.055, 0.012, 2.8), Kit.IVORY)
 	# Dispatch line: an ivory bar with yellow ends.
 	var start: Vector3 = job.get("start", START)
 	var line_centre := start * Vector3(1, 0, 1) + Vector3(0, 0.02, -1.20)
-	paint.box(line_centre, Vector3(2.6, 0.013, 0.10), Kit.IVORY)
-	for side: float in [-1.0, 1.0]:
-		paint.box(line_centre + Vector3(side * 1.25, 0.002, 0), Vector3(0.14, 0.013, 0.14), Kit.ENAMEL)
+	if job.has("site"):
+		_dress_course(paint, job, line_centre, approach)
+	else:
+		paint.box(line_centre, Vector3(2.6, 0.013, 0.10), Kit.IVORY)
+		for side: float in [-1.0, 1.0]:
+			paint.box(line_centre + Vector3(side * 1.25, 0.002, 0), Vector3(0.14, 0.013, 0.14), Kit.ENAMEL)
 	paint.build(_markers, "Paint", false, true)
 	if has_load:
 		_sign("PICKUP", pickup_floor + Vector3(-0.90, pickup.y + 0.78, -0.50), Kit.INK)
 	_sign("BAY " + job.number, bay + Vector3(0, 1.3, -1.30), Kit.INK)
-	if pickup.y > 0.0:
+	if pickup.y > 0.0 and job.get("shelf", true):
 		var shelf_centre := pickup - Vector3(0, pickup.y * 0.5, 0.02)
 		var shelf_size := Vector3(1.16, pickup.y, 0.94)
 		warehouse.solid(_markers, "PickupShelf", shelf_centre, shelf_size)
 		Pieces.pickup_stand(_markers, shelf_centre, shelf_size)
+
+
+## Start and finish for a site course: a chequered start line with a cone at each end, and cones
+## on the corners of the finish bay at floor level.
+func _dress_course(paint: Kit.Builder, job: Dictionary, line_centre: Vector3, approach: Vector3) -> void:
+	var square := 0.2
+	for column: int in 13:
+		for row: int in 2:
+			var at := line_centre + Vector3((column - 6) * square, 0, (row - 0.5) * square)
+			paint.box(at, Vector3(square, 0.013, square), Kit.INK if (column + row) % 2 == 0 else Kit.IVORY)
+	var cones := Kit.Builder.new()
+	for side: float in [-1.0, 1.0]:
+		AisleBlock._cone(cones, line_centre * Vector3(1, 0, 1) + Vector3(side * 1.6, 0, 0))
+	var bay: Vector3 = job.bay * Vector3(1, 0, 1)
+	var half: Vector2 = job.get("bay_half", BAY_HALF) + Vector2(0.45, 0.45)
+	if job.bay.y > 0.0:
+		half = Vector2(Pallet.CONTAINER_SIZE.x, Pallet.CONTAINER_SIZE.z) * 0.5 + Vector2(0.45, 0.45)
+	for x: float in [-1.0, 1.0]:
+		for z: float in [-1.0, 1.0]:
+			# Leave the corners the truck drives through clear of cones.
+			if signf(z) == -signf(approach.z) and absf(approach.z) > 0.5:
+				continue
+			AisleBlock._cone(cones, bay + Vector3(x * half.x, 0, z * half.y))
+	cones.build(_markers, "CourseCones")
+	var finish := bay - approach * (half.y + 0.25)
+	if job.bay.y > 0.0:
+		var tag := Kit.label(job.number, 0.5, Kit.IVORY, false, true, false)
+		tag.position = job.bay + Vector3(0, -0.5, -approach.z * (Pallet.CONTAINER_SIZE.z * 0.5 + 0.03))
+		tag.rotation.y = 0.0 if approach.z < 0.0 else PI
+		_markers.add_child(tag)
+	for column: int in 9:
+		paint.box(finish + Vector3((column - 4) * square, 0.02, 0), Vector3(square, 0.013, square),
+			Kit.INK if column % 2 == 0 else Kit.IVORY)
 
 
 func _build_contract_markers() -> void:

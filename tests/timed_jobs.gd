@@ -5,6 +5,18 @@ const Dispatch := preload("res://scripts/dispatch.gd")
 const TrialGhost := preload("res://scripts/trial_ghost.gd")
 const MedalArt := preload("res://scripts/medal_art.gd")
 const Yard := preload("res://scripts/workyard.gd")
+const JobHUD := preload("res://scripts/job_hud.gd")
+const Truck := preload("res://scripts/truck.gd")
+const Venues := preload("res://scripts/venue_catalogue.gd")
+const Pallet := preload("res://scripts/pallet.gd")
+const STILLS := "build/"
+## Site courses and the trucks driven through each one.
+const SITE_RUNS := {
+	9: [Truck.STARTER, Truck.COMPACT, Truck.STAND_UP],
+	10: [Truck.REACH],
+	11: [Truck.ROUGH_NIMBLE, Truck.ROUGH_HEAVY, Truck.INDUSTRIAL],
+	12: [Truck.HANDLER],
+}
 
 var _race: Dispatch
 var _truck: RigidBody3D
@@ -37,6 +49,14 @@ func _run() -> void:
 		_clean_up()
 		quit(mini(_failures, 1))
 		return
+	for arg: String in OS.get_cmdline_user_args():
+		if arg.begins_with("--site="):
+			var index := int(arg.trim_prefix("--site="))
+			for profile: int in SITE_RUNS[index]:
+				await _drive_site(index, profile)
+			_clean_up()
+			quit(mini(_failures, 1))
+			return
 	if "--yard" in OS.get_cmdline_user_args():
 		for profile in 2:
 			await _drive_yard(profile)
@@ -57,7 +77,14 @@ func _run() -> void:
 			await _drive_job(index, cab)
 	for profile in 2:
 		await _drive_yard(profile)
+	for index: int in SITE_RUNS:
+		for profile: int in SITE_RUNS[index]:
+			await _drive_site(index, profile)
+	await _check_course_trucks()
+	await _check_crossing_penalty()
 	_race.hud.dispatch_pressed.emit()
+	await _steps(3)
+	_race.select_job(0)
 	await _steps(3)
 	_race.select_truck(0)
 	await _check_delivery_rules()
@@ -67,7 +94,7 @@ func _run() -> void:
 	await _check_old_best_file()
 	_clean_up()
 	if _failures == 0:
-		print("Timed jobs passed: both courses in both cameras, the yard with both trucks, keyboard shortcuts, cab cues, delivery, recovery, medals and ghost.")
+		print("Timed jobs passed: both courses in both cameras, the yard with both trucks, the four site courses with each truck, keyboard shortcuts, cab cues, delivery, recovery, medals and ghost.")
 	quit(mini(_failures, 1))
 
 
@@ -274,6 +301,365 @@ func _drive_yard(profile: int) -> void:
 	_check_run_medal(saved, "yard", _race.elapsed)
 
 
+## Opens a site course with `profile`, drives it, then checks the time, medal, ghost and replay.
+func _drive_site(index: int, profile: int) -> void:
+	if _race.phase != Dispatch.Phase.READY:
+		_race.hud.dispatch_pressed.emit()
+		await _steps(3)
+	_race.hud._course_buttons[index].pressed.emit()
+	await _steps(3)
+	var job: Dictionary = _race.jobs[index]
+	_race.hud._truck_buttons[profile].pressed.emit()
+	await _steps(3)
+	var load: Pallet = _race.pallet
+	var pickup: Vector3 = job.pickup
+	_expect(_race.job_index == index and _truck.profile_index == profile and _race.phase == Dispatch.Phase.READY,
+		"%s opens with %s" % [job.id, Truck.PROFILES[profile].name])
+	_expect(load != _race.get_node("PracticePallet") and load.position.distance_to(pickup) < 0.05
+		and not _race.get_node("PracticePallet").visible, "%s has its own load at the pickup, %s" % [job.id, load.position])
+	_expect(_race.hud._truck_buttons[profile].visible and _race.hud._truck_buttons[profile].button_pressed
+		and _race.hud._trial_trucks.visible and not _race.hud._truck.visible, "Truck row shows the truck in use")
+	_expect(_race.hud._medal_targets.visible and _race.hud._target_times[0].text == "%.1f s" % Dispatch.medal_targets(job.id, profile)[0],
+		"Menu shows the medal targets for %s" % job.id)
+	await _still("%s-%d-ready" % [job.id, profile])
+	_camera.set_cab_view(false)
+	var slot := "%s_%d" % [job.id, profile]
+	var previous_best := _race.best_time(job.id, profile)
+	_race.start_or_restart()
+	_trace.clear()
+	await _steps(3)
+	_expect(_race.ghost.visible == (previous_best > 0.0 and _race.ghost_enabled), "Ghost shows once a best run is saved: " + slot)
+	match index:
+		9: await _drive_pine(job, load)
+		10: await _drive_northline(job, load)
+		11: await _drive_willow(job, load)
+		12: await _drive_port(job, load)
+	await _steps(40)
+	_expect(_race.phase == Dispatch.Phase.FINISHED, "Driven site course finishes: %s with %s, load at %s, truck at %s, %s" % [
+		job.id, Truck.PROFILES[profile].name, load.position, _truck.position, _race._recovery_message])
+	if _race.phase != Dispatch.Phase.FINISHED:
+		_race.hud.dispatch_pressed.emit()
+		await _steps(3)
+		return
+	print("Delivered %s with %s in %.2f s." % [job.id, Truck.PROFILES[profile].name, _race.elapsed])
+	await _still("%s-%d-finish" % [job.id, profile])
+	var saved := ConfigFile.new()
+	saved.load(_race.best_path)
+	_check_run_medal(saved, job.id, _race.elapsed)
+	_expect(is_equal_approx(_race.best_time(job.id, profile), _race.elapsed if previous_best <= 0.0 else minf(previous_best, _race.elapsed))
+		and saved.has_section_key("truck_times", slot), "Best time saved for " + slot)
+	if _race._new_best:
+		_check_replay(job.id, profile, _trace)
+	# Restart puts the load back at the pickup and shows the ghost of this run.
+	_race.start_or_restart()
+	await _steps(30)
+	_expect(_race.phase == Dispatch.Phase.RUNNING and _race.pallet == load and load.position.distance_to(pickup) < 0.06
+		and not _race.collected, "Restart puts the %s load back" % job.id)
+	_expect(_race.ghost.visible and _race.ghost.has_run(), "Ghost replays on the next attempt at " + job.id)
+	if index == 9:
+		await _still("%s-%d-ghost" % [job.id, profile], 60)
+	_race.hud.dispatch_pressed.emit()
+	await _steps(3)
+
+
+## The saved ghost for a course follows the run it was recorded from.
+func _check_replay(id: String, profile: int, trace: Array) -> void:
+	var run := TrialGhost.load_run(_race.ghost_path(id, profile))
+	_expect(run.size() >= TrialGhost.STRIDE * 50 and trace.size() > 10, "Ghost saved for %s_%d" % [id, profile])
+	if trace.size() <= 10:
+		return
+	var replay := TrialGhost.new()
+	replay.samples = run
+	var worst := 0.0
+	var load_worst := 0.0
+	for fraction: float in [0.2, 0.5, 0.8]:
+		var point: Dictionary = trace[int(trace.size() * fraction)]
+		var pose := replay.pose_at(point.time + 1.0 / 60.0)
+		worst = maxf(worst, (pose.truck as Transform3D).origin.distance_to((point.truck as Transform3D).origin))
+		load_worst = maxf(load_worst, (pose.pallet as Transform3D).origin.distance_to(point.pallet))
+	replay.free()
+	_expect(worst < 0.06 and load_worst < 0.06, "Ghost follows the %s_%d run: truck %.3f m, load %.3f m" % [
+		id, profile, worst, load_worst])
+
+
+## Steers toward `lane_x` while driving along -Z (forward) or +Z (reverse), for a truck facing -Z.
+func _hold_lane(lane_x: float, reverse: bool) -> void:
+	var error := lane_x - _truck.position.x
+	var yaw: float = _truck.rotation.y
+	if reverse:
+		_controls.steer = clampf((clampf(error * 0.5, -0.4, 0.4) - yaw) * 2.2, -1.0, 1.0)
+	else:
+		_controls.steer = clampf((yaw + clampf(error * 0.5, -0.4, 0.4)) * 2.2, -1.0, 1.0)
+
+
+func _drive_lane(throttle: float, lane: Callable, reached: Callable, limit := 1800, wait := Callable()) -> void:
+	_controls.brake = false
+	for step: int in limit:
+		if reached.call() or _race.phase != Dispatch.Phase.RUNNING:
+			_controls.steer = 0.0
+			return
+		if wait.is_valid() and wait.call():
+			_controls.drive = 0.0
+			_controls.brake = true
+			_controls.steer = 0.0
+		else:
+			_controls.brake = false
+			_controls.drive = throttle
+			_hold_lane(lane.call(), throttle < 0.0)
+		await physics_frame
+	_controls.steer = 0.0
+	_expect(false, "Lane drive timed out, truck %s, load %s, yaw %.2f" % [_truck.position, _race.pallet.position, _truck.rotation.y])
+
+
+func _lift_until(direction: float, reached: Callable, limit := 600) -> void:
+	_controls.lift = direction
+	for step: int in limit:
+		if reached.call():
+			break
+		await physics_frame
+	_controls.lift = 0.0
+
+
+func _tilt(direction: float, frames: int) -> void:
+	_controls.tilt = direction
+	await _steps(frames)
+	_controls.tilt = 0.0
+
+
+func _fork_tip_z() -> float:
+	var tips: PackedVector3Array = _race.mast.tine_tips()
+	return tips[0].z if not tips.is_empty() else _truck.position.z
+
+
+## Forward through the Pine Market crossing, waiting while staff are on it.
+func _drive_pine(job: Dictionary, load: Pallet) -> void:
+	var bay: Vector3 = job.bay
+	var pickup: Vector3 = job.pickup
+	await _drive_lane(0.5, func() -> float: return pickup.x,
+		func() -> bool: return _fork_tip_z() < load.position.z - 0.30)
+	await _brake()
+	await _lift_until(1.0, func() -> bool: return load.position.y > 0.13)
+	await _tilt(1.0, 16)
+	_expect(_race.collected, "Produce pallet is lifted")
+	await _still("pine_crossing-carry", 20)
+	var lane := func() -> float:
+		return lerpf(pickup.x, bay.x, clampf(inverse_lerp(4.0, -4.0, _truck.position.z), 0.0, 1.0))
+	var crossing_wait := func() -> bool: return _race._crossing_wait and _truck.position.z > 2.6
+	await _drive_lane(1.0, lane, func() -> bool: return load.position.z < bay.z + 3.6, 1800, crossing_wait)
+	await _drive_lane(0.25, lane, func() -> bool: return load.position.z < bay.z + 0.2)
+	await _brake()
+	await _tilt(-1.0, 16)
+	_expect(is_zero_approx(_race.penalty), "Waiting at the crossing costs no time")
+	await _lift_until(-1.0, func() -> bool: return load.position.y < 0.004 and _race.mast.height < 0.02, 200)
+	await _steps(10)
+	await _drive_lane(-0.4, func() -> float: return bay.x, func() -> bool: return _race.mast.pallet_is_clear(load), 200)
+	await _brake()
+
+
+## Reach up to F2's top shelf, back out and set the pallet down by the freezer door.
+func _drive_northline(job: Dictionary, load: Pallet) -> void:
+	var pickup: Vector3 = job.pickup
+	var bay: Vector3 = job.bay
+	var mast = _race.mast
+	_controls.lift = 1.0
+	await _drive_lane(0.8, func() -> float: return pickup.x, func() -> bool:
+		if mast.tine_tips()[0].y > pickup.y - 0.25:
+			_controls.lift = 0.0
+		return _truck.position.z < -6.5)
+	await _lift_until(0.5, func() -> bool: return mast.tine_tips()[0].y >= pickup.y + 0.069)
+	await _drive_lane(0.3, func() -> float: return pickup.x, func() -> bool: return _fork_tip_z() < pickup.z + 0.75, 900)
+	await _brake()
+	_controls.reach = 1.0
+	await _steps(127)
+	_controls.reach = 0.0
+	await _lift_until(0.5, func() -> bool: return load.position.y > pickup.y + 0.12, 120)
+	await _steps(2)
+	_expect(_race.collected, "Top shelf pallet is lifted, load at %s" % load.position)
+	await _still("northline_high_bay-shelf")
+	_controls.reach = -1.0
+	await _steps(127)
+	_controls.reach = 0.0
+	await _drive_lane(-0.4, func() -> float: return pickup.x, func() -> bool: return _truck.position.z > -8.6)
+	_controls.lift = -1.0
+	await _drive_lane(-0.6, func() -> float: return pickup.x, func() -> bool: return load.position.z > bay.z + 0.5)
+	await _brake()
+	_controls.reach = 1.0
+	await _lift_until(-1.0, func() -> bool: return load.position.y < 0.004 and mast.height < 0.03, 600)
+	_controls.reach = 0.0
+	await _steps(20)
+	await _drive_lane(-0.4, func() -> float: return pickup.x, func() -> bool: return mast.pallet_is_clear(load), 200)
+	await _brake()
+
+
+## Down the mud lane in reverse with the load.
+func _drive_willow(job: Dictionary, load: Pallet) -> void:
+	var pickup: Vector3 = job.pickup
+	var bay: Vector3 = job.bay
+	await _drive_lane(0.5, func() -> float: return pickup.x,
+		func() -> bool: return _fork_tip_z() < load.position.z + load.deck_footprint().y * 0.5 + 0.5)
+	await _drive_lane(0.22, func() -> float: return pickup.x,
+		func() -> bool: return _fork_tip_z() < pickup.z - load.deck_footprint().y * 0.5 + 0.12)
+	await _brake()
+	await _lift_until(1.0, func() -> bool: return load.position.y > 0.25)
+	await _tilt(1.0, 16)
+	_expect(_race.collected, "Willow load is lifted")
+	await _still("willow_mud_lane-carry-%d" % _truck.profile_index)
+	await _drive_lane(-0.75, func() -> float: return pickup.x, func() -> bool: return load.position.z > bay.z - 2.5)
+	await _drive_lane(-0.35, func() -> float: return pickup.x, func() -> bool: return load.position.z > bay.z - 0.05)
+	await _brake()
+	await _tilt(-1.0, 16)
+	await _lift_until(-1.0, func() -> bool: return load.position.y < 0.004 and _race.mast.height < 0.02, 200)
+	await _steps(10)
+	await _drive_lane(-0.4, func() -> float: return pickup.x, func() -> bool: return _race.mast.pallet_is_clear(load), 240)
+	await _brake()
+
+
+## Lock on the empty, lift it over the stack and set it down on S1.
+func _drive_port(job: Dictionary, load: Pallet) -> void:
+	var pickup: Vector3 = job.pickup
+	var bay: Vector3 = job.bay
+	var mast = _race.mast
+	_controls.lift = 1.0
+	await _drive_lane(0.5, func() -> float: return pickup.x, func() -> bool:
+		if mast.height > Pallet.CONTAINER_SIZE.y - 0.06:
+			_controls.lift = 0.0
+		return _truck.position.z < pickup.z + 3.80)
+	await _brake()
+	_controls.lift = 0.0
+	await _steps(10)
+	_tap_locks()
+	await _steps(4)
+	_expect(load.container_locked, "Handler locks on the empty, truck %s, mast %.2f" % [_truck.position, mast.height])
+	await _still("port_mason_stack-locked")
+	_controls.lift = 1.0
+	await _drive_lane(0.8, func() -> float: return pickup.x, func() -> bool:
+		if load.position.y > Pallet.CONTAINER_SIZE.y + 0.25:
+			_controls.lift = 0.0
+		return load.position.z < bay.z + 4.0)
+	await _drive_lane(0.3, func() -> float: return pickup.x, func() -> bool:
+		if load.position.y > Pallet.CONTAINER_SIZE.y + 0.25:
+			_controls.lift = 0.0
+		return load.position.z < bay.z + 0.08)
+	_controls.lift = 0.0
+	await _brake()
+	await _lift_until(-0.6, func() -> bool: return load.position.y < bay.y + 0.01, 300)
+	await _steps(30)
+	_tap_locks()
+	await _steps(10)
+
+
+func _tap_locks() -> void:
+	var event := InputEventScreenTouch.new()
+	event.index = 17
+	event.position = _controls._regions.locks.get_center()
+	event.pressed = true
+	_controls._input(event)
+	event.pressed = false
+	_controls._input(event)
+	_controls.brake = true
+
+
+## Every course opens with each truck that fits it and only those, and each can finish with the
+## load placed in the bay. Trucks with a driven time from above are skipped.
+func _check_course_trucks() -> void:
+	for index: int in JobHUD.TRIAL_INDICES:
+		var job: Dictionary = _race.jobs[index]
+		if _race.phase != Dispatch.Phase.READY:
+			_race.hud.dispatch_pressed.emit()
+			await _steps(3)
+		_race.select_job(index)
+		await _steps(3)
+		var trucks: Array = Dispatch.MEDAL_TIMES[job.id].keys()
+		var shown := 0
+		for profile: int in _race.hud._truck_buttons:
+			shown += int(_race.hud._truck_buttons[profile].visible)
+		_expect(shown == trucks.size(), "%s shows %d truck buttons" % [job.id, shown])
+		for profile: int in Truck.PROFILES.size():
+			if profile in trucks:
+				continue
+			_race.select_truck(profile)
+			await _steps(2)
+			_expect(_truck.profile_index != profile, "%s refuses the %s" % [job.id, Truck.PROFILES[profile].name])
+		for profile: int in trucks:
+			if _race.best_time(job.id, profile) > 0.0:
+				continue
+			await _place_run(index, profile)
+
+
+## Driving over the Pine Market crossing while staff are on it adds the penalty once per pass.
+func _check_crossing_penalty() -> void:
+	if _race.phase != Dispatch.Phase.READY:
+		_race.hud.dispatch_pressed.emit()
+		await _steps(3)
+	_race.select_job(9)
+	await _steps(3)
+	_race.select_truck(Truck.STARTER)
+	await _steps(3)
+	_race.start_or_restart()
+	await _steps(10)
+	var job: Dictionary = _race.jobs[9]
+	var centre := Venues.PINE_CROSSING.get_center()
+	var start_time: float = _race.elapsed
+	_truck.global_position = _race.work_venue.to_global(Vector3(centre.x, 0.4, centre.y))
+	_truck.linear_velocity = Vector3(0, 0, -1.0)
+	_race._crossing_wait = true
+	_race._check_crossing(job)
+	_race._check_crossing(job)
+	_expect(is_equal_approx(_race.penalty, job.crossing_penalty) and _race.elapsed - start_time >= job.crossing_penalty,
+		"Crossing while staff are on it adds %.0f s once" % job.crossing_penalty)
+	_race._crossing_wait = false
+	_truck.global_position = _race.work_venue.to_global(Vector3(centre.x, 0.4, centre.y + 8.0))
+	_race._check_crossing(job)
+	_truck.global_position = _race.work_venue.to_global(Vector3(centre.x, 0.4, centre.y))
+	_race._check_crossing(job)
+	_expect(is_equal_approx(_race.penalty, job.crossing_penalty), "Crossing while it is clear adds nothing")
+	_truck.linear_velocity = Vector3.ZERO
+	_race.hud.dispatch_pressed.emit()
+	await _steps(3)
+
+
+func _place_run(index: int, profile: int) -> void:
+	var job: Dictionary = _race.jobs[index]
+	if _race.phase != Dispatch.Phase.READY:
+		_race.hud.dispatch_pressed.emit()
+		await _steps(3)
+	_race.select_truck(profile)
+	await _steps(3)
+	var load: Pallet = _race.pallet
+	var pickup: Vector3 = job.pickup
+	_expect(_truck.profile_index == profile and load.position.distance_to(pickup) < 0.05,
+		"%s opens with the %s" % [job.id, Truck.PROFILES[profile].name])
+	_race.start_or_restart()
+	await _steps(30)
+	_expect(_race.phase == Dispatch.Phase.RUNNING and _truck.grounded and _truck.global_basis.y.y > 0.97,
+		"%s with the %s starts on its wheels" % [job.id, Truck.PROFILES[profile].name])
+	var bay: Vector3 = job.bay
+	var bay_gap := 0.002 if bay.y <= 0.0 else 0.004
+	_race.collected = true
+	_race._reset_body(load, bay + Vector3.UP * bay_gap, false)
+	await _steps(60)
+	_expect(_race.phase == Dispatch.Phase.FINISHED, "%s finishes with the %s load placed (%s)" % [
+		job.id, Truck.PROFILES[profile].name, load.position])
+	if _race.phase == Dispatch.Phase.FINISHED:
+		var saved := ConfigFile.new()
+		saved.load(_race.best_path)
+		var slot := "%s_%d" % [job.id, profile]
+		_expect(saved.has_section_key("truck_times", slot) and int(saved.get_value("medals", slot, 0)) == MedalArt.GOLD,
+			"Time and medal saved for " + slot)
+	_race.hud.dispatch_pressed.emit()
+	await _steps(3)
+
+
+func _still(label: String, frames := 0) -> void:
+	if DisplayServer.get_name() == "headless":
+		return
+	await _steps(frames)
+	await RenderingServer.frame_post_draw
+	DirAccess.make_dir_recursive_absolute(STILLS)
+	var image := root.get_texture().get_image()
+	_expect(image.save_png(STILLS + "m8-" + label + ".png") == OK, "Saved still " + label)
+
+
 func _yard_yielding(direction: float) -> bool:
 	var distance := (Yard.Crossing.CROSS_Z - _truck.position.z) * direction
 	var edge := 1.4 if direction > 0.0 else 1.75
@@ -403,7 +789,7 @@ func _expect(condition: bool, message: String) -> void:
 func _watch() -> void:
 	if _race.phase == Dispatch.Phase.RUNNING and _race.is_trial() and not paused:
 		_trace.append({"time": _race.elapsed, "truck": _truck.global_transform, "height": _race.mast.height,
-			"tilt": _race.mast.tilt, "pallet": _pallet.global_position,
+			"tilt": _race.mast.tilt, "pallet": _race.pallet.global_position,
 			"steer": TrialGhost.steer_angle(_truck.get_node("Wheels/RearLeft"))})
 
 
@@ -422,8 +808,8 @@ func _check_run_medal(saved: ConfigFile, id: String, time: float) -> void:
 
 
 func _check_medal_table() -> void:
-	for profile: int in 2:
-		for id: String in Dispatch.MEDAL_TIMES:
+	for id: String in Dispatch.MEDAL_TIMES:
+		for profile: int in Dispatch.MEDAL_TIMES[id]:
 			var targets: Array = Dispatch.MEDAL_TIMES[id][profile]
 			_expect(targets[0] < targets[1] and targets[1] < targets[2], "Medal times rise from gold to bronze: " + id)
 			_expect(Dispatch.medal_for(id, profile, targets[0]) == MedalArt.GOLD
@@ -600,6 +986,9 @@ func _check_old_best_file() -> void:
 		and game.best_medal("switchback", 0) == MedalArt.NONE,
 		"Old best times file loads and earns medals from its times")
 	_expect(is_equal_approx(game.best_time("raised", 1), 35.0), "Old course time counts for each truck")
+	_expect(game.best_medal("floor", Truck.STARTER) == MedalArt.NONE and game.best_medal("pine_crossing", Truck.STARTER) == MedalArt.NONE
+		and game.best_medal("port_mason_stack", Truck.HANDLER) == MedalArt.NONE and game.best_time("floor", Truck.STAND_UP) <= 0.0,
+		"Old course times stay with the first two trucks and new trucks start without medals")
 	var saved := ConfigFile.new()
 	saved.load(path)
 	_expect(saved.get_value("medals", "raised_0", 0) == MedalArt.SILVER and saved.get_value("times", "floor") == 21.0,
@@ -622,6 +1011,26 @@ func _check_old_best_file() -> void:
 	_expect(game.best_medal("floor", 0) == MedalArt.SILVER and game.best_medal("yard", 1) == MedalArt.NONE
 		and saved.get_value("medals", "floor_0", 0) == MedalArt.SILVER and saved.get_value("file", "medals", 0) == Dispatch.MEDAL_TABLE,
 		"Medals from an older table are worked out again from the saved times")
+	game.queue_free()
+	await _steps(2)
+	DirAccess.remove_absolute(path)
+	# A file from the second table, before the extra trucks and site courses, keeps its slots.
+	var second := ConfigFile.new()
+	second.set_value("file", "medals", 2)
+	second.set_value("truck_times", "floor_0", 25.0)
+	second.set_value("medals", "floor_0", MedalArt.GOLD)
+	second.set_value("truck_times", "yard_1", 30.0)
+	second.set_value("medals", "yard_1", MedalArt.SILVER)
+	second.save(path)
+	game = MAIN.instantiate()
+	game.best_path = path
+	game.options_path = _race.options_path
+	root.add_child(game)
+	saved.load(path)
+	_expect(game.best_medal("floor", 0) == MedalArt.GOLD and game.best_medal("yard", 1) == MedalArt.SILVER
+		and game.best_medal("floor", Truck.STARTER) == MedalArt.NONE and game.best_medal("willow_mud_lane", Truck.ROUGH_NIMBLE) == MedalArt.NONE
+		and saved.get_value("file", "medals", 0) == Dispatch.MEDAL_TABLE,
+		"A file from before the new trucks and courses loads with its medals")
 	game.queue_free()
 	await _steps(2)
 	DirAccess.remove_absolute(path)
