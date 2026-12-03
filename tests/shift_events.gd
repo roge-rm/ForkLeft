@@ -1,6 +1,7 @@
 extends SceneTree
 
-## Shift events: the roll, saving, the card line, the Rush add-on and the Fragile surprise.
+## Shift events: the roll, saving, the card line, the Rush add-on, the Fragile surprise,
+## the Blocked aisle and the Misplaced pallet.
 
 const Main := preload("res://scenes/main.tscn")
 const Career := preload("res://scripts/career.gd")
@@ -11,6 +12,7 @@ const Dispatch := preload("res://scripts/dispatch.gd")
 const Pallet := preload("res://scripts/pallet.gd")
 const PaidShift := preload("res://scripts/paid_shift.gd")
 const Truck := preload("res://scripts/truck.gd")
+const LaneGraph := preload("res://scripts/lane_graph.gd")
 
 var _failures := 0
 var _path := "user://shift-events-%d.cfg" % Time.get_ticks_usec()
@@ -25,6 +27,11 @@ func _run() -> void:
 	var events := 0
 	var rushes := 0
 	var fragiles := 0
+	var blocks := 0
+	var misplaced := 0
+	var blocked_ok := true
+	var misplaced_ok := true
+	var families := {}
 	var same := true
 	var pays_match := true
 	for seed_value: int in range(1, 31):
@@ -40,10 +47,35 @@ func _run() -> void:
 				events += 1
 				rushes += 1 if event.id == "rush" else 0
 				fragiles += 1 if event.id == "fragile" else 0
+				if event.id in ["blocked", "misplaced"]:
+					var key: String = event.id + " " + offer.family
+					families[key] = families.get(key, 0) + 1
+				var points: Array = offer.pickups + offer.drops
+				if event.id == "blocked":
+					blocks += 1
+					blocked_ok = blocked_ok and offer.family in JobBoard.BLOCKED_FAMILIES \
+						and JobBoard.site_of(offer) == JobBoard.CEDAR \
+						and not points.any(func(at: Vector3) -> bool: return LaneGraph.aisle_of(at) == event.aisle) \
+						and LaneGraph.reachable(event.aisle, offer.start, points) \
+						and LaneGraph.aisle_of(event.at) == event.aisle
+				elif event.id == "misplaced":
+					misplaced += 1
+					var pickup: Vector3 = offer.pickups[event.load]
+					var spot: Vector3 = event.at
+					var test := offer.duplicate()
+					test.pickups = offer.pickups + [spot]
+					misplaced_ok = misplaced_ok and spot not in points and spot.y == 0.0 and pickup.y == 0.0 \
+						and spot.distance_to(pickup) >= JobBoard.MISPLACED_RANGE.x \
+						and spot.distance_to(pickup) <= JobBoard.MISPLACED_RANGE.y \
+						and JobBoard._clear_positions(test) and JobBoard.site_of(offer) in [JobBoard.CEDAR, JobBoard.JUNIPER]
 				pays_match = pays_match and JobBoard.event_pays(offer) == (event.id == "rush") \
 					and not offer.get("two_crew", false)
 	var share := float(events) / offers
-	print("events %d of %d offers (%.2f), rush %d, fragile %d" % [events, offers, share, rushes, fragiles])
+	print("events %d of %d offers (%.2f), rush %d, fragile %d, blocked %d, misplaced %d"
+		% [events, offers, share, rushes, fragiles, blocks, misplaced])
+	print(families)
+	_expect(blocks > 0 and blocked_ok, "Blocked aisles roll only on Cedar floor work with another aisle open")
+	_expect(misplaced > 0 and misplaced_ok, "Misplaced pallets roll only where a free floor spot is nearby")
 	_expect(same, "The same seed and day roll the same board and events")
 	_expect(share > 0.22 and share < 0.40, "About one shift in three has an event")
 	_expect(rushes > 0 and fragiles > 0 and pays_match, "Both types roll, only Rush pays, never on two-crew shifts")
@@ -165,6 +197,8 @@ func _run() -> void:
 	_expect(receipt.get("event_label") == "Fragile load" and receipt.event_pay == 0
 		and receipt.event_note.contains("written off") and receipt.charges > 0, "The invoice notes the fragile load")
 	_close(game)
+	await _blocked_aisle()
+	await _misplaced_pallet()
 	print("shift_events: %d failures" % _failures)
 	quit(1 if _failures > 0 else 0)
 
@@ -254,3 +288,99 @@ func _expect(condition: bool, message: String) -> void:
 	if not condition:
 		_failures += 1
 		push_error(message)
+
+
+## Blocked aisle: closes after the first delivery, waits while the truck is in it, the other aisles
+## still join every pickup and drop, and the shift finishes as normal.
+func _blocked_aisle() -> void:
+	var found := _find("blocked")
+	_expect(not found.is_empty(), "A board with a Blocked aisle can be found")
+	if found.is_empty():
+		return
+	var offer: Dictionary = found.board[found.id]
+	var block: Dictionary = offer.event
+	var game := await _open(found, "f", false)
+	_expect(game.career.contract_for(found.id).event == block, "A reopened career keeps the Blocked aisle")
+	_expect(not game.hud._job_event.visible, "The card says nothing for a Blocked aisle")
+	for index: int in offer.pickups.size():
+		var route := LaneGraph.path(offer.pickups[index], offer.drops[index], block.aisle)
+		var through := route.any(func(at: Vector3) -> bool: return LaneGraph.aisle_of(at) == block.aisle)
+		_expect(not route.is_empty() and not through, "Load %d still has a route around the closed aisle" % (index + 1))
+	game.start_or_restart()
+	await _steps(3)
+	var count: int = offer.pickups.size()
+	# The truck parked on the closure line keeps the aisle open.
+	var ride: float = Truck.PROFILES[Truck.STARTER].get("ride_height", 0.407)
+	Delivery.reset_body(game.truck, block.at + Vector3(0, ride, 1.0), true)
+	await _deliver(game, 0, 1)
+	await _steps(30)
+	_expect(not game.shift.aisle_closed(), "The aisle waits while the truck is in it")
+	Delivery.reset_body(game.truck, offer.start, false, offer.get("heading", 0.0))
+	await _until(func() -> bool: return game.shift.aisle_closed(), 3.0)
+	_expect(game.shift.aisle_closed(), "The aisle closes once the truck is clear")
+	var told: Array = game.shift._notices.map(func(notice: Dictionary) -> String: return notice.text).filter(
+		func(text: String) -> bool: return text.contains(block.aisle + " aisle") and text.contains("closed"))
+	_expect(told.size() == 1, "Dispatch says which aisle is closed")
+	await _steps(3)
+	var space := game.get_world_3d().direct_space_state
+	var span: Vector2 = LaneGraph.CEDAR_AISLES[block.aisle]
+	var hit := space.intersect_ray(PhysicsRayQueryParameters3D.create(
+		Vector3(span.x + 0.3, 0.5, block.at.z + 2.0), Vector3(span.x + 0.3, 0.5, block.at.z - 2.0), 1))
+	_expect(not hit.is_empty() and hit.collider == game.shift.aisle_block, "The block closes the aisle wall to rack")
+	hit = space.intersect_ray(PhysicsRayQueryParameters3D.create(
+		Vector3(span.y - 0.3, 0.5, block.at.z + 2.0), Vector3(span.y - 0.3, 0.5, block.at.z - 2.0), 1))
+	_expect(not hit.is_empty() and hit.collider == game.shift.aisle_block, "The block reaches the rack side")
+	await _deliver(game, 1, count)
+	await _until(func() -> bool: return game.phase == Dispatch.Phase.FINISHED, 20.0)
+	var receipt := game.career.pending_invoice()
+	var quote := Economy.equipment_quote(offer, Truck.STARTER, false)
+	_expect(receipt.get("event_label") == "Blocked aisle" and receipt.get("event_pay") == 0
+		and receipt.get("event_note") == "Worked around it", "The invoice notes the Blocked aisle")
+	_expect(receipt.delivered == count and receipt.net == offer.callout + count * offer.rate + receipt.bonus
+		- quote.running - quote.transport, "A Blocked aisle pays as normal")
+	_close(game)
+	# A restart opens the aisle again.
+	game = await _start(found, "g")
+	_expect(not game.shift.aisle_closed() and game.shift.event() == block, "A restart starts with the aisle open")
+	_close(game)
+
+
+## Misplaced pallet: the load starts at the event's spot, Dispatch and a marker point to it, and
+## delivering it finishes the shift as normal. A restart puts it back in the same wrong spot.
+func _misplaced_pallet() -> void:
+	var found := _find("misplaced")
+	_expect(not found.is_empty(), "A board with a Misplaced pallet can be found")
+	if found.is_empty():
+		return
+	var offer: Dictionary = found.board[found.id]
+	var lost: Dictionary = offer.event
+	var index: int = lost.load
+	var game := await _open(found, "h", false)
+	_expect(game.career.contract_for(found.id).event == lost, "A reopened career keeps the Misplaced pallet")
+	game.start_or_restart()
+	await _steps(3)
+	var load: Pallet = game.shift.loads[index]
+	_expect(load.global_position.distance_to(lost.at) < 0.3
+		and load.global_position.distance_to(offer.pickups[index]) > 1.5, "The load starts in the wrong spot")
+	await _until(func() -> bool: return not game.shift.notice().is_empty(), 3.0)
+	var told: String = game.shift.notice().get("text", "")
+	_expect(told == "Dispatch: Load %d isn't in its bay. Look around %s." % [index + 1, lost.area],
+		"Dispatch says which load and where to look")
+	_expect(game.hud._notice_panel.visible and game.hud._notice_text.text == told, "The HUD shows it")
+	var signs := game._markers.find_children("*", "Label3D", true, false).filter(func(label: Label3D) -> bool:
+		return label.text == "LOAD %d?" % (index + 1))
+	_expect(signs.size() == 1 and Vector2(signs[0].global_position.x, signs[0].global_position.z).distance_to(
+		Vector2(lost.at.x, lost.at.z)) < 0.1, "A sign marks the misplaced load")
+	game.start_or_restart()
+	await _steps(3)
+	_expect(game.shift.loads[index].global_position.distance_to(lost.at) < 0.3, "A restart puts it in the same spot")
+	var count: int = offer.pickups.size()
+	await _deliver(game, 0, count)
+	await _until(func() -> bool: return game.phase == Dispatch.Phase.FINISHED, 20.0)
+	var receipt := game.career.pending_invoice()
+	var quote := Economy.equipment_quote(offer, Truck.STARTER, false)
+	_expect(receipt.get("event_label") == "Misplaced pallet" and receipt.get("event_pay") == 0
+		and receipt.get("event_note") == "Load %d found" % (index + 1), "The invoice notes the found load")
+	_expect(receipt.delivered == count and receipt.net == offer.callout + count * offer.rate + receipt.bonus
+		- quote.running - quote.transport, "A Misplaced pallet pays as normal")
+	_close(game)

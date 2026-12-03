@@ -16,6 +16,7 @@ const Yard := preload("res://scripts/workyard.gd")
 const Economy := preload("res://scripts/career_economy.gd")
 const Holt := preload("res://scripts/holt.gd")
 const JobBoard := preload("res://scripts/job_board.gd")
+const AisleBlock := preload("res://scripts/aisle_block.gd")
 const DEADLINE := Contracts.RECEIVING.deadline
 const DROPS := Contracts.RECEIVING.drops
 
@@ -28,6 +29,10 @@ const RUSH_TIME := 180.0
 const RUSH_WAIT := 40.0
 const RUSH_PAY := 1.25
 const FRAGILE_DELAY := 1.0
+# Blocked aisle: the aisle stays open while the truck centre is this close to the block, in metres,
+# so it never closes on the truck or its forks. Loads keep it open within LOAD_CLEAR.
+const TRUCK_CLEAR := 2.8
+const LOAD_CLEAR := 1.0
 # Warnings wait this long after the last one, so a scrape along a rack shows one notice.
 const WARNING_GAP := 4.0
 const WARNINGS := {"rack": "Watch the rack", "post": "Watch the post", "traffic": "Watch the traffic"}
@@ -53,6 +58,9 @@ var rush_index := -1
 var _rush_state := ""
 var _rush_left := 0.0
 var _fragile_told := false
+var _misplaced_told := false
+## The block across the closed aisle once a Blocked aisle event has closed it.
+var aisle_block: StaticBody3D
 var _status: Array[LoadStatus] = []
 var _settled: Array[float] = []
 var _stamped: Array[bool] = []
@@ -79,6 +87,21 @@ func event() -> Dictionary:
 func fragile_load() -> int:
 	var found := event()
 	return int(found.load) if found.get("id") == "fragile" else -1
+
+
+## The load that starts away from its marked pickup, or -1.
+func misplaced_load() -> int:
+	var found := event()
+	return int(found.load) if found.get("id") == "misplaced" else -1
+
+
+## Where a load starts: its marked pickup, or the wrong spot for a misplaced load.
+func start_at(index: int) -> Vector3:
+	return event().at if index == misplaced_load() else contract.pickups[index]
+
+
+func aisle_closed() -> bool:
+	return aisle_block != null
 
 
 ## A rush load is waiting for an answer.
@@ -148,7 +171,7 @@ func _spawn_load(index: int, active: bool) -> void:
 	if fragile_load() == index:
 		load.cargo_colour = load.cargo_colour.lerp(Color("8ea7a8"), 0.55)
 	add_child(load)
-	Delivery.reset_body(load, contract.pickups[index] + Vector3.UP * 0.002, not active)
+	Delivery.reset_body(load, start_at(index) + Vector3.UP * 0.002, not active)
 	_label_load(load, index)
 	loads.append(load)
 	_status.append(LoadStatus.WAITING)
@@ -182,7 +205,7 @@ func wake_near(at: Vector3) -> void:
 func advance(mast: Node3D, delta: float, elapsed: float) -> String:
 	_clock += delta
 	_tick_notices(delta)
-	_tick_events(delta)
+	_tick_events(delta, mast)
 	_record_losses(elapsed)
 	_update_deliveries(mast, delta)
 	if delivered == load_count():
@@ -192,10 +215,16 @@ func advance(mast: Node3D, delta: float, elapsed: float) -> String:
 	return "Time is up" if elapsed >= contract.deadline else ""
 
 
-func _tick_events(delta: float) -> void:
+func _tick_events(delta: float, mast: Node3D) -> void:
 	if fragile_load() >= 0 and not _fragile_told and _clock >= FRAGILE_DELAY:
 		_fragile_told = true
 		_post(Notice.INFO, "Dispatch: Load %d is fragile. Go easy on it." % (fragile_load() + 1))
+	if misplaced_load() >= 0 and not _misplaced_told and _clock >= FRAGILE_DELAY:
+		_misplaced_told = true
+		_post(Notice.INFO, "Dispatch: Load %d isn't in its bay. Look around %s." % [misplaced_load() + 1, event().area])
+	if event().get("id") == "blocked" and aisle_block == null and delivered >= 1 and delivered < load_count() \
+			and _block_clear(mast.get_parent().global_position):
+		close_aisle()
 	var rush := event()
 	if rush.get("id") != "rush":
 		return
@@ -207,6 +236,27 @@ func _tick_events(delta: float) -> void:
 		_rush_left -= delta
 		if _rush_left <= 0.0:
 			answer_rush(false)
+
+
+## Closes the event's aisle now. The shift only calls this once the truck and loads are clear of it.
+func close_aisle() -> void:
+	var block := event()
+	if aisle_block != null or block.get("id") != "blocked":
+		return
+	aisle_block = AisleBlock.build(self, block)
+	var cause := "A truck broke down in the %s aisle" if block.kind == "truck" else "There's a spill in the %s aisle"
+	_post(Notice.INFO, ("Dispatch: " + cause + ". It's closed, use another aisle.") % block.aisle)
+
+
+## True when neither the truck nor any load is in or next to the block's footprint.
+func _block_clear(truck_at: Vector3) -> bool:
+	var block := event()
+	var half := Vector2(block.size.x * 0.5, block.size.y * 0.5)
+	var inside := func(at: Vector3, margin: float) -> bool:
+		return absf(at.x - block.at.x) < half.x + LOAD_CLEAR and absf(at.z - block.at.z) < half.y + margin
+	if inside.call(truck_at, TRUCK_CLEAR):
+		return false
+	return not loads.any(func(load: Pallet) -> bool: return inside.call(load.global_position, LOAD_CLEAR))
 
 
 func bay_half() -> Vector2:
@@ -490,4 +540,13 @@ func _event_invoice() -> Dictionary:
 				elif _status[index] == LoadStatus.LOST:
 					note = "Load %d written off" % (index + 1)
 				return {"event_label": "Fragile load", "event_pay": 0, "event_note": note}
+		"blocked":
+			if aisle_block != null:
+				return {"event_label": "Blocked aisle", "event_pay": 0, "event_note": "Worked around it"}
+		"misplaced":
+			if _misplaced_told:
+				var index := misplaced_load()
+				var note := "Load %d found" % (index + 1) if _status[index] == LoadStatus.ACCEPTED \
+					else "Load %d not delivered" % (index + 1)
+				return {"event_label": "Misplaced pallet", "event_pay": 0, "event_note": note}
 	return {}

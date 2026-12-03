@@ -300,6 +300,13 @@ func _valid_event(offer: Dictionary) -> bool:
 				and event.drop.is_finite() and event.get("number") is String and count < 5
 		"fragile":
 			return event.get("load") is int and event.load >= 0 and event.load < count
+		"blocked":
+			return event.get("aisle") is String and event.get("kind") in ["truck", "spill"] \
+				and event.get("at") is Vector3 and event.at.is_finite() and event.get("size") is Vector2 \
+				and event.size.is_finite() and event.size.x > 0.0 and event.size.y > 0.0
+		"misplaced":
+			return event.get("load") is int and event.load >= 0 and event.load < count \
+				and event.get("at") is Vector3 and event.at.is_finite() and event.get("area") is String
 	return false
 
 

@@ -1348,6 +1348,8 @@ func _build_contract_markers() -> void:
 		ReceivingShell.mark_inbound(paint, _markers, _contract.pickups)
 	for index: int in shift.load_count():
 		_mark_load(paint, index)
+	if shift.misplaced_load() >= 0:
+		_mark_misplaced(paint, shift.misplaced_load())
 	if warehouse_contract and not _is_shop() and work_venue == null:
 		_contract_props = Node3D.new()
 		_contract_props.name = "ShiftEquipment"
@@ -1401,6 +1403,13 @@ func _mark_load(paint: Kit.Builder, index: int) -> void:
 		_markers.add_child(tag)
 	if bay.y > 0.0 and not on_apron and not wide_stock:
 		_contract_stand(bay)
+
+
+## An orange ring and sign where a misplaced load really is.
+func _mark_misplaced(paint: Kit.Builder, index: int) -> void:
+	var at := shift.start_at(index) * Vector3(1, 0, 1)
+	paint.ring(at + Vector3.UP * 0.022, 1.0, 0.08, Kit.TIP)
+	_sign("LOAD %d?" % (index + 1), at + Vector3.UP * 1.9, Kit.TIP)
 
 
 func _warehouse_slot(paint: Kit.Builder, at: Vector3, half: Vector2, approach: Vector3, number: String) -> void:

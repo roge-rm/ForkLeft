@@ -6,6 +6,7 @@ const Venues := preload("res://scripts/venue_catalogue.gd")
 const Truck := preload("res://scripts/truck.gd")
 const Clients := preload("res://scripts/clients.gd")
 const Holt := preload("res://scripts/holt.gd")
+const LaneGraph := preload("res://scripts/lane_graph.gd")
 
 const VERSION := 1
 const SIZE := 5
@@ -27,11 +28,18 @@ const EVENT_CHANCE := 0.38
 const EVENTS := [
 	{"id": "rush", "weight": 3, "pays": true},
 	{"id": "fragile", "weight": 2, "pays": false},
+	{"id": "blocked", "weight": 2, "pays": false},
+	{"id": "misplaced", "weight": 2, "pays": false},
 ]
 const RUSH_FAMILIES := ["morning_receiving", "floor_returns", "packing_transfer", "dock_staging",
 	"outbound_resort", "yard_outbound", "gate_collection", "yard_sort", "shed_resort"]
 const FRAGILE_DAMAGE_SPEED := 1.7
 const FRAGILE_BLOCKED := ["container", "glass"]
+# Blocked aisle: Cedar floor work that crosses the rack block, so another aisle stays open.
+const BLOCKED_FAMILIES := ["morning_receiving", "floor_returns", "packing_transfer", "dock_staging",
+	"cedar_route", "shelf_top_up", "shelf_rotation", "glass_stock"]
+# Misplaced pallet: the load waits in a free floor spot this far from its marked one, in metres.
+const MISPLACED_RANGE := Vector2(2.0, 9.0)
 
 # Floor positions are grouped by work area. The first row is Cedar's inbound door.
 const CEDAR_NORTH := [
@@ -282,7 +290,89 @@ static func _event_for(id: String, offer: Dictionary, picker: RandomNumberGenera
 					or offer.get("cargo_kind", "") in Pallet.INDUSTRIAL:
 				return {}
 			return {"id": id, "load": picker.randi_range(0, offer.pickups.size() - 1)}
+		"blocked":
+			return _blocked_event(offer, picker)
+		"misplaced":
+			return _misplaced_event(offer, picker)
 	return {}
+
+
+## One Cedar aisle closes partway through. Only aisles with no pickup or drop in them, and only
+## where the lane graph still joins the start to every pickup and drop.
+static func _blocked_event(offer: Dictionary, picker: RandomNumberGenerator) -> Dictionary:
+	if offer.get("family", "") not in BLOCKED_FAMILIES or site_of(offer) != CEDAR \
+			or offer.get("high_bay", false) or offer.get("dock_check_in", false):
+		return {}
+	var points: Array = offer.pickups + offer.drops
+	if not points.any(func(at: Vector3) -> bool: return at.z < -0.5) \
+			or not points.any(func(at: Vector3) -> bool: return at.z > -0.5):
+		return {}
+	var open := []
+	for aisle: String in LaneGraph.CEDAR_AISLES:
+		if offer.has("closure") and LaneGraph.aisle_of(Vector3(offer.closure.x, 0, -5.0)) == aisle:
+			continue
+		if points.any(func(at: Vector3) -> bool: return LaneGraph.aisle_of(at) == aisle):
+			continue
+		if LaneGraph.reachable(aisle, offer.get("start", Vector3(0, 0, 2.65)), points):
+			open.append(aisle)
+	if open.is_empty():
+		return {}
+	var aisle: String = open[picker.randi_range(0, open.size() - 1)]
+	var z: float = LaneGraph.CLOSURE_Z[picker.randi_range(0, LaneGraph.CLOSURE_Z.size() - 1)]
+	var kind := "truck" if picker.randi_range(0, 1) == 0 else "spill"
+	var span: Vector2 = LaneGraph.CEDAR_AISLES[aisle]
+	return {"id": "blocked", "aisle": aisle, "kind": kind, "at": Vector3((span.x + span.y) * 0.5, 0, z),
+		"size": Vector2(span.y - span.x, LaneGraph.CLOSURE_DEPTH)}
+
+
+## One floor pickup starts in a free floor spot nearby instead of its marked one.
+static func _misplaced_event(offer: Dictionary, picker: RandomNumberGenerator) -> Dictionary:
+	if site_of(offer) not in [CEDAR, JUNIPER] or offer.get("high_bay", false) or offer.get("dock_check_in", false) \
+			or offer.get("rough_yard", false):
+		return {}
+	var count: int = offer.pickups.size()
+	var first := picker.randi_range(0, count - 1)
+	var choice := picker.randf()
+	for step: int in count:
+		var index := (first + step) % count
+		var pickup: Vector3 = offer.pickups[index]
+		if pickup.y != 0.0:
+			continue
+		var spots := _free_spots(offer, pickup)
+		if not spots.is_empty():
+			var at: Vector3 = spots[mini(int(choice * spots.size()), spots.size() - 1)]
+			return {"id": "misplaced", "load": index, "at": at, "area": area_name(at)}
+	return {}
+
+
+## Floor spots from the site rows near the given pickup that nothing uses and that keep the bays clear.
+static func _free_spots(offer: Dictionary, pickup: Vector3) -> Array:
+	var taken: Array = offer.pickups + offer.drops
+	var spots := []
+	for at: Vector3 in CEDAR_NORTH + CEDAR_SOUTH + JUNIPER_NORTH + JUNIPER_SOUTH:
+		var distance := Vector2(at.x, at.z).distance_to(Vector2(pickup.x, pickup.z))
+		if at in taken or distance < MISPLACED_RANGE.x or distance > MISPLACED_RANGE.y \
+				or (at.z < 0.0) != (pickup.z < 0.0):
+			continue
+		var test := offer.duplicate()
+		test.pickups = offer.pickups + [at]
+		if _clear_positions(test):
+			spots.append(at)
+	return spots
+
+
+## A plain name for where a floor spot is, for Dispatch's radio messages.
+static func area_name(at: Vector3) -> String:
+	if absf(at.x - 30.0) < 10.0:
+		var row := "north" if at.z < 0.0 else "south"
+		var end := "west" if at.x < 29.0 else ("east" if at.x > 31.0 else "middle")
+		return "the %s end of the %s rows" % [end, row]
+	if at.z < -11.0:
+		return "the inbound doors"
+	if at.z < 0.0:
+		var aisle := LaneGraph.aisle_of(at)
+		return "the %s aisle" % aisle if not aisle.is_empty() else "the north side"
+	return "the west outbound bays" if at.x < -4.0 else ("the east outbound bays" if at.x > 4.0 else "the middle outbound bays")
 
 
 ## An extra load on the same floor: a free pickup and bay from the rows the offer already uses.
