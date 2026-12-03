@@ -131,6 +131,14 @@ func dress(profile: Dictionary) -> void:
 	_shape(profile, shown)
 
 
+## Workwear in a firm's own colour, after dress().
+func recolour(workwear: Color) -> void:
+	if _materials.has("workwear"):
+		_materials.workwear.albedo_color = workwear
+	if _materials.has("trousers"):
+		_materials.trousers.albedo_color = workwear.darkened(0.36)
+
+
 ## Seated or standing in truck profile `truck`, hands on its wheel and controls.
 func seat(truck: int) -> void:
 	_seat = truck

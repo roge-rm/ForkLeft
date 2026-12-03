@@ -13,6 +13,7 @@ const Contracts := preload("res://scripts/contracts.gd")
 const TransferApron := preload("res://art/kit/transfer_apron.gd")
 const Yard := preload("res://scripts/workyard.gd")
 const Economy := preload("res://scripts/career_economy.gd")
+const Holt := preload("res://scripts/holt.gd")
 const DEADLINE := Contracts.RECEIVING.deadline
 const DROPS := Contracts.RECEIVING.drops
 
@@ -326,7 +327,8 @@ func objective(truck: RigidBody3D, _elapsed: float) -> String:
 	return "Pick up Load %d" % (nearest + 1)
 
 
-func settle(reason: String, elapsed: float, mast: Node3D) -> void:
+## Holt is Holt Lifting's clean loads and finish time on a two-crew shift, or empty.
+func settle(reason: String, elapsed: float, mast: Node3D, holt := {}) -> void:
 	_record_losses(elapsed)
 	_update_deliveries(mast, 0.0)
 	var labour := delivered * int(contract.rate)
@@ -337,15 +339,22 @@ func settle(reason: String, elapsed: float, mast: Node3D) -> void:
 		if contract.get("dock_check_in", false) and mast.get_parent().profile_index == Truck.STAND_UP:
 			turn_credit = 90 if not quote.is_empty() else Contracts.DOCK_TURN_CREDIT
 	var charges := _written_off.size() * int(contract.loss)
+	var crew := ""
+	var crew_bonus := 0
+	if contract.get("two_crew", false):
+		crew = Holt.result(delivered, elapsed, int(holt.get("loads", 0)), float(holt.get("time", 0.0)))
+		crew_bonus = int(contract.get("crew_bonus", 0)) if crew == Holt.WON else 0
 	invoice = {
 		"reason": reason, "delivered": delivered, "total": load_count(), "labour": labour,
-		"bonus": bonus, "charges": charges, "net": labour + bonus + turn_credit - charges,
+		"bonus": bonus, "charges": charges, "net": labour + bonus + turn_credit + crew_bonus - charges,
 		"losses": _written_off.duplicate(),
 	}
+	if not crew.is_empty():
+		invoice.merge({"crew": crew, "crew_bonus": crew_bonus, "holt_loads": int(holt.get("loads", 0))})
 	if Economy.graded(contract):
 		invoice.merge({"stars": stars, "time": elapsed, "target": contract.target})
 	if not quote.is_empty():
-		invoice.merge(Economy.settlement(contract, quote, delivered, bonus, turn_credit, charges), true)
+		invoice.merge(Economy.settlement(contract, quote, delivered, bonus, turn_credit, charges, crew_bonus), true)
 	if turn_credit > 0:
 		invoice["turn_credit"] = turn_credit
 	for load: Pallet in loads:

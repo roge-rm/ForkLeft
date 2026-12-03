@@ -201,11 +201,13 @@ func _simulate(strategy: String, seed_value: int) -> void:
 		var bonus: int = offer.grade_bonus[grade]
 		_count_stars(strategy, grade)
 		var charges: int = offer.loss * lost
-		var expected := Economy.settlement(offer, quote, count - lost, bonus, 0, charges)
+		# Holt's pace is set from the target time, so a three-star run wins a two-crew shift.
+		var crew_bonus: int = offer.get("crew_bonus", 0) if offer.get("two_crew", false) and grade == 3 else 0
+		var expected := Economy.settlement(offer, quote, count - lost, bonus, 0, charges, crew_bonus)
 		var cash := game.cash()
 		if game.accept(selected, true) != OK or game.cash() != cash - quote.rental \
 				or game.settle(selected, day, {"delivered": count - lost, "total": count, "charges": charges,
-				"bonus": bonus, "reason": "Clocked out", "losses": [], "stars": grade}) != OK \
+				"bonus": bonus, "reason": "Clocked out", "losses": [], "stars": grade, "crew_bonus": crew_bonus}) != OK \
 				or game.cash() != cash + expected.net or game.acknowledge_invoice() != OK:
 			invalid += 1
 			break

@@ -17,6 +17,8 @@ const TARGET_SCALE := 0.85
 const TARGET_DEADLINE_MARGIN := 0.2
 # Priority work from clients at standing 3 or more pays this much more.
 const PRIORITY_PAY := 1.15
+# Share of quoted gross paid for winning a two-crew shift against Holt Lifting.
+const CREW_SHARE := 0.12
 # Purchase price, first dealer day, rental per shift, running cost.
 const STOCK := {
 	Truck.STARTER: [0, 1, 0, 40],
@@ -122,6 +124,8 @@ static func price_offer(offer: Dictionary) -> void:
 	offer.grade_bonus = GRADE_SHARE.map(func(share: float) -> int: return roundi(quoted * share))
 	offer.bonus_rate = 0
 	offer.bonus_cap = offer.grade_bonus[3]
+	if offer.get("two_crew", false):
+		offer.crew_bonus = roundi(quoted * CREW_SHARE / 10.0) * 10
 	# A write-off loses both labour and stock value. Cap total exposure per shift.
 	offer.loss = mini(roundi(offer.rate * (0.55 if offer.has("damage_speed") else 0.40)),
 		maxi(0, (callout + 400 - transport) / count))
@@ -187,11 +191,13 @@ static func equipment_quote(offer: Dictionary, profile: int, rented: bool) -> Di
 	}
 
 
-static func settlement(offer: Dictionary, quote: Dictionary, delivered: int, bonus: int, dock_credit: int, charges: int) -> Dictionary:
+## Crew bonus is the two-crew win line, frozen with the offer.
+static func settlement(offer: Dictionary, quote: Dictionary, delivered: int, bonus: int, dock_credit: int, charges: int,
+		crew_bonus := 0) -> Dictionary:
 	var labour := delivered * int(offer.rate)
 	var callout: int = offer.callout if delivered > 0 or charges > 0 else 0
 	return {
 		"labour": labour, "callout": callout, "running": quote.running,
 		"transport": quote.transport, "rental": quote.rental,
-		"net": callout + labour + bonus + dock_credit - charges - quote.running - quote.transport - quote.rental,
+		"net": callout + labour + bonus + dock_credit + crew_bonus - charges - quote.running - quote.transport - quote.rental,
 	}

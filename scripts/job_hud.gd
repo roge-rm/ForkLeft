@@ -32,6 +32,7 @@ const PaidShift := preload("res://scripts/paid_shift.gd")
 const GradeStars := preload("res://scripts/grade_stars.gd")
 const MedalArt := preload("res://scripts/medal_art.gd")
 const Clients := preload("res://scripts/clients.gd")
+const Holt := preload("res://scripts/holt.gd")
 const StandingPips := preload("res://scripts/standing_pips.gd")
 const DISPATCH_ART := preload("res://art/menu/dispatch-office.jpg")
 const FIRST_LESSON := 3
@@ -45,6 +46,8 @@ const TEXT_COLOUR := Color(1.0, 0.97, 0.90)
 const BOARD_MUTED := Color("BECBD3")
 const BOARD_ACCENT := Color("F0C747")
 const BOARD_CARD := Color("273C4C")
+# Holt Lifting's green, lightened to read on the board card.
+const HOLT_TEXT := Color("9CD3A8")
 const NOTICE_COLOURS: Array[Color] = [Color("F0C747"), Color("EE9F32"), Color("E2553F"), Color("7FB6E3")]
 const PROMPT_COLOUR := Color("E8B923")
 # Wide enough for Job board, Clients, Dealer and Main menu in one row.
@@ -103,6 +106,7 @@ var _lobby_summary: Label
 var _job_board: Button
 var _job_standing: StandingPips
 var _job_priority: Label
+var _job_holt: Label
 var _clients_button: Button
 var _clients_panel: VBoxContainer
 var _clients_summary: Label
@@ -350,6 +354,8 @@ func _build_job_board(parent: Control) -> void:
 	_job_best_stars = GradeStars.new(16.0)
 	_job_best.add_child(_job_best_stars)
 	_job_best.hide()
+	_job_holt = _board_label(details, 15, HOLT_TEXT)
+	_job_holt.hide()
 	_job_load = _board_label(details, 16, TEXT_COLOUR)
 	var preview := _row(details)
 	preview.add_theme_constant_override("separation", 10)
@@ -627,7 +633,6 @@ func _build_clients(parent: Control) -> void:
 	_client_rows.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	_client_rows.size_flags_stretch_ratio = 1.1
 	_client_rows.add_theme_constant_override("separation", 5)
-	# The rival operator's record goes at the end of this column.
 	var history := _panel(content, BOARD_CARD)
 	history.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	history.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
@@ -663,6 +668,7 @@ func _show_clients(career: Career) -> void:
 		if career.quiet(customer):
 			next.text += "   ·   Quiet for now"
 			next.add_theme_color_override("font_color", NOTICE_COLOURS[1])
+	_show_holt(career.holt_record())
 	var newest_first := career.messages().duplicate()
 	newest_first.reverse()
 	for message: Dictionary in newest_first:
@@ -672,6 +678,30 @@ func _show_clients(career: Career) -> void:
 		_board_label(entry, 15, TEXT_COLOUR).text = message.text
 	if newest_first.is_empty():
 		_board_label(_message_rows, 15, BOARD_MUTED).text = "No messages yet."
+
+
+## Holt Lifting's record against you, at the end of the client list once you've met them.
+func _show_holt(record: Dictionary) -> void:
+	if record.values().all(func(count: int) -> bool: return count == 0):
+		return
+	var card := _panel(_client_rows, BOARD_CARD)
+	card.name = "HoltRecord"
+	var lines := _column(card)
+	lines.add_theme_constant_override("separation", 2)
+	var top := _row(lines)
+	top.add_theme_constant_override("separation", 8)
+	var title := _board_label(top, 16, HOLT_TEXT)
+	title.text = Holt.NAME
+	title.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	var tag := _board_label(top, 13, BOARD_MUTED)
+	tag.text = "Rival firm"
+	tag.autowrap_mode = TextServer.AUTOWRAP_OFF
+	_board_label(lines, 13, TEXT_COLOUR).text = "Quoted jobs   ·   You %d   ·   Holt %d" % [
+		record.quotes_won, record.quotes_lost]
+	var crews := _board_label(lines, 13, TEXT_COLOUR)
+	crews.text = "Two-crew shifts   ·   You %d   ·   Holt %d" % [record.crews_won, record.crews_lost]
+	if record.crews_tied > 0:
+		crews.text += "   ·   Tied %d" % record.crews_tied
 
 
 func _build_orientation_card(parent: Control) -> void:
@@ -1101,6 +1131,11 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 					lines.append("Rental paid at booking  " + _money(-invoice.rental))
 			if invoice.get("turn_credit", 0) > 0:
 				lines.append("Dock turn credit  " + _money(invoice.turn_credit))
+			if invoice.has("crew"):
+				var outcome: String = {Holt.WON: "You win", Holt.LOST: "Holt wins", Holt.TIED: "Tied"}.get(invoice.crew, "")
+				lines.append("Two crews  You %d · Holt %d · %s" % [delivered, invoice.holt_loads, outcome])
+				if invoice.crew_bonus > 0:
+					lines.append("Two-crew bonus  " + _money(invoice.crew_bonus))
 			if invoice.charges > 0:
 				lines.append("Stock charges  " + _money(-invoice.charges))
 				lines.append_array(PackedStringArray(invoice.losses))
@@ -1185,6 +1220,10 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 			pay += " · Regular"
 		elif available.get("priority", false):
 			pay += " · Priority"
+		if available.get("two_crew", false):
+			pay += " · Two crews"
+		elif available.get("holt_quote", false):
+			pay += " · Holt quoting"
 		if available.id == booking:
 			pay += " · Booked"
 		_set_board_offer(offer, available.name, pay, available.id == contract.id)
@@ -1198,6 +1237,9 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 	var regular: bool = contract.get("standing", false) or contract.get("regular", false)
 	_job_priority.visible = regular or contract.get("priority", false)
 	_job_priority.text = "Regular" if regular else "Priority"
+	_job_holt.visible = contract.get("two_crew", false) or contract.get("holt_quote", false)
+	_job_holt.text = "Two crews · Holt Lifting works the same site" if contract.get("two_crew", false) \
+		else "Holt Lifting is also quoting"
 	var units := "containers" if contract.get("cargo_kind") == "container" else "loads"
 	_job_load.text = "%d %s   ·   %s   ·   %d kg/load   ·   %s" % [
 		total, units, contract.freight, roundi(contract.mass), _minutes(contract.deadline)]
@@ -1219,6 +1261,8 @@ func show_career(career: Career, contract: Dictionary, status: Status, notice: S
 		_career_note.text += "\nTarget %s · 3 stars pay %s" % [_short_time(contract.target), _money(contract.grade_bonus[3])]
 	else:
 		_career_note.text += "\nClean bonus up to " + _money(contract.bonus_cap)
+	if contract.get("two_crew", false):
+		_career_note.text += "\nMore loads than Holt pays %s" % _money(contract.get("crew_bonus", 0))
 	_career_note.text += "\n%s/write-off · %s max charge" % [_money(contract.loss), _money(contract.loss * total)]
 	var record: Dictionary = career.best(contract) if Economy.graded(contract) else {}
 	_job_best.visible = not record.is_empty()

@@ -10,6 +10,7 @@ const Dispatch := preload("res://scripts/dispatch.gd")
 const Economy := preload("res://scripts/career_economy.gd")
 const HUD := preload("res://scripts/job_hud.gd")
 const Clients := preload("res://scripts/clients.gd")
+const Holt := preload("res://scripts/holt.gd")
 
 var _failures := 0
 var _path := "user://generated-career-%d.cfg" % Time.get_ticks_usec()
@@ -25,10 +26,13 @@ func _run() -> void:
 	_check_easy_days()
 	_check_standing()
 	_check_priority_boards()
+	_check_holt_boards()
+	_check_holt_takes()
 	await _play()
 	await _old_terms()
 	await _ordered_dock()
-	for path: String in [_path, _path + ".legacy", _path + ".options", _path + ".record", _path + ".easy", _path + ".standing"]:
+	for path: String in [_path, _path + ".legacy", _path + ".options", _path + ".record", _path + ".easy", _path + ".standing",
+			_path + ".holt"]:
 		DirAccess.remove_absolute(path)
 	if _failures == 0:
 		print("Generated career passed: diverse saved boards, old bookings, Dispatch, shift restart and invoice.")
@@ -351,6 +355,70 @@ func _check_priority_boards() -> void:
 	_expect(regular_days >= 50, "A client at 5 gets a standing contract slot, got %d days" % regular_days)
 	_expect(quiet_cedar > 0 and quiet_cedar < normal_cedar * 0.85,
 		"A quiet client offers less often but still offers, %d against %d" % [quiet_cedar, normal_cedar])
+
+
+func _check_holt_boards() -> void:
+	var quoting_boards := 0
+	var crews := {}
+	var seen := {}
+	var recent := []
+	for day: int in range(1, 121):
+		var board := JobBoard.generate(day, 911, [Truck.STARTER], false, seen, recent)
+		var quotes := board.values().filter(func(offer: Dictionary) -> bool: return offer.get("holt_quote", false))
+		_expect(quotes.size() <= 1 and (day >= Holt.QUOTE_DAY or quotes.is_empty()), "At most one Holt quote on day %d" % day)
+		quoting_boards += int(not quotes.is_empty())
+		for offer: Dictionary in quotes:
+			_expect(not offer.get("regular", false) and not offer.get("standing", false), "Holt never quotes regular work")
+		for offer: Dictionary in board.values():
+			if not offer.get("two_crew", false):
+				continue
+			var site := JobBoard.site_of(offer)
+			crews[site] = crews.get(site, 0) + 1
+			_expect(day >= Holt.CREW_DAY and Holt.CREW_SITES.has(site) and offer.pickups.size() == Holt.CREW_LOADS
+				and not offer.get("holt_quote", false) and not offer.has("closure"), "Two-crew offer on day %d fits Holt's rules" % day)
+			_expect(offer.id == "shift_" + JobBoard.signature(offer), "Two-crew offer has its own stable ID")
+			for at: Vector3 in offer.pickups + offer.drops:
+				for load: Dictionary in Holt.CREW_SITES[site].plan:
+					for holt_at: Vector3 in [load.pickup, load.bay]:
+						_expect(absf(at.x - holt_at.x) > 1.6 or absf(at.z - holt_at.z) > 1.4,
+							"Two-crew loads stay clear of Holt's lanes")
+	print("Holt boards: %d of 120 with a quote, two-crew offers %s" % [quoting_boards, crews])
+	_expect(quoting_boards >= 25 and quoting_boards <= 60, "Holt quotes on some boards, got %d" % quoting_boards)
+	_expect(crews.get("juniper", 0) >= 3 and crews.get("cedar", 0) >= 3, "Both two-crew sites get work")
+
+
+# Holt takes a quoted job the board closes on, without touching standing, and its client says so.
+func _check_holt_takes() -> void:
+	var path := _path + ".holt"
+	var career := Career.new(path)
+	var save := ConfigFile.new()
+	save.load(path)
+	var state: Dictionary = save.get_value("career", "state")
+	var quoted_id: String = state.offers[1]
+	var taken_id: String = state.offers[0]
+	state.board[quoted_id].holt_quote = true
+	state.board[taken_id].holt_quote = true
+	var quoted_customer: String = state.board[quoted_id].customer
+	save.set_value("career", "state", state)
+	save.save(path)
+	career = Career.new(path)
+	_expect(career.error == OK and career.contract_for(quoted_id).holt_quote, "A quoted offer saves with the board")
+	var before := career.standing(quoted_customer)
+	var offer := career.contract_for(taken_id)
+	var count: int = offer.pickups.size()
+	_expect(career.accept(taken_id, true) == OK, "Book the other quoted job")
+	_expect(career.settle(taken_id, career.day(), {"reason": "Order complete", "delivered": count, "total": count,
+		"labour": 0, "bonus": 0, "charges": 0, "net": 0, "losses": [], "stars": 2, "time": 200.0}) == OK, "Settle it")
+	var record := career.holt_record()
+	_expect(record.quotes_won == 1 and record.quotes_lost == 1, "Holt's record counts the job you took and the one it took")
+	var notes := career.todays_messages().filter(func(message: Dictionary) -> bool: return message.kind == "holt")
+	_expect(notes.size() == 1 and notes[0].from.ends_with(quoted_customer) and notes[0].text.contains("Holt Lifting"),
+		"%s mentions Holt in its next message" % quoted_customer)
+	if quoted_customer != offer.customer:
+		_expect(career.standing(quoted_customer) == before, "Losing a quote to Holt leaves standing alone")
+	career = Career.new(path)
+	_expect(career.error == OK and career.holt_record().quotes_lost == 1, "Holt's record reopens with the save")
+	print("Holt message: ", notes[0].text if not notes.is_empty() else "")
 
 
 # A 0.15.0 board priced with the per-minute bonus keeps it through booking, reopening and the invoice.

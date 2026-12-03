@@ -110,6 +110,13 @@ const TEMPLATES := {
 		"The dealer has a {truck} on the lot now. It opens up new work.",
 		"{truck} in at the dealer today, if you've got the cash.",
 	],
+	"holt": [
+		"Holt Lifting did {job} for us since you didn't pick it up. We'll still call you first.",
+		"We gave {job} to Holt Lifting. They were free and you weren't.",
+		"Holt Lifting moved the {freight} for us. Grab the next one if you want it.",
+		"Holt Lifting took {job}. No hard feelings, we just needed it done.",
+		"Holt Lifting got {job}. Their quote was fine, but we'd rather have you.",
+	],
 	"welcome": [
 		"Welcome aboard. Cedar has receiving work first thing. Take your time on the first few.",
 	],
@@ -176,8 +183,10 @@ static func valid(clients: Variant, messages: Variant) -> bool:
 
 
 ## One or two messages for the board that just opened. Shift is the receipt just settled, or empty.
+## Taken holds offers Holt Lifting took when the last board closed. The first one gets a message
+## from its client, ahead of any news.
 static func compose(day: int, seed_value: int, shift: Dictionary, contract: Dictionary, moved: Array,
-		board: Array, new_clients: Array, opened_trucks: Array) -> Array:
+		board: Array, new_clients: Array, opened_trucks: Array, taken := []) -> Array:
 	var rng := RandomNumberGenerator.new()
 	rng.seed = hash([seed_value, day, "messages"])
 	var messages := []
@@ -198,6 +207,11 @@ static func compose(day: int, seed_value: int, shift: Dictionary, contract: Dict
 	if day == 1 and shift.is_empty():
 		messages.append(_message(day, DISPATCH, TEMPLATES.welcome[0], "welcome"))
 		return messages
+	if not taken.is_empty():
+		var lost: Dictionary = taken[0]
+		messages.append(_message(day, _signed(lost.customer), _fill(_pick("holt", rng), {}, lost), "holt"))
+		if messages.size() >= 2:
+			return messages
 	var news := {}
 	if not new_clients.is_empty():
 		var offer: Dictionary = board.filter(func(item: Dictionary) -> bool:

@@ -5,6 +5,7 @@ const Pallet := preload("res://scripts/pallet.gd")
 const Venues := preload("res://scripts/venue_catalogue.gd")
 const Truck := preload("res://scripts/truck.gd")
 const Clients := preload("res://scripts/clients.gd")
+const Holt := preload("res://scripts/holt.gd")
 
 const VERSION := 1
 const SIZE := 5
@@ -136,6 +137,7 @@ static func generate(day: int, seed_value: int, fleet: Array, trusted: bool, see
 	var first_regular := regular == Contracts.CEDAR_ROUTE.customer or (regular_index == 0 and not regular_pool.is_empty())
 	var board := {}
 	var board_traits: Array = []
+	var quote_slot := Holt.quote_slot(seed_value, day, SIZE)
 	var starter_choices := 0
 	for slot: int in SIZE:
 		var pool := light
@@ -206,6 +208,16 @@ static func generate(day: int, seed_value: int, fleet: Array, trusted: bool, see
 			offer.priority = true
 		if slot >= 3 and needs_starter:
 			offer.reserve = true
+		# Holt draws use their own stream so boards without Holt work stay as they were.
+		var holt := Holt.rng(seed_value, day, slot)
+		if day >= Holt.CREW_DAY and Holt.can_crew(offer, site_of(offer)) and holt.randf() < Holt.CREW_CHANCE:
+			var crew := Holt.crew_offer(offer, site_of(offer), holt)
+			crew.signature = signature(crew)
+			if _clear_positions(crew) and not seen.has(crew.signature):
+				crew.traits = _traits(crew)
+				offer = crew
+		elif slot == quote_slot and not offer.get("regular", false) and not offer.get("standing", false):
+			offer.holt_quote = true
 		if Contracts.equipment_requirement(offer, Truck.STARTER).is_empty():
 			starter_choices += 1
 		offer.id = "shift_" + offer.signature
@@ -720,6 +732,8 @@ static func signature(offer: Dictionary) -> String:
 	var canonical := original if original < reflected else reflected
 	var flags := [_handling(offer), offer.get("ordered", offer.get("dock_check_in", false)), offer.get("high_bay", false),
 		offer.get("rough_yard", false), offer.get("dock_check_in", false)]
+	if offer.get("two_crew", false):
+		flags.append("two_crew")
 	if added:
 		flags.append(offer.get("cargo_kind", ""))
 		if offer.has("load_centre"):

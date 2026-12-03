@@ -22,6 +22,7 @@ const CEDAR_CLEAN_SHIFTS := 3
 # Version 2 adds client standing and messages.
 const SAVE_VERSION := 2
 const Clients := preload("res://scripts/clients.gd")
+const Holt := preload("res://scripts/holt.gd")
 const ORIENTATION_PENDING := "pending"
 const ORIENTATION_DONE := "done"
 const Hints := preload("res://scripts/shift_hints.gd")
@@ -164,14 +165,32 @@ func _migrate_clients(state: Dictionary) -> void:
 	state.save_version = SAVE_VERSION
 
 
-func _post_messages(state: Dictionary, receipt: Dictionary, contract: Dictionary, moved: Array, met: Array) -> void:
+func _post_messages(state: Dictionary, receipt: Dictionary, contract: Dictionary, moved: Array, met: Array,
+		taken := []) -> void:
 	var trucks := []
 	for profile: int in Economy.STOCK:
 		if Economy.dealer_day(profile) == state.day and state.day > 1 and not profile in state.get("fleet", []):
 			trucks.append(Truck.PROFILES[profile].name)
 	var board: Array = state.offers.map(func(id: String) -> Dictionary: return _contract_for(state, id))
 	state.messages = Clients.post(state.get("messages", []), Clients.compose(state.day, state.get("board_seed", 0),
-		receipt, contract, moved, board, met if state.day > 1 else [], trucks))
+		receipt, contract, moved, board, met if state.day > 1 else [], trucks, taken))
+
+
+## Quoted offers on the board that is closing, other than the one you took. Holt gets them.
+func _holt_takes(state: Dictionary, taken_id: String) -> Array:
+	var record := Holt.record(state.get("holt", {}))
+	var taken := []
+	for id: String in state.offers:
+		var offer := _contract_for(state, id)
+		if not offer.get("holt_quote", false):
+			continue
+		if id == taken_id:
+			record.quotes_won += 1
+		else:
+			record.quotes_lost += 1
+			taken.append(offer)
+	state.holt = record
+	return taken
 
 
 func _price_board(state: Dictionary) -> void:
@@ -248,7 +267,9 @@ func _valid_generated(value: Variant, id: String) -> bool:
 	for field: String in ["mass", "deadline"]:
 		if not value.get(field) is float or not is_finite(value[field]) or value[field] <= 0.0:
 			return false
-	for flag: String in ["priority", "regular", "standing"]:
+	if value.has("crew_bonus") and (not value.crew_bonus is int or value.crew_bonus < 0):
+		return false
+	for flag: String in ["priority", "regular", "standing", "holt_quote", "two_crew"]:
 		if not value.get(flag, false) is bool:
 			return false
 	if value.has("terms"):
@@ -280,6 +301,7 @@ func _valid(state: Dictionary) -> bool:
 		and state.get("hints_seen", {}) is Dictionary \
 		and state.get("save_version", 1) in [1, SAVE_VERSION] \
 		and Clients.valid(state.get("clients", {}), state.get("messages", [])) \
+		and Holt.valid(state.get("holt", {})) \
 		and (not state.invoice_pending or not _contract_for(state, state.receipts.back().contract).is_empty())
 
 
@@ -476,9 +498,10 @@ func pass_day() -> Error:
 	if not can_pass_day():
 		return ERR_UNAVAILABLE
 	var next := _state.duplicate(true)
+	var taken := _holt_takes(next, "")
 	next.day += 1
 	var met := _new_board(next)
-	_post_messages(next, {}, {}, [], met)
+	_post_messages(next, {}, {}, [], met, taken)
 	return _commit(next)
 
 
@@ -565,6 +588,11 @@ func clients() -> Array:
 	return names
 
 
+## Your record against Holt Lifting: quotes won and lost, two-crew shifts won, lost and tied.
+func holt_record() -> Dictionary:
+	return Holt.record(_state.get("holt", {}))
+
+
 ## Saved messages, oldest first.
 func messages() -> Array:
 	return _state.get("messages", [])
@@ -631,7 +659,7 @@ func settle(id: String, shift_day: int, invoice: Dictionary) -> Error:
 	var booking: Dictionary = next.get("booking", {})
 	if not booking.is_empty():
 		receipt.merge(Economy.settlement(contract, booking, receipt.delivered, receipt.bonus,
-			receipt.get("turn_credit", 0), receipt.charges), true)
+			receipt.get("turn_credit", 0), receipt.charges, receipt.get("crew_bonus", 0)), true)
 	next.erase("booking")
 	if Economy.graded(contract) and receipt.get("stars") is int and receipt.get("time") is float:
 		_record_best(next, contract, receipt)
@@ -639,6 +667,9 @@ func settle(id: String, shift_day: int, invoice: Dictionary) -> Error:
 	if next.get("save_version", 1) < SAVE_VERSION:
 		_migrate_clients(next)
 	next.receipts.append(receipt)
+	var taken := _holt_takes(next, id)
+	if receipt.get("crew", "") in [Holt.WON, Holt.LOST, Holt.TIED]:
+		next.holt["crews_" + str(receipt.crew)] += 1
 	next.day += 1
 	next.cash += int(receipt.net) + int(booking.get("rental", 0))
 	var moved := Clients.apply(next.clients, receipt.customer, Clients.change(receipt), next.day)
@@ -646,7 +677,7 @@ func settle(id: String, shift_day: int, invoice: Dictionary) -> Error:
 	if moved[0] < Clients.REGULAR and moved[1] == Clients.REGULAR:
 		receipt.standing_earned = true
 	var met := _new_board(next)
-	_post_messages(next, receipt, contract, moved, met)
+	_post_messages(next, receipt, contract, moved, met, taken)
 	next.accepted = ""
 	next.invoice_pending = true
 	return _commit(next)

@@ -12,6 +12,8 @@ const TimberYard := preload("res://scripts/timber_yard.gd")
 const Yard := preload("res://scripts/workyard.gd")
 const MachineShop := preload("res://scripts/machine_shop.gd")
 const Rival := preload("res://scripts/rival.gd")
+const Holt := preload("res://scripts/holt.gd")
+const JobBoard := preload("res://scripts/job_board.gd")
 const Truck := preload("res://scripts/truck.gd")
 const JobHUD := preload("res://scripts/job_hud.gd")
 const WorkRadio := preload("res://scripts/work_radio.gd")
@@ -117,6 +119,8 @@ var yard: Yard
 var timber_yard: TimberYard
 var shop: MachineShop
 var rival: Rival
+## Holt Lifting's truck on a two-crew shift, or null.
+var holt: Rival
 var shift: PaidShift
 var work_venue: WorkVenue
 var _crossing_wait := false
@@ -975,6 +979,32 @@ func _reset_layout(start_now: bool) -> void:
 		yard.crossing.reset(in_yard and start_now)
 		if rival != null:
 			rival.reset(in_yard and start_now)
+	_reset_holt(start_now)
+
+
+func _reset_holt(start_now: bool) -> void:
+	var crew: bool = job_index == JobHUD.PAID_SHIFT and _contract.get("two_crew", false)
+	var site := JobBoard.site_of(_contract)
+	if holt != null and (not crew or holt.get_meta("site") != site):
+		remove_child(holt)
+		holt.queue_free()
+		holt = null
+	if not crew:
+		return
+	if holt == null:
+		var layout: Dictionary = Holt.CREW_SITES[site]
+		holt = Rival.new()
+		holt.name = "Holt"
+		holt.crew = true
+		holt.time_limit = INF
+		holt.start = layout.start
+		holt.plan = layout.plan.duplicate(true)
+		holt.blocker = truck
+		holt.crossing = yard.crossing if _is_paid_yard() else null
+		holt.set_meta("site", site)
+		add_child(holt)
+	holt.pause = Holt.pause(_contract, site)
+	holt.reset(start_now)
 
 
 func _is_yard() -> bool:
@@ -1110,7 +1140,11 @@ func _clock_out_shift() -> void:
 
 func _finish_shift(reason: String) -> void:
 	_board_after_stamp()
-	shift.settle(reason, elapsed, mast)
+	var holt_result := {}
+	if holt != null:
+		holt.halt()
+		holt_result = {"loads": holt.delivered, "time": holt.finish_time}
+	shift.settle(reason, elapsed, mast, holt_result)
 	if _is_paid_yard():
 		yard.crossing.halt()
 	_save_settlement()
@@ -1170,6 +1204,8 @@ func _update_hud() -> void:
 			shift_objective = "Orientation"
 		if _crossing_wait and phase == Phase.RUNNING:
 			shift_objective = "Pedestrian crossing · Wait"
+		if holt != null and phase == Phase.RUNNING and _orientation == null:
+			shift_objective += "   ·   Holt %d/%d" % [holt.delivered, holt.plan.size()]
 		if _is_paid_yard() and phase == Phase.RUNNING \
 				and yard.crossing.contract_warning_at(truck.position, truck.linear_velocity):
 			shift_objective = "Cross traffic · Wait"
