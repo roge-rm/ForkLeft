@@ -1,8 +1,11 @@
 # ForkLeft
 
-ForkLeft is a forklift game for Android phones, played in landscape. Drive the truck, lift and tilt the mast yourself and move real pallets that can slide off, tip over and break. Racks fall when you hit them, and loads that go over too far take the truck with them.
+ForkLeft is a forklift simulation game for Android. Work through a career as an independent lift truck operator, starting with a basic forklift and working your way up. There are 10 different trucks to choose from (unlocked as you go), working on 12 different work sites. See below for more details on both.
 
-Start a career with a small electric truck and one warehouse, take jobs from Dispatch and work up to twelve worksites and ten trucks. There are also Time trials and Practice lessons. It needs Android 7.0 or newer.
+Please open an issue here to report any problems you have or join [my discord](https://discord.gg/9Wun47jGC6) and chat about it in the #forkleft channel.
+
+Enjoy!
+Dan
 
 ---
 
@@ -175,4 +178,4 @@ ForkLeft is free software under the GNU General Public License, version 3 or lat
 
 Copyright © 2026 Dan Hunke.
 
-It uses the [Godot Engine](https://godotengine.org), under the MIT licence. The music is mine, isn't covered by the GPL and isn't in this repo. It's included in the release APKs. See [CREDITS](audio/music/CREDITS.md).
+It uses the [Godot Engine](https://godotengine.org), under the MIT licence. 
