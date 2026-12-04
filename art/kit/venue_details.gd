@@ -4,6 +4,7 @@ const Kit := preload("res://art/kit/service_kit.gd")
 const Pieces := preload("res://art/kit/pieces.gd")
 const Timber := preload("res://art/kit/timber.gd")
 const Venues := preload("res://scripts/venue_catalogue.gd")
+const Planting := preload("res://art/kit/site_planting.gd")
 
 const GALVANISED := Color("a8b0b3")
 const RUBBER := Color("4f5451")
@@ -34,6 +35,7 @@ static func build(site: Node3D, venue: String, paint: Kit.Builder, accent: Color
 		_:
 			return
 	art.build(site, "VenueDetails")
+	Planting.build(site, venue)
 
 
 static func _produce(art: Kit.Builder, paint: Kit.Builder, accent: Color) -> void:
@@ -89,32 +91,11 @@ static func _lumber(art: Kit.Builder, paint: Kit.Builder, accent: Color) -> void
 			art.box(Vector3(side * 4.33, 3.10, z), Vector3(0.36, 0.075, 0.38), Kit.STEEL)
 		paint.stripe(Vector3(side * 3.82, 0.009, -11.83), Vector3(side * 3.82, 0.009, 11.75), 0.057, Color("d8c191"), 0.003)
 	art.box(Vector3(0, 5.68, 0), Vector3(0.24, 0.10, 26.90), accent.darkened(0.14))
-	for z: float in [-27.0, -13.8, 3.6, 15.8, 27.0, 35.3]:
-		_tree_group(art, Vector3(-26, -0.30, z), 6.7 + 1.2 * sin(z))
-		_tree_group(art, Vector3(32, -0.30, z + 2.5), 7.0 + 1.6 * cos(z))
-	for x: float in [-17.0, -10.2, 10.4, 18.8]:
-		_tree_group(art, Vector3(x, -0.30, 40.1), 6.7 + 0.9 * sin(x))
-		_tree_group(art, Vector3(x + 1.9, -0.30, -39.0), 6.9 + 1.1 * cos(x))
 	for z: float in [-9.4, -3.1, 3.1, 9.4]:
 		art.box(Vector3(0, 4.42, z), Vector3(2.30, 0.10, 0.22), Kit.MAST)
 		art.box(Vector3(0, 4.36, z), Vector3(2.16, 0.03, 0.15), Kit.IVORY)
 	for z: float in [-2.78, 1.28]:
 		paint.box(Vector3(6.95, 0.009, z), Vector3(0.60, 0.004, 0.23), Color("a38c67"))
-
-
-static func _tree_group(art: Kit.Builder, at: Vector3, height: float) -> void:
-	var leaf := SphereMesh.new()
-	leaf.radius = 1.0
-	leaf.height = 2.0
-	leaf.radial_segments = 7
-	leaf.rings = 4
-	for index: int in 3:
-		var h := height * (0.78 + index * 0.11)
-		var root := at + Vector3((index - 1) * 2.2, 0, sin(index * 3.8) * 1.4)
-		art.cylinder(root + Vector3.UP * h * 0.26, 0.115, h * 0.52, Color("655e51"),
-			0.0, Basis.IDENTITY, 6)
-		var crown := Basis.from_scale(Vector3(h * 0.26, h * 0.35, h * 0.26))
-		art.add(leaf, Transform3D(crown, root + Vector3.UP * h * 0.65), Color("647059").lightened(index * 0.03))
 
 
 static func _freezer(art: Kit.Builder, accent: Color) -> void:
@@ -307,7 +288,6 @@ static func _steel_horizon(art: Kit.Builder) -> void:
 		art.box(at + Vector3(1.71, height + 0.43, -1.17), Vector3(3.6, 0.65, 4.8), cladding.darkened(0.18))
 		for x: float in [-3.32, 0.0, 3.32]:
 			art.box(at + Vector3(x, height - 0.74, 5.86), Vector3(2.64, 0.42, 0.053), FILTER)
-		_tree_group(art, at + Vector3(signf(at.x) * 7.4, 0, 6.45), height + 0.80)
 
 
 static func coil_cradle(art: Kit.Builder, base: Vector3, stocked: bool) -> void:
