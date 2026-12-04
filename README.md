@@ -13,20 +13,20 @@ Dan
 
 <table>
   <tr>
-    <td align="center"><img src="screenshots/warehouse.png" width="400" height="180" alt="First-person view carrying cartons through the racks at Cedar Wholesale"></td>
-    <td align="center"><img src="screenshots/reach.png" width="400" height="180" alt="First-person view lining up the Reach Truck with the top shelf at Northline Cold Storage"></td>
+    <td align="center"><img src="screenshots/warehouse.png" width="400" height="180" alt="First-person view of a carton pallet between the racks at Cedar Wholesale"><br>Handle carton pallets in Cedar’s narrow aisles</td>
+    <td align="center"><img src="screenshots/alder.png" width="400" height="180" alt="First-person view lining up adjustable forks with a stillage at Alder Machine Works"><br>Shift and space the forks for Alder’s offset pockets</td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/containers.png" width="400" height="180" alt="First-person view of the spreader locked onto a container at Port Mason"></td>
-    <td align="center"><img src="screenshots/night.png" width="400" height="180" alt="First-person view of a rainy night shift at Juniper Freight"></td>
+    <td align="center"><img src="screenshots/reach.png" width="400" height="180" alt="Third-person view of the Reach Truck with its mast raised to the top rack at Northline Cold Storage"><br>Extend the forks to Northline’s 4.10 m shelf</td>
+    <td align="center"><img src="screenshots/trial.png" width="400" height="180" alt="First-person view waiting for a worker on the Pine Market pedestrian crossing"><br>Wait for staff at the Pine Market crossing</td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/job-board.png" width="400" height="180" alt="The Job board with a Riverbend contract open"></td>
-    <td align="center"><img src="screenshots/trial.png" width="400" height="180" alt="First-person view of the Pine Market crossing time trial"></td>
+    <td align="center"><img src="screenshots/containers.png" width="400" height="180" alt="First-person view of the yellow spreader with the lock button showing Locked at Port Mason"><br>Lock the spreader onto a container</td>
+    <td align="center"><img src="screenshots/port-stack.png" width="400" height="180" alt="Third-person view of the container handler holding an empty container above stack S1"><br>Line up the container over stack S1</td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/dealer.png" width="400" height="180" alt="Trucks and upgrades at the Dealer"></td>
-    <td align="center"><img src="screenshots/invoice.png" width="400" height="180" alt="The completed shift invoice from Cedar Wholesale"></td>
+    <td align="center"><img src="screenshots/night.png" width="400" height="180" alt="First-person view of the headlights and blue spot lighting the wet yard at Juniper Freight"><br>Use the truck lights on a rainy night at Juniper</td>
+    <td align="center"><img src="screenshots/job-board.png" width="400" height="180" alt="The job board showing the freight, truck and night premium for a Riverbend contract"><br>Check the load, truck and pay before booking a shift</td>
   </tr>
 </table>
 
