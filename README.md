@@ -4,6 +4,8 @@ ForkLeft is a forklift simulation game for Android. Work through a career as an 
 
 Please open an issue here to report any problems you have or join [my discord](https://discord.gg/9Wun47jGC6) and chat about it in the #forkleft channel.
 
+Please note: this is in no way intended to train you on how to use a fork lift and this game does not it any way translate to skills in real life.
+
 Enjoy!
 Dan
 
