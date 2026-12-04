@@ -31,7 +31,7 @@ var length := 0.0
 var incidents := 0
 ## "" before the walk, "walking", then "done".
 var state := ""
-var inspector: Node3D
+var inspector: Inspector
 var _next := 1
 var _line := Vector3.ZERO
 var _aside := 0.0
@@ -102,7 +102,7 @@ static func stop_range(truck: Node) -> float:
 func _move(delta: float, gap: Vector3, stop_at: float) -> void:
 	var lane: Vector3 = route[_next] - _line
 	var side := Vector3(-lane.z, 0, lane.x).normalized()
-	var walked := 0.0
+	var before := inspector.position
 	if gap.length() < stop_at:
 		# Stand still and step off the line, away from the truck.
 		var away := -signf(gap.dot(side)) if absf(gap.dot(side)) > 0.05 else 1.0
@@ -111,19 +111,17 @@ func _move(delta: float, gap: Vector3, stop_at: float) -> void:
 	elif absf(_aside) > 0.01:
 		# Back onto the line before walking on, so corners never cut through a rack.
 		_aside = move_toward(_aside, 0.0, ASIDE_SPEED * delta)
-		walked = ASIDE_SPEED * delta
 		_face(-side * signf(_aside), delta * 6.0)
 	else:
 		_aside = 0.0
 		var step := minf(WALK_SPEED * delta, lane.length())
 		_line += lane.normalized() * step if lane.length() > 0.0 else Vector3.ZERO
-		walked = step
 		if _line.distance_to(route[_next]) < 0.01:
 			_line = route[_next]
 			_next = (_next + 1) % route.size()
 		_face(lane, delta * 8.0)
 	inspector.position = _line + side * _aside
-	inspector.walk(walked)
+	inspector.walk(inspector.basis.inverse() * (inspector.position - before), delta)
 
 
 func _face(direction: Vector3, weight: float) -> void:

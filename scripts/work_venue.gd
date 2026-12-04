@@ -8,6 +8,7 @@ const Pallet := preload("res://scripts/pallet.gd")
 const Props := preload("res://scripts/scenery_props.gd")
 const Details := preload("res://art/kit/venue_details.gd")
 const PortMason := preload("res://art/kit/port_mason.gd")
+const Operator := preload("res://art/kit/operator_art.gd")
 
 var venue: String
 var contract: Dictionary
@@ -15,10 +16,8 @@ var equipment: Node3D
 var _accent: Color
 var _art := Kit.Builder.new()
 var _paint := Kit.Builder.new()
-var _walker: Node3D
-var _legs: Array[Node3D] = []
+var _walker: Operator
 var _walking_to := 8.2
-var _walk_time := 0.0
 var _waiting := 0.0
 
 
@@ -59,12 +58,10 @@ func reset(active: bool) -> void:
 	Props.reset(equipment, active)
 	if _walker != null:
 		_walker.position.x = -8.2
-		_walker.rotation.y = PI * 0.5
+		_walker.rotation.y = -PI * 0.5
 		_walking_to = 8.2
 		_waiting = 5.0
-		_walk_time = 0.0
-		for leg: Node3D in _legs:
-			leg.rotation.x = 0.0
+		_walker.reset_walk()
 		_walker.reset_physics_interpolation()
 
 
@@ -79,23 +76,20 @@ func update_crossing(delta: float, truck_at: Vector3, blue_spot := false) -> boo
 		return false
 	var at := to_local(truck_at)
 	var walking := absf(_walker.position.x) < 7.15
+	var before := _walker.position
+	var direction := signf(_walking_to - _walker.position.x)
+	_walker.rotation.y = rotate_toward(_walker.rotation.y, -direction * PI * 0.5, delta * 5.0)
 	if _waiting > 0.0:
 		_waiting -= delta
 	elif walking or not Venues.PINE_CROSSING.grow(2.7).has_point(Vector2(at.x, at.z)):
 		# Stop short if a truck crowds the footpath.
 		var give_way := 1.5 if blue_spot else 1.0
 		if absf(at.z - _walker.position.z) > 1.30 * give_way or absf(at.x - _walker.position.x) > 2.0 * give_way:
-			var direction := signf(_walking_to - _walker.position.x)
-			_walker.rotation.y = direction * PI * 0.5
 			_walker.position.x = move_toward(_walker.position.x, _walking_to, 1.28 * delta)
-			_walk_time += delta * 9.0
-			for index: int in _legs.size():
-				_legs[index].rotation.x = sin(_walk_time + PI * index) * 0.37
 		if is_equal_approx(_walker.position.x, _walking_to):
 			_waiting = 8.0
 			_walking_to = -_walking_to
-			for leg: Node3D in _legs:
-				leg.rotation.x = 0.0
+	_walker.walk_step(_walker.basis.inverse() * (_walker.position - before), delta)
 	return walking and absf(at.z - _walker.position.z) < 4.4 and absf(at.x - _walker.position.x) < 5.2
 
 
@@ -168,27 +162,12 @@ func _produce_depot() -> void:
 
 
 func _build_walker() -> void:
-	_walker = Node3D.new()
+	_walker = Operator.new()
 	_walker.name = "ProduceWorker"
 	add_child(_walker)
 	_walker.position = Vector3(-8.2, 0, 1.0)
-	var person := Kit.Builder.new()
-	person.box(Vector3(0, 1.19, 0), Vector3(0.35, 0.50, 0.22), Color("e59d42"), 0.05)
-	person.box(Vector3(0, 1.04, 0), Vector3(0.36, 0.045, 0.24), Kit.IVORY, 0.01)
-	person.cylinder(Vector3(0, 1.53, 0), 0.10, 0.19, Color("b98560"), 0.018)
-	person.cylinder(Vector3(0, 1.65, 0), 0.13, 0.06, Kit.ENAMEL, 0.014)
-	for side: float in [-1.0, 1.0]:
-		person.box(Vector3(side * 0.219, 1.12, 0), Vector3(0.090, 0.42, 0.112), Kit.INK_LIGHT, 0.02)
-		var leg := Node3D.new()
-		_walker.add_child(leg)
-		leg.position = Vector3(side * 0.101, 0.91, 0)
-		var clothes := Kit.Builder.new()
-		clothes.box(Vector3(0, -0.42, 0), Vector3(0.14, 0.79, 0.15), Kit.INK, 0.02)
-		clothes.box(Vector3(0, -0.855, 0.06), Vector3(0.154, 0.11, 0.26), Kit.MAST, 0.02)
-		clothes.build(leg, "BootAndTrouser")
-		_legs.append(leg)
-	person.build(_walker, "Workwear")
-
+	_walker.dress(Operator.normalise_profile({"skin": 2, "headwear": 1, "vest": 1}))
+	_walker.stand_worker()
 
 func _lumber_shed() -> void:
 	var blocks := Venues.obstacles(venue)

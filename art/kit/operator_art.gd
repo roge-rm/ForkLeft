@@ -35,6 +35,9 @@ const STYLES := ["Hair_Short", "Hair_Cropped", "Hair_TiedBack", "Hair_Shaved", "
 const FACIAL := ["", "Stubble", "Beard_Short", "Moustache"]
 const HEADWEAR := ["", "HardHat", "Cap"]
 const BODY_ITEMS := ["Body", "Head", "Shirt", "Trousers", "Boots", "Vest"]
+const WALK_JOINTS := ["pelvis", "spine_02", "upperarm_l", "upperarm_r", "thigh_l",
+	"calf_l", "foot_l", "thigh_r", "calf_r", "foot_r"]
+const STANCE_FRACTION := 0.58
 ## Furthest the hips slide forward and the back leans, in metres and degrees, when a
 ## smaller body reaches for the controls.
 const MAX_SLIDE := 0.08
@@ -99,8 +102,14 @@ var _looking_back := false
 ## Neck and head poses before look_back turns them.
 var _neck_rest := Quaternion.IDENTITY
 var _head_rest := Quaternion.IDENTITY
-## Leg poses before stride swings them, taken on the first stride after each pose.
-var _stride_rest := {}
+var _walk_bones := {}
+var _walk_rest := {}
+var _walk_feet := {}
+var _walk_hips := Vector3.ZERO
+var _walk_direction := Vector3.FORWARD
+var _walk_phase := 0.0
+var _walk_weight := 0.0
+var _carry_left := false
 
 
 static func read_profile(options: ConfigFile) -> Dictionary:
@@ -161,26 +170,119 @@ func tint(surface: String, colour: Color) -> void:
 		_materials[surface].albedo_color = colour
 
 
-## Swings the legs for a walking step from the standing pose. `phase` is in radians, one step
-## per half turn; `amount` 0 stands still and 1 is a full stride.
-func stride(phase: float, amount: float) -> void:
-	if _skeleton == null:
-		return
-	if _stride_rest.is_empty():
-		for bone: String in ["thigh_l", "thigh_r", "calf_l", "calf_r"]:
-			var index := _skeleton.find_bone(bone)
-			if index >= 0:
-				_stride_rest[index] = _skeleton.get_bone_pose_rotation(index)
-	for index: int in _stride_rest:
-		_skeleton.set_bone_pose_rotation(index, _stride_rest[index])
-	if amount <= 0.0 or _stride_rest.size() < 4:
-		return
+## Sets up a standing worker. Only the truck driver uses the cab's hidden head layer.
+func stand_worker(carry_left := false) -> void:
+	stand()
+	_carry_left = carry_left
+	for mesh: MeshInstance3D in _skeleton.get_children():
+		mesh.layers = 1
 	for side: float in [-1.0, 1.0]:
-		var s := "_l" if side < 0.0 else "_r"
-		var swing := sin(phase) * side * amount
-		_turn(_skeleton.find_bone("thigh" + s), Vector3.RIGHT, swing * 0.42)
-		# The knee bends as the leg comes through.
-		_turn(_skeleton.find_bone("calf" + s), Vector3.RIGHT, -maxf(cos(phase) * side, 0.0) * amount * 0.55)
+		if side < 0.0 and carry_left:
+			continue
+		var suffix := "_l" if side < 0.0 else "_r"
+		var shoulder := _global(_skeleton.find_bone("upperarm" + suffix)).origin
+		var elbow := _global(_skeleton.find_bone("lowerarm" + suffix)).origin
+		var wrist := _global(_skeleton.find_bone("hand" + suffix)).origin
+		var reach := shoulder.distance_to(elbow) + elbow.distance_to(wrist)
+		var palm := shoulder + Vector3(side * 0.055, -reach * 0.94, -0.04)
+		_reach(side, palm, Vector3.DOWN, Vector3.LEFT * side)
+	for joint: String in WALK_JOINTS:
+		var bone := _skeleton.find_bone(joint)
+		_walk_bones[joint] = bone
+		_walk_rest[bone] = _skeleton.get_bone_pose_rotation(bone)
+	for name: String in ["foot_l", "foot_r"]:
+		var foot: int = _walk_bones[name]
+		_walk_feet[foot] = _global(foot)
+	_walk_hips = _skeleton.get_bone_pose_position(_walk_bones.pelvis)
+	reset_walk()
+
+
+func reset_walk() -> void:
+	_walk_direction = Vector3.FORWARD
+	_walk_phase = 0.0
+	_walk_weight = 0.0
+	_restore_walk_pose()
+
+
+## Advance the foot cycle by the distance covered since the last physics tick.
+## `motion` is in the worker's local frame, including sideways steps.
+func walk_step(motion: Vector3, delta: float) -> void:
+	var distance := motion.length()
+	var moving := distance > 0.00001
+	if not moving and _walk_weight <= 0.0:
+		return
+	if moving:
+		var heading := motion / distance
+		_walk_direction = _walk_direction.lerp(heading, minf(1.0, delta * 14.0)) if _walk_weight > 0.0 else heading
+	var direction := _walk_direction.normalized()
+	var sideways := absf(direction.x)
+	var stride_length := lerpf(1.16, 0.84, sideways)
+	_walk_phase = fposmod(_walk_phase + distance / stride_length, 1.0)
+	_walk_weight = move_toward(_walk_weight, 1.0 if moving else 0.0, delta * 7.0)
+	_restore_walk_pose()
+	if _walk_weight <= 0.0:
+		return
+	var sway := sin(_walk_phase * TAU)
+	var rise := sin(_walk_phase * TAU * 2.0)
+	var hips := Vector3(-sway * 0.022, -0.051 + rise * 0.015, 0) * _walk_weight
+	_skeleton.set_bone_pose_position(_walk_bones.pelvis, _walk_hips + hips)
+	_turn(_walk_bones.spine_02, Vector3.UP, sway * 0.11 * _walk_weight * (1.0 - sideways))
+	for side: float in [-1.0, 1.0]:
+		var suffix := "_l" if side < 0.0 else "_r"
+		var phase := fposmod(_walk_phase + (0.5 if side > 0.0 else 0.0), 1.0)
+		_walk_foot(suffix, direction, stride_length, phase)
+		if side > 0.0 or not _carry_left:
+			var arm := cos(phase * TAU) * _walk_weight * (0.19 if _carry_left else 0.30)
+			_turn(_walk_bones["upperarm" + suffix], Vector3.RIGHT, arm * direction.z)
+			_turn(_walk_bones["upperarm" + suffix], Vector3.BACK, arm * direction.x * 0.5)
+
+
+func _restore_walk_pose() -> void:
+	if _walk_bones.is_empty():
+		return
+	for bone: int in _walk_rest:
+		_skeleton.set_bone_pose_rotation(bone, _walk_rest[bone])
+	_skeleton.set_bone_pose_position(_walk_bones.pelvis, _walk_hips)
+
+
+func _walk_foot(suffix: String, direction: Vector3, stride_length: float, phase: float) -> void:
+	var thigh: int = _walk_bones["thigh" + suffix]
+	var calf: int = _walk_bones["calf" + suffix]
+	var foot: int = _walk_bones["foot" + suffix]
+	var rest: Transform3D = _walk_feet[foot]
+	# During stance the foot moves back at walking speed. It lifts on the return.
+	var swing := clampf(inverse_lerp(STANCE_FRACTION, 1.0, phase), 0.0, 1.0)
+	var travel := lerpf(1.0, -1.0, minf(phase / STANCE_FRACTION, 1.0))
+	if swing > 0.0:
+		travel = lerpf(-1.0, 1.0, smoothstep(0.0, 1.0, swing))
+	var half_stride := stride_length * STANCE_FRACTION * 0.5
+	# Limit the sideways reach so ankles stay on their own side when shuffling.
+	var offset := Vector3(direction.x * minf(half_stride, absf(rest.origin.x) * 0.78),
+		0.0, direction.z * half_stride) * travel
+	offset.y = sin(swing * PI) * 0.10
+	_place_foot(thigh, calf, foot, rest.origin + offset * _walk_weight, rest.basis)
+
+
+func _place_foot(thigh: int, calf: int, foot: int, target: Vector3, foot_basis: Basis) -> void:
+	var upper := _global(thigh)
+	var lower := _global(calf)
+	var upper_leg := lower.origin - upper.origin
+	var lower_leg := _global(foot).origin - lower.origin
+	var a := upper_leg.length()
+	var b := lower_leg.length()
+	var line := target - upper.origin
+	var along := line.normalized()
+	var length := clampf(line.length(), absf(a - b) + 0.001, a + b - 0.001)
+	var along_knee := (a * a + length * length - b * b) / (2.0 * length)
+	var bend := (Vector3.FORWARD - along * along.dot(Vector3.FORWARD)).normalized()
+	var knee := along * along_knee + bend * sqrt(maxf(0.0, a * a - along_knee * along_knee))
+	var thigh_turn := _arc(upper_leg, knee)
+	var thigh_basis := Basis(thigh_turn) * upper.basis
+	var calf_basis := Basis(_arc(thigh_turn * lower_leg, along * length - knee)) * Basis(thigh_turn) * lower.basis
+	var pelvis := _global(_skeleton.get_bone_parent(thigh)).basis
+	_skeleton.set_bone_pose_rotation(thigh, (pelvis.inverse() * thigh_basis).get_rotation_quaternion())
+	_skeleton.set_bone_pose_rotation(calf, (thigh_basis.inverse() * calf_basis).get_rotation_quaternion())
+	_skeleton.set_bone_pose_rotation(foot, (calf_basis.inverse() * foot_basis).get_rotation_quaternion())
 
 
 ## A bone's position in this node's frame, for hanging props on the posed body.
@@ -292,7 +394,9 @@ func _pose() -> void:
 		if short < 0.01:
 			break
 		extra += short
-	_stride_rest.clear()
+	_walk_bones.clear()
+	_walk_rest.clear()
+	_walk_feet.clear()
 	_neck_rest = _skeleton.get_bone_pose_rotation(_skeleton.find_bone("neck_01"))
 	_head_rest = _skeleton.get_bone_pose_rotation(_skeleton.find_bone("head"))
 	look_back(_looking_back)
