@@ -13,20 +13,20 @@ Dan
 
 <table>
   <tr>
-    <td align="center"><img src="screenshots/warehouse.png" width="400" height="180" alt="Carrying cartons through the racks at Cedar Wholesale"></td>
-    <td align="center"><img src="screenshots/reach.png" width="400" height="180" alt="The Reach Truck at the top shelf in Northline Cold Storage"></td>
+    <td align="center"><img src="screenshots/warehouse.png" width="400" height="180" alt="First-person view carrying cartons through the racks at Cedar Wholesale"></td>
+    <td align="center"><img src="screenshots/reach.png" width="400" height="180" alt="First-person view lining up the Reach Truck with the top shelf at Northline Cold Storage"></td>
   </tr>
   <tr>
-    <td align="center"><img src="screenshots/containers.png" width="400" height="180" alt="Taking an empty container to the stack at Port Mason"></td>
-    <td align="center"><img src="screenshots/night.png" width="400" height="180" alt="A night shift in the rain at Juniper Freight"></td>
+    <td align="center"><img src="screenshots/containers.png" width="400" height="180" alt="First-person view of the spreader locked onto a container at Port Mason"></td>
+    <td align="center"><img src="screenshots/night.png" width="400" height="180" alt="First-person view of a rainy night shift at Juniper Freight"></td>
   </tr>
   <tr>
     <td align="center"><img src="screenshots/job-board.png" width="400" height="180" alt="The Job board with a Riverbend contract open"></td>
-    <td align="center"><img src="screenshots/invoice.png" width="400" height="180" alt="A three-star invoice from Cedar Wholesale"></td>
+    <td align="center"><img src="screenshots/trial.png" width="400" height="180" alt="First-person view of the Pine Market crossing time trial"></td>
   </tr>
   <tr>
     <td align="center"><img src="screenshots/dealer.png" width="400" height="180" alt="Trucks and upgrades at the Dealer"></td>
-    <td align="center"><img src="screenshots/trial.png" width="400" height="180" alt="Racing the ghost on the Pine Market crossing time trial"></td>
+    <td align="center"><img src="screenshots/invoice.png" width="400" height="180" alt="The completed shift invoice from Cedar Wholesale"></td>
   </tr>
 </table>
 
