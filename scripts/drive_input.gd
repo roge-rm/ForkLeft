@@ -630,8 +630,7 @@ func _draw_view_buttons() -> void:
 			_draw_icon_line(centre, [Vector2(0, -3), Vector2(0, 0), Vector2(3, 2)], ink)
 		else:
 			var direction := 1.0 if region == "back" else -1.0
-			_draw_icon_line(centre, [Vector2(-7, -direction), Vector2(0, 7 * direction), Vector2(7, -direction)], ink)
-			_draw_icon_line(centre, [Vector2(0, -9 * direction), Vector2(0, 7 * direction)], ink)
+			_draw_arrow(centre, direction, ink)
 
 
 func _draw_brake(font: Font) -> void:
@@ -655,6 +654,12 @@ func _draw_icon_line(centre: Vector2, points: Array[Vector2], colour: Color) -> 
 	for point: Vector2 in points:
 		path.append(centre + point * _control_scale)
 	draw_polyline(path, colour, 2 * _control_scale, true)
+
+
+func _draw_arrow(centre: Vector2, direction: float, colour: Color, icon_scale := 1.0) -> void:
+	var tip := Vector2(0, 7 * direction) * icon_scale
+	_draw_icon_line(centre, [Vector2(-7, -direction) * icon_scale, tip, Vector2(7, -direction) * icon_scale], colour)
+	_draw_icon_line(centre, [Vector2(0, -9 * direction) * icon_scale, tip], colour)
 
 
 func _draw_stick(rect: Rect2, puck: Vector2, axes: Vector2, travel: float, colour: Color,
@@ -706,10 +711,11 @@ func _draw_switch(rect: Rect2, title: String, axis: float, font: Font) -> void:
 	draw_line(grip_centre - ridge, grip_centre + ridge, PUCK_INK, 1.7, true)
 	var caption := Vector2(rect.size.x, rect.size.y * 0.14)
 	_draw_caption(Rect2(rect.position, caption), title, font, 14)
-	_draw_caption(Rect2(rect.position + Vector2.DOWN * rect.size.y * 0.11, caption), "↑", font, 16,
-		ENAMEL if axis > 0.0 else TEXT_COLOUR)
-	_draw_caption(Rect2(rect.position + Vector2.DOWN * rect.size.y * 0.75, caption), "↓", font, 16,
-		ENAMEL if axis < 0.0 else TEXT_COLOUR)
+	var arrow_centre := rect.position + caption * 0.5
+	_draw_arrow(arrow_centre + Vector2.DOWN * rect.size.y * 0.11, -1.0,
+		ENAMEL if axis > 0.0 else TEXT_COLOUR, 0.64)
+	_draw_arrow(arrow_centre + Vector2.DOWN * rect.size.y * 0.75, 1.0,
+		ENAMEL if axis < 0.0 else TEXT_COLOUR, 0.64)
 
 
 func _draw_button(rect: Rect2, title: String, active: bool, font: Font, font_size: int = 18,

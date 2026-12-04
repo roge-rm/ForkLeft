@@ -1,0 +1,100 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#172640">
+<title>$GODOT_PROJECT_NAME</title>
+<style>
+  html, body { height: 100%; margin: 0; overflow: hidden; background: #172640; }
+  #canvas { display: block; touch-action: none; }
+  #canvas:focus { outline: none; }
+  #loading, noscript { position: fixed; inset: 0; display: flex; flex-direction: column;
+    align-items: center; justify-content: center; gap: 12px; padding: 16px;
+    background: #172640; color: #efe8d6; text-align: center; font: 16px/1.5 system-ui, sans-serif; }
+  #loading img { width: 96px; height: 96px; border-radius: 22px; }
+  #loading-bar { width: min(320px, 100%); height: 4px; border: 0; color: #e8b923;
+    border-radius: 2px; overflow: hidden; background: #344560; visibility: hidden; }
+  #loading-bar::-webkit-progress-bar { background: #344560; }
+  #loading-bar::-webkit-progress-value { background: #e8b923; }
+  #loading-bar::-moz-progress-bar { background: #e8b923; }
+  #loading-amount { min-height: 1.5em; font-size: 13px; font-variant-numeric: tabular-nums; }
+  noscript { z-index: 1; }
+</style>
+$GODOT_HEAD_INCLUDE
+</head>
+<body>
+<canvas id="canvas">This browser can’t draw ForkLeft.</canvas>
+<div id="loading">
+  <img src="index.apple-touch-icon.png" alt="">
+  <div id="loading-text" role="status">Loading ForkLeft…</div>
+  <progress id="loading-bar" max="100" value="0" aria-label="Download progress"></progress>
+  <div id="loading-amount" aria-hidden="true"></div>
+</div>
+<noscript>ForkLeft needs JavaScript turned on.</noscript>
+<script src="$GODOT_URL"></script>
+<script>
+(() => {
+  const loading = document.getElementById("loading");
+  const text = document.getElementById("loading-text");
+  const bar = document.getElementById("loading-bar");
+  const amount = document.getElementById("loading-amount");
+  const mb = (bytes) => (bytes / 1048576).toFixed(1);
+  let starting = false;
+  let startupTimer;
+
+  function fail(message, error) {
+    clearTimeout(startupTimer);
+    delete window.forkleftShown;
+    text.textContent = message;
+    bar.style.visibility = "hidden";
+    amount.textContent = "";
+    if (error) console.error(error);
+  }
+
+  if (typeof Engine === "undefined") {
+    fail("ForkLeft couldn’t load. Reload the page to try again.");
+    return;
+  }
+  if (Engine.getMissingFeatures({ threads: $GODOT_THREADS_ENABLED }).length) {
+    fail("ForkLeft needs a browser with WebAssembly and WebGL 2.");
+    return;
+  }
+
+  function start() {
+    if (starting) return;
+    starting = true;
+    text.textContent = "Starting ForkLeft…";
+    bar.style.visibility = "visible";
+    bar.value = 100;
+    amount.textContent = "";
+  }
+
+  window.forkleftShown = () => {
+    clearTimeout(startupTimer);
+    loading.remove();
+    delete window.forkleftShown;
+  };
+
+  const engine = new Engine($GODOT_CONFIG);
+  engine.startGame({
+    onProgress(have, total) {
+      if (have <= 0 || total <= 0 || starting) return;
+      bar.style.visibility = "visible";
+      bar.value = Math.min(100, 100 * have / total);
+      amount.textContent = mb(have) + " of " + mb(total) + " MB";
+      if (have >= total) start();
+    },
+  }).then(() => {
+    if (!loading.isConnected) return;
+    start();
+    startupTimer = setTimeout(() => {
+      fail("ForkLeft couldn’t start. Reload the page to try again.");
+    }, 60000);
+  }).catch((error) => {
+    fail("ForkLeft couldn’t start. Reload the page to try again.", error);
+  });
+})();
+</script>
+</body>
+</html>

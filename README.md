@@ -34,9 +34,28 @@ Dan
 
 ## Installing
 
+### Android
+
 Get the APK from [Releases](https://github.com/roge-rm/ForkLeft/releases). It's for 64-bit ARM phones and tablets with Android 7.0 or newer.
 
+From 0.18.0, you can also add [my F-Droid repo](https://hunke.ws/fdroid/repo?fingerprint=80438B253C257BCCE05CDCB9E3AC9B6174C2250659962B14FCBE7F32FD42D53E) and install ForkLeft there.
+
 New versions install over the old one and keep your careers. A debug build uses a different key, so uninstall it before installing a release. That clears its saves.
+
+### Linux and Windows
+
+From 0.18.0, [Releases](https://github.com/roge-rm/ForkLeft/releases) include x86-64 and ARM64 Linux AppImages and Debian packages. Make the AppImage executable before opening it. On 64-bit Windows, run the installer or unzip the portable build and open `ForkLeft.exe`.
+
+If you already use [my apt repo](https://hunke.ws/apt/), run:
+
+```sh
+sudo apt update
+sudo apt install forkleft
+```
+
+### Browser
+
+[Play ForkLeft](https://play.hunke.ws/forkleft/) from 0.18.0 in a browser with WebGL 2. Careers and settings are saved in that browser. You can use the keyboard or the on-screen controls.
 
 ## Career
 
@@ -148,12 +167,14 @@ The radio shuffles 15 original tracks I made in Acidulous and fades from one to 
 
 ## Building
 
-ForkLeft uses Godot 4.7.2 with the Compatibility renderer and Jolt physics. By default the build script uses the Godot from a SnapRacers checkout beside this one. Set `FORKLEFT_GODOT` to use another.
+ForkLeft uses Godot 4.7.2 with the Compatibility renderer and Jolt physics. The build scripts default to the Godot editor in a SnapRacers checkout beside this one. Set `FORKLEFT_GODOT` to use another editor and `FORKLEFT_GODOT_TEMPLATES` to point to a directory containing `4.7.2.stable` and its export templates.
 
 ```sh
 tools/build-android.sh             # arm64 debug APK
 tools/build-android.sh --emulator  # x86_64 APK for the emulator
 tools/build-android.sh --release   # signed release APK in build/
+tools/build-web.sh                 # browser build in build/web/
+tools/build-release.sh             # APK, web, Linux and Windows builds with checksums
 ```
 
 The radio's songs aren't in the repo. The build script copies them in from `FORKLEFT_MUSIC` when it's set. Without them the game builds and plays with the radio off.

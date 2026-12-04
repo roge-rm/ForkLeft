@@ -59,6 +59,9 @@ func _ready() -> void:
 	var version := _label(brand, str(ProjectSettings.get_setting("application/config/version")), 19)
 	version.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	get_tree().create_timer(splash_seconds).timeout.connect(_finish_splash)
+	if OS.has_feature("web"):
+		RenderingServer.frame_post_draw.connect(func() -> void:
+			JavaScriptBridge.eval("window.forkleftShown?.()"), CONNECT_ONE_SHOT)
 
 
 func _input(event: InputEvent) -> void:
@@ -101,7 +104,8 @@ func _back() -> void:
 					return
 			_show_slot()
 		Page.HOME:
-			get_tree().quit()
+			if not OS.has_feature("web"):
+				get_tree().quit()
 
 
 func _finish_splash() -> void:

@@ -88,7 +88,8 @@ static func _workstations(world: Node3D) -> void:
 		art.cylinder(point + Vector3.UP * 0.21, 0.056, 0.068, Kit.STEEL)
 		art.box(point + Vector3(0, 0.25, 0.04), Vector3(0.11, 0.034, 0.18), Kit.INK)
 	var dock_wall := DOCK.z - 0.15
-	Kit.wall_sign(world, art, "DOCK D2  →", Vector3(0, 2.30, dock_wall),
+	var dock_sign := "DOCK D2  >" if OS.has_feature("web") else "DOCK D2  →"
+	Kit.wall_sign(world, art, dock_sign, Vector3(0, 2.30, dock_wall),
 		Vector2(3.5, 0.65), 0.46, PI)
 	Kit.wall_sign(world, art, "VEHICLE ACCESS", Vector3(RAMP_X, 4.68, dock_wall),
 		Vector2(DOCK_WIDTH - 0.24, 0.56), 0.36, PI)

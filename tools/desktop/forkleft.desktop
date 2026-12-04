@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=ForkLeft
+GenericName=Forklift driving game
+Comment=Move freight across warehouses and yards
+Exec=forkleft
+Icon=forkleft
+Terminal=false
+Categories=Game;Simulation;
+Keywords=forklift;warehouse;driving;simulation;
+StartupWMClass=ForkLeft

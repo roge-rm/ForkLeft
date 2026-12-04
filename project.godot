@@ -2,7 +2,7 @@ config_version=5
 
 [application]
 config/name="ForkLeft"
-config/version="0.17.0"
+config/version="0.18.0"
 config/icon="res://art/kit/launcher.svg"
 run/main_scene="res://scenes/front_end.tscn"
 boot_splash/show_image=false

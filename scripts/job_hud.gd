@@ -939,7 +939,8 @@ func _build_race_header(parent: Control) -> void:
 	_dock_stamp.size_flags_vertical = Control.SIZE_SHRINK_BEGIN
 	_dock_stamp.pressed.connect(func() -> void: dock_stamp_pressed.emit())
 	_dock_stamp.hide()
-	_race_pause = _button(_race_header, "Ⅱ")
+	_race_pause = _button(_race_header, "||" if OS.has_feature("web") else "Ⅱ")
+	_race_pause.accessibility_name = "Pause"
 	_race_pause.tooltip_text = "Pause"
 	_race_pause.custom_minimum_size.x = 45
 	_race_pause.size_flags_horizontal = Control.SIZE_SHRINK_END
