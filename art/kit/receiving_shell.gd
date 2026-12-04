@@ -4,6 +4,7 @@ const Kit := preload("res://art/kit/service_kit.gd")
 const Pieces := preload("res://art/kit/pieces.gd")
 const Props := preload("res://scripts/scenery_props.gd")
 const JackArt := preload("res://art/models/pallet_jack.glb")
+const Planting := preload("res://art/kit/site_planting.gd")
 
 const EAVES := 6.2
 const RIDGE := 7.25
@@ -223,6 +224,7 @@ static func _loading_court(world: Node3D) -> void:
 	_dock_task_light(world, art)
 	_roadside(art)
 	art.build(world, "LoadingCourt", false)
+	Planting.build(world, Planting.CEDAR)
 	_light(world, Vector3(DOCK.x, 2.6, 10.25), Color("ffeac9"), 0.36, 5.8)
 	_light(world, Vector3(RAMP_X, 2.5, 13.05), Color("ffdeb1"), 0.83, 7.4)
 

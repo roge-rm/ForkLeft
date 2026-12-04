@@ -3,6 +3,7 @@ extends RefCounted
 const Kit := preload("res://art/kit/service_kit.gd")
 const Pallet := preload("res://scripts/pallet.gd")
 const Venues := preload("res://scripts/venue_catalogue.gd")
+const Planting := preload("res://art/kit/site_planting.gd")
 
 const SHED_PANEL := Color("91a3a0")
 const SHED_STEEL := Color("34474a")
@@ -19,6 +20,7 @@ static func build(site: Node3D, art: Kit.Builder, paint: Kit.Builder) -> void:
 	_stack_rows(art)
 	_lights(art)
 	_apron_wear(paint)
+	Planting.build(site, Venues.PORT_MASON)
 
 
 static func _rail_shed(site: Node3D, art: Kit.Builder) -> void:
@@ -176,15 +178,6 @@ static func _west_boundary(art: Kit.Builder) -> void:
 		art.cylinder(vessel, 1.52, 7.63, Color("828782"), 0.0, Basis.IDENTITY, 18)
 		art.cylinder(vessel + Vector3.UP * 3.79, 1.55, 0.12, Color("6c7876"), 0.0, Basis.IDENTITY, 18)
 		art.cylinder(vessel + Vector3.UP * 4.10, 0.13, 0.57, SHED_STEEL, 0.0, Basis.IDENTITY, 8)
-	for z: float in [-39.0, -34.7, -18.3, -15.2, -8.5, 6.2, 9.0, 17.8, 27.3, 35.8, 39.1]:
-		var shrub := SphereMesh.new()
-		shrub.radial_segments = 9
-		shrub.rings = 5
-		shrub.radius = 1.0
-		shrub.height = 2.0
-		var at := Vector3(-37.0 - cos(z) * 1.2, 0.68, z)
-		var shape := Basis.from_scale(Vector3(1.02, 0.82 + sin(z) * 0.15, 1.6))
-		art.add(shrub, Transform3D(shape, at), Color("596b5e"))
 
 
 static func _west_store(art: Kit.Builder, at: Vector3, length: float, height: float) -> void:

@@ -477,22 +477,6 @@ func _industrial_surroundings(half: Vector2) -> void:
 		_art.box(at + Vector3(0, 0.58, 3.66), Vector3(2.41, 0.46, 0.06), Color("485c60"))
 		for rib: float in [-1.89, -1.11, -0.34, 0.43, 1.2, 1.86]:
 			_art.box(at + Vector3(rib, -0.28, 3.65), Vector3(0.045, 4.58, 0.055), wall.lightened(0.12))
-	# Trees are beyond the fence and leave the working lanes open.
-	for index: int in 13:
-		var x := -half.x - 6.0 - (index % 3) * 2.9
-		var z := -half.y - 11.7 + index * (half.y * 2.0 + 18.0) / 13.0
-		var height := 5.3 + 1.20 * sin(index * 2.7)
-		_art.cylinder(Vector3(x, height * 0.34, z), 0.15, height * 0.70, Color("665c4d"), 0.0, Basis.IDENTITY, 8)
-		for row: int in 3:
-			var branches := CylinderMesh.new()
-			branches.bottom_radius = 1.34 - row * 0.23
-			branches.top_radius = 0.22
-			branches.height = height * 0.37
-			branches.radial_segments = 8
-			branches.rings = 0
-			var at := Vector3(x + 0.06 * row, height * (0.47 + row * 0.15), z)
-			_art.add(branches, Transform3D(Basis(Vector3.UP, index * 0.47), at),
-				Color("586b50").darkened(row * 0.038))
 
 
 func _precast_works() -> void:

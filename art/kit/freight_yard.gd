@@ -4,6 +4,7 @@ const Kit := preload("res://art/kit/service_kit.gd")
 const Pieces := preload("res://art/kit/pieces.gd")
 const Props := preload("res://scripts/scenery_props.gd")
 const Crossing := preload("res://scripts/crossing.gd")
+const Planting := preload("res://art/kit/site_planting.gd")
 const SHED := Vector3(30, 0, 13.0)
 const ROAD_HALF := 1.30
 const SIDING := Color("7a858c")
@@ -70,6 +71,7 @@ static func build(parent: Node3D, contract_site: bool) -> void:
 		_working_surface_marks(parent)
 	Kit.wall_sign(parent, art, "JUNIPER FREIGHT", Vector3(30, 3.48, -10.86), Vector2(4.42, 0.59), 0.43)
 	art.build(parent, "FreightYardKit")
+	Planting.build(parent, Planting.JUNIPER)
 
 	var shed := Kit.label("DISPATCH SHED", 0.48, Kit.IVORY, false, false, false)
 	shed.position = SHED + Vector3(0, 2.70, -1.73)
