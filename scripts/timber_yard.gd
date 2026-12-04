@@ -6,6 +6,7 @@ const Pieces := preload("res://art/kit/pieces.gd")
 const Props := preload("res://scripts/scenery_props.gd")
 const Ground := preload("res://art/shaders/yard_ground.gdshader")
 const Warehouse := preload("res://scripts/warehouse.gd")
+const Woodland := preload("res://art/kit/woodland.gd")
 
 const SHED := Vector3(-12.5, 0, 7.0)
 const BUNKERS := [Vector3(-8.70, 0, -0.6), Vector3(0.95, 0, -0.6), Vector3(7.1, 0, -0.6)]
@@ -147,25 +148,7 @@ func _build_surroundings() -> void:
 	var scenery := Kit.Builder.new()
 	var turf := Color("777b56")
 	scenery.box(Vector3(0, -0.25, 0), Vector3(92, 0.12, 105), turf)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = 1042
-	# Dark near trees, taller trunks behind them and a muted silhouette at the far edge.
-	for side: float in [-1.0, 1.0]:
-		for i: int in 14:
-			var x := side * rng.randf_range(15.5, 23.0)
-			var at := Vector3(x, -0.18, -24.0 + i * 3.55)
-			_conifer(scenery, at, rng.randf_range(3.1, 6.2), Color("405341"), i)
-		for i: int in 15:
-			var x := side * rng.randf_range(25.6, 34.7)
-			var at := Vector3(x, -0.18, -30.0 + i * 4.26)
-			_conifer(scenery, at, rng.randf_range(5.0, 8.7), Color("586d5a"), i)
-	for side: float in [-1.0, 1.0]:
-		for i: int in 14:
-			var at := Vector3(-22.0 + i * 3.38, -0.18, side * rng.randf_range(16.0, 23.0))
-			_conifer(scenery, at, rng.randf_range(2.8, 5.6), Color("455945"), i)
-		for i: int in 18:
-			var at := Vector3(-39.0 + i * 4.49, -0.18, side * rng.randf_range(31.0, 45.0))
-			_conifer(scenery, at, rng.randf_range(4.9, 9.2), Color("687c6e"), i)
+	_build_treeline()
 	for z: float in [10.1, 12.1]:
 		var at := Vector3(-13.3, -0.18, z)
 		scenery.box(at + Vector3.UP * 0.14, Vector3(3.3, 0.28, 1.32), Kit.PINE_DARK)
@@ -173,21 +156,44 @@ func _build_surroundings() -> void:
 	scenery.build(self, "Surroundings", false)
 
 
-func _conifer(art: Kit.Builder, at: Vector3, height: float, green: Color, index: int) -> void:
-	var foliage := green.lightened(float(index % 3) * 0.045)
-	art.cylinder(at + Vector3.UP * height * 0.28, 0.12, height * 0.56, Color("665548"),
-		0.0, Basis.IDENTITY, 8)
-	var crown := CylinderMesh.new()
-	crown.top_radius = 0.02
-	crown.bottom_radius = height * (0.21 + (index % 3) * 0.016)
-	crown.height = height * 0.59
-	crown.radial_segments = 7
-	for layer: int in 3:
-		var scale_factor := 1.0 - layer * 0.24
-		var heading := Basis(Vector3.UP, index * 1.3 + layer * 0.36)
-		var pose := Transform3D(heading.scaled(Vector3.ONE * scale_factor),
-			at + Vector3.UP * height * (0.43 + layer * 0.19))
-		art.add(crown, pose, foliage.lightened(layer * 0.046))
+func _build_treeline() -> void:
+	var near := Woodland.new()
+	var far := Woodland.new()
+	var layout := RandomNumberGenerator.new()
+	layout.seed = 1042
+	var growth := RandomNumberGenerator.new()
+	growth.seed = 531
+	# Leave gaps in the first rank so isolated crowns and the trees behind them read from the yard.
+	for side: float in [-1.0, 1.0]:
+		_plant_edge(near, layout, growth, true, side, Vector2(14.3, 21.2), 22.0, 12, false)
+		_plant_edge(near, layout, growth, false, side, Vector2(15.5, 22.5), 12.0, 8, false)
+		_plant_edge(far, layout, growth, true, side, Vector2(23.5, 38.0), 30.0, 16, true)
+		_plant_edge(far, layout, growth, false, side, Vector2(28.0, 43.0), 39.0, 18, true)
+	# A thicker back rank so the far crowns run together into one treeline.
+	for side: float in [-1.0, 1.0]:
+		_plant_edge(far, layout, growth, true, side, Vector2(39.0, 44.0), 44.0, 10, true)
+		_plant_edge(far, layout, growth, false, side, Vector2(44.0, 49.0), 46.0, 10, true)
+	near.build(self, "NearTrees")
+	far.build(self, "FarTrees")
+
+
+func _plant_edge(wood: Woodland, layout: RandomNumberGenerator, growth: RandomNumberGenerator,
+		along_z: bool, side: float, depths: Vector2, extent: float, count: int, distant: bool) -> void:
+	const CROWNS := [Woodland.Crown.SPRUCE, Woodland.Crown.PINE, Woodland.Crown.FIR,
+		Woodland.Crown.SPRUCE, Woodland.Crown.ASPEN, Woodland.Crown.FIR,
+		Woodland.Crown.PINE, Woodland.Crown.SPRUCE, Woodland.Crown.FIR, Woodland.Crown.ASPEN]
+	var first := layout.randi_range(0, CROWNS.size() - 1)
+	var step := 2.0 * extent / count
+	for i: int in count:
+		var along := -extent + step * (i + layout.randf_range(0.12, 0.88))
+		var depth := layout.randf_range(depths.x, depths.y)
+		if along_z and side < 0.0 and along > 2.5 and along < 15.5:
+			depth = maxf(depth, 18.4)
+		depth *= side
+		var root := Vector3(depth, -0.19, along) if along_z else Vector3(along, -0.19, depth)
+		var crown: Woodland.Crown = CROWNS[(first + i) % CROWNS.size()]
+		var height := layout.randf_range(5.3, 9.3) if distant else layout.randf_range(3.7, 7.6)
+		wood.tree(root, height, crown, growth, distant)
 
 
 func _sign(text: String, at: Vector3, height: float, yaw := 0.0) -> void:
