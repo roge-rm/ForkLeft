@@ -330,7 +330,7 @@ func _valid(state: Dictionary) -> bool:
 		and state.get("receipts") is Array and state.receipts.all(_valid_receipt) \
 		and state.get("invoice_pending") is bool \
 		and (not state.invoice_pending or not state.receipts.is_empty()) \
-		and _valid_board(state) and _valid_fleet(state) and _valid_garage(state) and _valid_economy(state) \
+		and _valid_company(state) and _valid_board(state) and _valid_fleet(state) and _valid_garage(state) and _valid_economy(state) \
 		and _valid_bests(state) \
 		and state.get("orientation", ORIENTATION_DONE) in [ORIENTATION_PENDING, ORIENTATION_DONE] \
 		and state.get("hints_seen", {}) is Dictionary \
@@ -446,7 +446,8 @@ func truck_kit(profile: int) -> Dictionary:
 		return {"upgrades": [], "paint": 0, "condition": 100}
 	var kit: Dictionary = _state.get("garage", {}).get(profile, {})
 	return {"upgrades": kit.get("upgrades", []).duplicate(), "paint": kit.get("paint", 0),
-		"condition": kit.get("condition", 100)}
+		"condition": kit.get("condition", 100), "clean": kit.get("clean", false),
+		"beacon": kit.get("beacon", false), "stripes": kit.get("stripes", false)}
 
 
 func condition(profile: int) -> int:
@@ -829,6 +830,8 @@ func _apply_wear(next: Dictionary, receipt: Dictionary, booking: Dictionary) -> 
 	var kit := _garage_entry(next, profile)
 	var before: int = kit.get("condition", 100)
 	kit.condition = maxi(0, before - points)
+	if points > 0:
+		kit.clean = false
 	receipt.wear = before - kit.condition
 	receipt.truck_condition = kit.condition
 
@@ -847,6 +850,8 @@ func acknowledge_invoice() -> Error:
 
 
 func _commit(next: Dictionary) -> Error:
+	if not _valid_company(next):
+		return ERR_INVALID_DATA
 	var save := ConfigFile.new()
 	save.set_value("career", "state", next)
 	var temporary := _path + ".new"
@@ -858,3 +863,303 @@ func _commit(next: Dictionary) -> Error:
 	else:
 		DirAccess.remove_absolute(temporary)
 	return result
+
+
+const Campaign := preload("res://scripts/campaign.gd")
+
+
+func company() -> Dictionary:
+	var data: Dictionary = _state.get("company", {}).duplicate(true)
+	data.merge({"version": 1, "entry": 1, "done": [], "scores": {}, "permits": [], "awards": [],
+		"fittings": [], "history": [], "active": {}, "receipt": {}, "safe": 0, "fleet": [Truck.STARTER]})
+	for profile: int in _state.get("fleet", [Truck.STARTER]):
+		if profile not in data.fleet:
+			data.fleet.append(profile)
+	return data
+
+
+func _save_company(data: Dictionary, amount := 0) -> Error:
+	var next := _state.duplicate(true)
+	next.company = data
+	next.cash += amount
+	return _commit(next)
+
+
+func later_start() -> int:
+	if _state.has("company") or orientation_pending() or day() < 6 or not can_change_truck():
+		return 1
+	if owns(Truck.HANDLER):
+		return 45
+	if owns(Truck.INDUSTRIAL) or owns(Truck.ROUGH_HEAVY):
+		return 34
+	if owns(Truck.REACH) or owns(Truck.PNEUMATIC) or owns(Truck.ROUGH_NIMBLE):
+		return 23
+	return 12
+
+
+func start_at_fleet() -> Error:
+	var data := company()
+	data.entry = later_start()
+	if data.entry == 1:
+		return ERR_UNAVAILABLE
+	data.permits = data.fleet.filter(owns)
+	return _save_company(data)
+
+
+func story_order(id: int, handling: Dictionary) -> Dictionary:
+	var order := Campaign.mission(id, handling)
+	if order.is_empty() or order.profile < 0:
+		return {}
+	if id in [44, 58]:
+		order.next_leg = Campaign.handover(order)
+		order.next_leg.kit = truck_kit(order.next_leg.profile)
+		order.next_leg.quote = Economy.equipment_quote(order.next_leg, order.next_leg.profile, false, order.next_leg.kit.condition)
+		if id == 58:
+			for key: String in ["pickups", "drops", "numbers"]:
+				order[key] = order[key].slice(0, 1)
+			Economy.price_offer(order)
+			order.target *= handling.get("target_scale", 1.0)
+	order.kit = truck_kit(order.profile)
+	if id != 1:
+		order.quote = Economy.equipment_quote(order, order.profile, false, order.kit.condition)
+	return order
+
+
+func book_story(id: int, handling: Dictionary) -> Error:
+	var data := company()
+	if not can_change_truck() or not data.active.is_empty() or not data.receipt.is_empty():
+		return ERR_BUSY
+	if id not in Campaign.available(data.done, data.entry) and id not in data.done:
+		return ERR_UNAVAILABLE
+	var order := story_order(id, handling)
+	if order.is_empty():
+		return ERR_INVALID_DATA
+	order.replay = id in data.done
+	order.booking_id = "%02d-%d" % [id, data.history.size()]
+	data.active = order
+	var next := _state.duplicate(true)
+	next.company = data
+	next.orientation = ORIENTATION_DONE
+	return _commit(next)
+
+
+func leave_story(skip_intro := false) -> Error:
+	var data := company()
+	if skip_intro:
+		if not data.active.is_empty() and data.active.mission != 1:
+			return ERR_BUSY
+		if 1 not in data.done:
+			data.done.append(1)
+	data.active = {}
+	var next := _state.duplicate(true)
+	next.company = data
+	next.orientation = ORIENTATION_DONE
+	return _commit(next)
+
+
+func acknowledge_story() -> Error:
+	var data := company()
+	data.receipt = {}
+	return _save_company(data)
+
+
+const FITTINGS := {"Yard lights": 250, "Extra bay": 480, "Tool cabinet": 180, "Company stripes": 150}
+
+
+func fit_yard(item: String) -> Error:
+	var data := company()
+	if not FITTINGS.has(item) or item in data.fittings or cash() < FITTINGS[item] or not can_change_truck():
+		return ERR_UNAVAILABLE
+	data.fittings.append(item)
+	return _save_company(data, -FITTINGS[item])
+
+
+## The booking and all of its rewards move to history in one atomic save.
+func finish_story(booking_id: String, invoice: Dictionary) -> Error:
+	var data := company()
+	var job: Dictionary = data.active
+	if job.is_empty() or job.booking_id != booking_id or not can_change_truck():
+		return ERR_INVALID_PARAMETER
+	var id: int = job.mission
+	var result := invoice.duplicate(true)
+	var complete: bool = result.delivered >= job.pickups.size() and result.get("base_complete", true)
+	var next := _state.duplicate(true)
+	result.merge({"booking_id": booking_id, "mission": id, "profile": job.profile, "complete": complete,
+		"customer": job.customer, "day": day(), "contract": job.id, "replay": job.replay}, true)
+	if complete and job.has("next_leg"):
+		var second: Dictionary = job.next_leg
+		second.replay = job.replay
+		second.booking_id = booking_id + "-2"
+		second.first_leg = result
+		data.active = second
+		return _save_company(data)
+	if job.has("first_leg"):
+		var first: Dictionary = job.first_leg
+		if not job.replay:
+			_apply_wear(next, first, {"truck": first.profile})
+		for key: String in ["time", "target", "labour", "bonus", "net", "callout", "transport", "running",
+				"condition_pay", "delivered", "total", "charges", "drops"]:
+			result[key] = result.get(key, 0) + first.get(key, 0)
+		result.stars = mini(result.stars, first.stars)
+		if first.has("incident"):
+			result.incident = first.incident
+		if complete and first.profile not in data.permits:
+			data.permits.append(first.profile)
+	if complete:
+		if id not in data.done:
+			data.done.append(id)
+		if job.profile not in data.permits:
+			data.permits.append(job.profile)
+		var key := "%d/%s" % [id, "assisted" if job.handling.get("assisted", false) else "manual"]
+		var best: Dictionary = data.scores.get(key, {})
+		data.scores[key] = {"stars": maxi(result.get("stars", 0), best.get("stars", 0)),
+			"time": minf(result.time, best.get("time", INF))}
+	if job.replay:
+		result.net = 0
+	elif id == 1:
+		result.net = 150 if complete else 0
+		result.extra = job.get("extra", false)
+		if result.extra:
+			result.net = (125 if result.has("best_move") else 100) if complete else 0
+	else:
+		if not complete:
+			# Only the completed order pays. No repeatable partial-work income.
+			result.unfinished = maxi(result.net, 0)
+			result.net -= result.unfinished
+		_apply_wear(next, result, {"truck": job.profile})
+		next.day += 1
+		Clients.meet(next.clients, job.customer)
+		result.standing_moved = Clients.apply(next.clients, job.customer, Clients.change(result), next.day)
+		var taken := _holt_takes(next, "")
+		var met := _new_board(next)
+		_post_messages(next, result, job, result.standing_moved, met, taken)
+		data.safe = data.safe + 1 if complete and result.get("wear", 0) == 0 else 0
+	if id == 1 and not job.replay:
+		result.labour = result.net
+		result.bonus = 0
+	var earned := {"Thread the Needle": result.get("best_move") == "Tight fit",
+		"Mint Condition": data.safe >= 10, "Gravity Assisted": complete and result.get("drops", 0) > 0,
+		"That's Coming Out of Your Pay": result.charges >= 500,
+		"David and Goliath": job.profile == Truck.STARTER and result.get("crew") == Holt.WON,
+		"Fully Equipped": data.fleet.size() == Truck.PROFILES.size()}
+	for award: String in earned:
+		if earned[award] and award not in data.awards:
+			data.awards.append(award)
+	next.cash += result.net
+	data.history.append({"id": id, "profile": job.profile, "net": result.net, "complete": complete})
+	data.receipt = result
+	data.active = {}
+	next.company = data
+	return _commit(next)
+
+
+## Start a separate optional lift after the first van has paid.
+func take_extra(handling: Dictionary) -> Error:
+	var data := company()
+	if not data.active.is_empty() or data.receipt.get("mission") != 1 or not data.receipt.get("complete", false) \
+			or data.receipt.get("replay", false) or data.get("extra_taken", false):
+		return ERR_UNAVAILABLE
+	var job := Campaign.mission(1, handling)
+	job.extra = true
+	job.name = "One more pallet"
+	job.brief = "Take the side aisle. There’s a bonus for a gentle landing."
+	job.pickups = [Vector3(-6.60, 0, -3.3)]
+	job.start = Vector3(0, 0.407, 6.0)
+	job.rate = 100
+	job.replay = false
+	job.booking_id = "extra-%d" % data.history.size()
+	data.active = job
+	data.extra_taken = true
+	data.receipt = {}
+	return _save_company(data)
+
+
+func _valid_company(state: Dictionary) -> bool:
+	if not state.has("company"):
+		return true
+	var record: Variant = state.company
+	if not record is Dictionary or record.get("version") != 1:
+		return false
+	for field: String in ["done", "history", "fleet", "permits", "awards", "fittings"]:
+		if not record.get(field) is Array:
+			return false
+	for field: String in ["active", "receipt", "scores"]:
+		if not record.get(field) is Dictionary:
+			return false
+	if record.get("entry", 1) not in [1, 12, 23, 34, 45]:
+		return false
+	for id: Variant in record.done:
+		if not id is int or id < 1 or id >= Campaign.JOBS.size():
+			return false
+	for profile: Variant in record.permits + record.fleet:
+		if not profile is int or profile < 0 or profile >= Truck.PROFILES.size():
+			return false
+	for run: Variant in record.history:
+		if not run is Dictionary or run.get("id") not in range(1, Campaign.JOBS.size()) \
+				or run.get("profile") not in range(Truck.PROFILES.size()) or not run.get("net") is int:
+			return false
+	var active: Dictionary = record.active
+	var receipt: Dictionary = record.receipt
+	if not active.is_empty() and not receipt.is_empty():
+		return false
+	for entry: Dictionary in [active, receipt]:
+		if entry.is_empty():
+			continue
+		if entry.get("mission") not in range(1, Campaign.JOBS.size()) or entry.get("profile") not in range(Truck.PROFILES.size()) \
+				or not entry.get("booking_id") is String or not entry.get("replay") is bool:
+			return false
+	if not active.is_empty():
+		if active.get("revision") != Campaign.REVISION or not active.get("handling") is Dictionary:
+			return false
+		for key: String in ["name", "id", "brief", "customer", "deadline", "rate", "mass", "start", "kind"]:
+			if not active.has(key):
+				return false
+		for key: String in ["pickups", "drops", "numbers"]:
+			if not active.get(key) is Array or active[key].is_empty() or active[key].size() != active.pickups.size():
+				return false
+		if active.has("checkpoint"):
+			var point: Variant = active.checkpoint
+			if not point is Dictionary or not point.get("truck") is Transform3D or not point.get("elapsed") is float:
+				return false
+			for key: String in ["poses", "stamped", "tags", "status", "settled"]:
+				if not point.get(key) is Array or point[key].size() != active.pickups.size():
+					return false
+			for pose: Variant in point.poses:
+				if not pose is Transform3D or not pose.is_finite():
+					return false
+			for key: String in ["wear", "contacts", "drops"]:
+				if not point.get(key) is int:
+					return false
+			if not point.get("consumed") is Dictionary or not point.get("incident") is String:
+				return false
+	if not receipt.is_empty():
+		for key: String in ["complete", "net", "total", "delivered", "reason"]:
+			if not receipt.has(key):
+				return false
+	return true
+
+
+func save_progress(booking: String, point: Dictionary) -> Error:
+	var data := company()
+	if data.active.get("booking_id") != booking:
+		return ERR_INVALID_PARAMETER
+	if point.is_empty():
+		data.active.erase("checkpoint")
+	else:
+		data.active.checkpoint = point
+	return _save_company(data)
+
+
+const TRIM_PRICES := {"stripes": 150, "beacon": 175, "clean": 20}
+
+
+func fit_trim(profile: int, trim: String) -> Error:
+	if not TRIM_PRICES.has(trim) or not can_change_truck() or not owns(profile):
+		return ERR_INVALID_PARAMETER
+	if cash() < TRIM_PRICES[trim] or truck_kit(profile).get(trim, false):
+		return ERR_UNAVAILABLE
+	var next := _state.duplicate(true)
+	var kit := _garage_entry(next, profile)
+	kit[trim] = true
+	next.cash -= TRIM_PRICES[trim]
+	return _commit(next)

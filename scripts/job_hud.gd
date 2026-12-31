@@ -1,6 +1,9 @@
 extends Control
 
 signal job_selected(index: int)
+signal leave_booked
+signal tow_requested
+signal practise_requested(lesson: String)
 signal contract_selected(id: String)
 signal dealer_purchase(profile: int, trade: bool)
 signal dealer_truck_selected(index: int)
@@ -124,6 +127,8 @@ var _rush_accept: Button
 var _rush_decline: Button
 var _pause: Button
 var _restart: Button
+var _leave_booked: Button
+var _tow: Button
 var _clock_out: Button
 var _camera: Button
 var _dispatch_exit: Button
@@ -1181,7 +1186,14 @@ func _build_modal() -> void:
 	_modal_details.add_child(_invoice_stars)
 	_pause = _button(column, "Resume")
 	_pause.pressed.connect(func() -> void: pause_pressed.emit())
-	_restart = _button(column, "Restart")
+	var recovery := _row(column)
+	_restart = _button(recovery, "Restart")
+	_tow = _button(recovery, "Tow to start")
+	_tow.hide()
+	_tow.pressed.connect(func() -> void: tow_requested.emit())
+	_leave_booked = _button(column, "Keep job and leave")
+	_leave_booked.hide()
+	_leave_booked.pressed.connect(func() -> void: leave_booked.emit())
 	_restart.pressed.connect(func() -> void: action_pressed.emit())
 	_clock_out = _button(column, "Clock out")
 	_clock_out.pressed.connect(func() -> void: clock_out_pressed.emit())
@@ -1199,7 +1211,10 @@ func _build_modal() -> void:
 	_practise = _button(column, "Practise")
 	_practise.hide()
 	_practise.pressed.connect(func() -> void:
-		_practise.text = "Main menu › Practice › " + _practise_lesson)
+		if practise_requested.get_connections().is_empty():
+			_practise.text = "Main menu › Practice › " + _practise_lesson
+		else:
+			practise_requested.emit(_practise_lesson))
 	_race_again = _button(column, "Race again")
 	_race_again.pressed.connect(func() -> void: action_pressed.emit())
 	_dispatch_exit = _button(column, "Dispatch")
@@ -1340,7 +1355,8 @@ func show_ghost(enabled: bool) -> void:
 
 
 func show_shift(remaining: float, objective: String, delivered: int, total: int,
-		status: Status, cab: bool, invoice: Dictionary, contract: Dictionary, earned := -1) -> void:
+		status: Status, cab: bool, invoice: Dictionary, contract: Dictionary, earned := -1,
+		incident := "", missing_freight := false) -> void:
 	if status != _status:
 		_move_details(status)
 		if status != Status.DISPATCH and _office.visible:
@@ -1381,8 +1397,17 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 			_objective.text = "Orientation invoice"
 			_clock.text = "%s\nFlat pay  %s\nNet pay  %s" % [invoice.reason, _money(invoice.labour), _money(invoice.net)]
 		Status.ACTIVE, Status.PAUSE:
-			var seconds := ceili(remaining)
-			_clock.text = "%d / %d delivered · %d:%02d left" % [delivered, total, seconds / 60, seconds % 60]
+			var timing := _short_time(ceili(remaining)) + " left"
+			if graded:
+				var target_left := remaining - (float(contract.deadline) - float(contract.target))
+				if missing_freight:
+					timing += "\nWrite-off · no stars"
+				elif incident.is_empty() and target_left > 0.0:
+					var target := "3★ in " + _short_time(ceili(target_left))
+					timing = target if status == Status.ACTIVE else timing + " · " + target
+				elif not incident.is_empty():
+					timing += "\n" + incident + " · 1★ max"
+			_clock.text = "%d / %d delivered · %s" % [delivered, total, timing]
 			if earned >= 0:
 				_clock.text += " · %s earned" % _money(earned)
 		Status.RESULTS:
@@ -1393,8 +1418,14 @@ func show_shift(remaining: float, objective: String, delivered: int, total: int,
 			delivered = int(invoice.get("delivered", delivered))
 			total = int(invoice.get("total", total))
 			var lines := PackedStringArray(["%s · %d / %d delivered" % [invoice.reason, delivered, total]])
+			if invoice.has("best_move"):
+				lines.append(invoice.best_move)
 			if invoice.has("stars"):
 				_invoice_stars.stars = invoice.stars
+				if invoice.stars == 1 and invoice.has("incident"):
+					lines.append(invoice.incident + " · 1 star")
+				elif invoice.stars == 2:
+					lines.append("Clean finish · over target")
 				lines.append("Time  %s    Target  %s" % [_short_time(invoice.time), _short_time(invoice.target)])
 				lines.append("Labour  %s    Grade bonus  %s" % [_money(invoice.labour), _money(invoice.bonus)])
 			else:
@@ -1789,3 +1820,74 @@ func _short_time(seconds: float) -> String:
 func _format_time(seconds: float) -> String:
 	var hundredths := floori(seconds * 100.0)
 	return "%02d:%02d.%02d" % [hundredths / 6000, (hundredths / 100) % 60, hundredths % 100]
+
+
+func show_story(order: Dictionary, status: Status) -> void:
+	var sandbox: bool = order.get("sandbox", false)
+	_tow.visible = status == Status.PAUSE and not sandbox and not order.has("challenge")
+	_leave_booked.visible = _tow.visible
+	if _leave_booked.visible:
+		_pause_music.hide()
+		_camera.hide()
+		_practise.visible = not _practise_lesson.is_empty()
+		if _practise.visible:
+			_practise.text = "Practise " + _practise_lesson
+	var opening: bool = order.get("mission") == 1 and not order.get("extra", false) and not order.get("replay", false)
+	_restart.visible = status == Status.PAUSE
+	if sandbox:
+		_objective.text = order.name
+		_clock.text = ""
+		_clock_out.text = "Leave yard"
+	elif opening:
+		_clock.text = "Untimed"
+		_clock_out.text = "Skip introduction"
+	if status == Status.PAUSE:
+		_objective.text = order.name
+
+
+var _bay_label := ""
+var _bay_anchor := Vector2.ZERO
+var _bay_direction := Vector2.DOWN
+
+
+func clear_bay() -> void:
+	if not _bay_label.is_empty():
+		_bay_label = ""
+		queue_redraw()
+
+
+func point_to_bay(camera: Camera3D, bay: Vector3, number: String, distance: float, lift_left: float) -> void:
+	_bay_label = "BAY " + number
+	if distance >= 0.0:
+		_bay_label += "   %.1f m" % distance
+	var local := camera.to_local(bay)
+	var margin := 94.0
+	var right := maxf(size.x * 0.5, lift_left - margin)
+	_bay_direction = Vector2.DOWN
+	if local.z >= -camera.near:
+		_bay_direction = Vector2.DOWN if absf(local.x) < 0.5 else Vector2(signf(local.x), 0)
+		_bay_anchor = Vector2(clampf(size.x * 0.5 + size.x * _bay_direction.x, margin, right), size.y * 0.45)
+	else:
+		var point := camera.unproject_position(bay)
+		_bay_anchor = Vector2(clampf(point.x, margin, right), clampf(point.y - 60, 94, size.y * 0.45))
+		if point.x < margin or point.x > right:
+			_bay_direction = Vector2(signf(point.x - size.x * 0.5), 0)
+	queue_redraw()
+
+
+func _draw() -> void:
+	if _bay_label.is_empty():
+		return
+	var font := get_theme_default_font()
+	var width := font.get_string_size(_bay_label, HORIZONTAL_ALIGNMENT_LEFT, -1, 17).x + 22
+	var rect := Rect2(_bay_anchor - Vector2(width * 0.5, 16), Vector2(width, 32))
+	var ink := Color("172640")
+	var yellow := Color("ffcf39")
+	var base := _bay_anchor + _bay_direction * rect.size * 0.5
+	var side := _bay_direction.orthogonal() * 11
+	var arrow := PackedVector2Array([base - side, base + _bay_direction * 14, base + side])
+	draw_rect(rect.grow(2), ink)
+	draw_polyline(arrow, ink, 5, true)
+	draw_colored_polygon(arrow, yellow)
+	draw_rect(rect, yellow)
+	draw_string(font, rect.position + Vector2(0, 22), _bay_label, HORIZONTAL_ALIGNMENT_CENTER, width, 17, ink)

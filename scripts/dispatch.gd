@@ -1,6 +1,21 @@
 extends Node3D
 
 signal main_menu_requested
+signal story_started
+signal practice_requested(lesson: int)
+
+var order := {}
+var company_owner: Career
+var worksite: Node
+var _ending := false
+var _first_lift := false
+var _opening_delivery := false
+var _delivery_helpers := false
+var _bay_edges: Node3D
+const BAY_PAINT := Color("ffcf39")
+var _saved_count := 0
+var _resume_order := true
+var _intro_steps := OrientationSteps.new()
 
 const ReceivingShell := preload("res://art/kit/receiving_shell.gd")
 const Pallet := preload("res://scripts/pallet.gd")
@@ -25,7 +40,7 @@ const NightLighting := preload("res://art/kit/night_lighting.gd")
 const TruckLights := preload("res://art/kit/truck_lights.gd")
 const Rain := preload("res://art/kit/rain.gd")
 const RoadPlates := preload("res://art/kit/road_plates.gd")
-const TruckPaint := preload("res://art/kit/truck_paint.gd")
+const FleetTrim := preload("res://scripts/fleet_trim.gd")
 const ForkCamera := preload("res://art/kit/fork_camera.gd")
 const ForkLaser := preload("res://art/kit/fork_laser.gd")
 const Contracts := preload("res://scripts/contracts.gd")
@@ -318,9 +333,14 @@ func _ready() -> void:
 	jobs.append(RECEIVING_JOB)
 	jobs.append_array([PINE_JOB, NORTHLINE_JOB, WILLOW_JOB, PORT_JOB])
 	jobs.append_array([DRIVE_LOCK_LESSON, REACH_LESSON, STAMP_LESSON, LOCKS_LESSON])
+	if controls.handling.get("assisted", false):
+		best_path = best_path.get_basename() + "-assisted.cfg"
 	_best.load(best_path)
 	_seed_medals()
 	_options.load(options_path)
+	var campaign: bool = order.has("mission") and not order.get("sandbox", false) and not order.has("challenge") and not order.get("demo", false)
+	_opening_delivery = campaign and order.mission == 1 and not order.get("extra", false)
+	_delivery_helpers = _opening_delivery or (campaign and bool(_options.get_value("play", "delivery_helpers", false)))
 	ghost_enabled = bool(_options.get_value("play", "ghost", true))
 	hints_enabled = bool(_options.get_value("play", "hints", true))
 	ghost = TrialGhost.new()
@@ -389,7 +409,18 @@ func _ready() -> void:
 		profile = Operator.normalise_profile(career.operator_profile(profile))
 	_operator.dress(profile)
 	_operator_profile = profile
-	_reset_job(entry_job, false)
+	if not order.is_empty():
+		_contract = order
+		_contract_id = order.id
+		if not order.get("handling", {}).is_empty():
+			controls.handling = order.handling
+		if company_owner != null:
+			hud.leave_booked.connect(_exit_story)
+			hud.tow_requested.connect(_tow)
+			hud.practise_requested.connect(_practise_order)
+			_operator_profile = Operator.normalise_profile(company_owner.operator_profile(profile))
+			_operator.dress(_operator_profile)
+	_reset_job(entry_job, not order.is_empty())
 	if not receipt.is_empty():
 		shift.invoice = receipt
 		shift.delivered = receipt.delivered
@@ -438,6 +469,10 @@ func _change_camera_from_pause() -> void:
 
 
 func _return_to_dispatch() -> void:
+	if not order.is_empty():
+		if phase == Phase.FINISHED:
+			_exit_story()
+		return
 	if shift != null and phase == Phase.RUNNING:
 		return
 	if _orientation != null and phase == Phase.FINISHED:
@@ -725,6 +760,12 @@ func select_job(index: int) -> void:
 
 
 func start_or_restart() -> void:
+	if not order.is_empty():
+		if phase == Phase.FINISHED:
+			_exit_story()
+		elif get_tree().paused:
+			restart_story()
+		return
 	if shift != null and phase != Phase.READY:
 		if phase == Phase.FINISHED:
 			_return_to_dispatch()
@@ -830,6 +871,13 @@ func _physics_process(delta: float) -> void:
 	var unstable: bool = truck.is_tipped()
 	_unstable_for = _unstable_for + delta if unstable else 0.0
 	if _unstable_for > 0.65 or truck.position.y < -1.0:
+		if not order.is_empty():
+			if order.get("sandbox", false):
+				restart_story()
+			elif worksite == null or not worksite.recover():
+				_set_paused(true)
+			_unstable_for = 0.0
+			return
 		if _orientation != null:
 			_restart_orientation()
 		elif shift != null:
@@ -840,6 +888,9 @@ func _physics_process(delta: float) -> void:
 	if shift != null:
 		if _dock_stamp >= 0 and elapsed < shift.contract.deadline:
 			_advance_dock_stamp(shift_delta)
+		if order.get("sandbox", false):
+			_update_hud()
+			return
 		var reason := shift.advance(mast, shift_delta, elapsed)
 		if _orientation != null:
 			if _orientation.advance(shift_delta, controls, truck, mast, shift.loads[0], _contract.drops[0], shift.delivered):
@@ -851,8 +902,10 @@ func _physics_process(delta: float) -> void:
 			else:
 				_update_hud()
 			return
-		if career != null:
+		if career != null or company_owner != null:
 			_check_hints(shift_delta)
+		if company_owner != null and reason.is_empty():
+			_save_progress()
 		if reason.is_empty():
 			_update_hud()
 		else:
@@ -907,7 +960,7 @@ func _physics_process(delta: float) -> void:
 
 ## Shows each first-time hint once per career slot, the first time its mechanic comes up.
 func _check_hints(delta: float) -> void:
-	if not hints_enabled or not controls.driving_enabled:
+	if order.get("mission") == 1 or not hints_enabled or not controls.driving_enabled:
 		return
 	if elapsed >= Hints.START_DELAY:
 		for key: String in Hints.AT_START:
@@ -924,10 +977,11 @@ func _check_hints(delta: float) -> void:
 
 
 func _show_hint(key: String) -> void:
-	if _hints_shown.has(key) or career.hint_seen(key):
+	var owner_save := company_owner if company_owner != null else career
+	if _hints_shown.has(key) or owner_save.hint_seen(key):
 		return
 	_hints_shown[key] = true
-	career.mark_hint(key)
+	owner_save.mark_hint(key)
 	shift.hint(Hints.text(key))
 	if not Hints.lesson(key).is_empty():
 		hud.show_practise(Hints.lesson(key))
@@ -1117,6 +1171,8 @@ func _reset_job(index: int, start_now: bool) -> void:
 			profile = career.quote(_contract_id).get("truck", profile)
 		if _orientation != null:
 			profile = Truck.STARTER
+	if not order.is_empty():
+		profile = order.profile
 	truck.apply_profile(profile)
 	_apply_kit(profile)
 	_reset_layout(start_now)
@@ -1127,6 +1183,8 @@ func _reset_job(index: int, start_now: bool) -> void:
 		shift = null
 	if index == JobHUD.PAID_SHIFT:
 		shift = PaidShift.new()
+		if order.has("quote"):
+			shift.quote = order.quote
 		shift.name = "PaidShift"
 		shift.contract = _contract
 		if career != null and career.error == OK and career.accepted() == _contract_id:
@@ -1244,6 +1302,18 @@ func _reset_job(index: int, start_now: bool) -> void:
 			ghost.build(truck, mast, pallet, _operator_profile)
 			ghost.show_at(0.0)
 	_update_ghost()
+	if not order.is_empty():
+		_first_lift = false
+		_saved_count = 0
+		if _resume_order and order.has("checkpoint"):
+			var point: Dictionary = order.checkpoint
+			shift.restore_progress(point)
+			elapsed = point.elapsed
+			_saved_count = shift.delivered
+			truck.global_transform = point.truck
+			truck.reset_physics_interpolation()
+		_resume_order = false
+		story_started.emit()
 	_update_hud()
 
 
@@ -1373,6 +1443,8 @@ func _apply_kit(profile: int) -> void:
 	_kit = {"upgrades": [], "paint": 0, "condition": 100}
 	if job_index == JobHUD.PAID_SHIFT and _orientation == null and career != null and career.error == OK:
 		_kit = career.truck_kit(profile)
+	if order.has("kit"):
+		_kit = order.kit
 	var fitted: Array = _kit.upgrades
 	var grip := "grip_tires" in fitted
 	truck.wet_grip = Truck.GRIP_TIRES_WET if grip else 1.0
@@ -1380,7 +1452,7 @@ func _apply_kit(profile: int) -> void:
 	truck.blue_spot = "blue_spot" in fitted
 	feedback.quiet_drive = "quiet_drive" in fitted
 	mast.lift_scale = Economy.wear_lift(_kit.condition)
-	TruckPaint.apply(truck.get_node(^"TruckArt"), profile, _kit.paint)
+	FleetTrim.apply(truck, profile, _kit)
 	var laser := truck.get_node_or_null(NodePath(ForkLaser.NODE))
 	if "fork_laser" in fitted and laser == null:
 		ForkLaser.of(truck)
@@ -1591,6 +1663,15 @@ static func medal_slots() -> int:
 
 
 func _clock_out_shift() -> void:
+	if not order.is_empty():
+		if company_owner == null:
+			_exit_story()
+		elif order.mission == 1 and not order.get("extra", false) and not order.replay:
+			if company_owner.leave_story(true) == OK:
+				_exit_story()
+		else:
+			_finish_shift("Clocked out")
+		return
 	if _orientation != null and phase == Phase.RUNNING:
 		if career.finish_orientation(0) != OK:
 			return
@@ -1612,6 +1693,24 @@ func _finish_shift(reason: String) -> void:
 	shift.settle(reason, elapsed, mast, holt_result)
 	if _is_paid_yard():
 		yard.crossing.halt()
+	if not order.is_empty():
+		phase = Phase.FINISHED
+		_set_paused(false)
+		controls.driving_enabled = false
+		controls.clear_held()
+		controls.hide()
+		if order.has("challenge"):
+			load("res://scripts/challenges.gd").record(self, order)
+		shift.invoice.drops = shift.drops
+		shift.invoice.base_complete = shift.base_complete()
+		if worksite != null and shift.base_complete():
+			worksite.finish()
+		_ending = true
+		hud.hide()
+		_save_story()
+		var watch := shift.base_complete() and not bool(_options.get_value("play", "Reduced motion", false))
+		get_tree().create_timer(1.5 if watch else 0.2).timeout.connect(_exit_story)
+		return
 	_save_settlement()
 	phase = Phase.FINISHED
 	_set_paused(false)
@@ -1644,6 +1743,41 @@ func _stop_driving() -> void:
 	_update_hud()
 
 
+func _update_delivery_helpers(status: JobHUD.Status, objective: String) -> void:
+	var index := shift.objective_load
+	controls.highlight = ""
+	if status != JobHUD.Status.ACTIVE or index < 0:
+		hud.clear_bay()
+		if is_instance_valid(_bay_edges):
+			_bay_edges.hide()
+		return
+	var bay: Vector3 = shift.contract.drops[index]
+	var load := shift.loads[index]
+	var gap := (load.position - bay) * Vector3(1, 0, 1)
+	var carrying := shift.delivering or (_opening_delivery and _first_lift)
+	hud.point_to_bay(camera_rig.camera, bay, shift.contract.numbers[index],
+		gap.length() if carrying else -1.0, controls._regions.lift.position.x)
+	if not is_instance_valid(_bay_edges):
+		var paint := Kit.Builder.new()
+		var half := shift.bay_half()
+		for side: float in [-1.0, 1.0]:
+			var edge := Vector3(side * (half.x + 0.09), 0.02, 0)
+			paint.box(edge, Vector3(0.15, 0.012, half.y * 2.0), BAY_PAINT)
+		_bay_edges = paint.build(_markers, "BayEdges", false, true)
+	_bay_edges.global_position = bay
+	_bay_edges.show()
+	if _opening_delivery:
+		return
+	if objective.begins_with("Lower the load") or objective.begins_with("Raise the load"):
+		controls.highlight = "lift"
+	elif objective.begins_with("Unlock"):
+		controls.highlight = "locks"
+	elif objective.begins_with("Deliver to Bay") or objective.begins_with("Set down at") or objective.begins_with("Back out"):
+		controls.highlight = "drive"
+	elif not carrying and load.cargo_kind != "container" and elapsed > 0.05:
+		controls.highlight = "lift" if _intro_steps._forks_in(truck, mast, load, -truck.global_basis.z) else "drive"
+
+
 func _update_hud() -> void:
 	var status := JobHUD.Status.DISPATCH
 	if phase == Phase.RUNNING:
@@ -1660,6 +1794,29 @@ func _update_hud() -> void:
 		var check_in := _check_in_prompt() if phase == Phase.RUNNING and shift.next_stamp() >= 0 else ""
 		if not check_in.is_empty():
 			shift_objective = check_in
+		if _delivery_helpers:
+			_update_delivery_helpers(status, shift_objective)
+		if _opening_delivery and status == JobHUD.Status.ACTIVE:
+			var first := shift.loads[0]
+			if first.tine_contact and first.position.y > 0.07:
+				_first_lift = true
+			var bay: Vector3 = shift.contract.drops[0]
+			var gap := (first.position - bay) * Vector3(1, 0, 1)
+			# A low carry can dip below the pickup threshold while still on the forks.
+			if _first_lift and shift_objective.begins_with("Pick up") and first.tine_contact and mast.height > 0.15:
+				shift_objective = "Deliver to Bay " + shift.contract.numbers[0]
+			if not _first_lift:
+				var inserted := elapsed > 0.05 and _intro_steps._forks_in(truck, mast, first, -truck.global_basis.z)
+				controls.highlight = "lift" if inserted else "drive"
+				shift_objective = "Lift the pallet" if inserted else "Drive into the pallet"
+			elif shift_objective.begins_with("Deliver to Bay"):
+				controls.highlight = "drive"
+				if gap.z > 1.1 and absf(gap.x) < 0.6:
+					shift_objective = "Bay %s · Follow the arrows" % shift.contract.numbers[0]
+			elif shift_objective.begins_with("Lower the load"):
+				controls.highlight = "lift"
+			else:
+				controls.highlight = ""
 		if _orientation != null and phase == Phase.RUNNING:
 			shift_objective = "Orientation"
 		if _crossing_wait and phase == Phase.RUNNING:
@@ -1670,7 +1827,14 @@ func _update_hud() -> void:
 				and yard.crossing.contract_warning_at(truck.position, truck.linear_velocity):
 			shift_objective = "Cross traffic · Wait"
 		hud.show_shift(maxf(0.0, shift.contract.deadline - elapsed), shift_objective, shift.delivered,
-			shift.load_count(), status, camera_rig.in_cab, shift.invoice, _contract, shift.earned())
+			shift.load_count(), status, camera_rig.in_cab, shift.invoice, shift.contract, shift.earned(),
+			shift.incident, shift.missing_freight)
+		if not order.is_empty():
+			hud.show_story(order, status)
+			if order.has("challenge"):
+				hud._clock.text = "%s  ·  %.1f s" % [order.challenge, elapsed]
+			if not _save_notice.is_empty():
+				hud._clock.text = _save_notice
 		if _orientation != null:
 			hud.show_orientation(_orientation.prompt(mast) if phase == Phase.RUNNING else "",
 				_orientation.step, OrientationSteps.STEPS.size())
@@ -1843,6 +2007,7 @@ func _build_markers(job: Dictionary) -> void:
 	_contract_props = null
 	_markers = Node3D.new()
 	_markers.name = "JobMarkers"
+	_bay_edges = null
 	_active_layout().add_child(_markers)
 	if _is_shop() or _is_timber_yard() or work_venue != null:
 		_markers.position.x = -_active_layout().position.x
@@ -1976,10 +2141,15 @@ func _mark_load(paint: Kit.Builder, index: int) -> void:
 	elif timber_contract or (not warehouse_contract and bay.z < 0.0):
 		approach = Vector3.FORWARD
 	var floor_bay := bay if on_apron else bay * Vector3(1, 0, 1)
-	if warehouse_contract:
+	if _opening_delivery:
+		_bay_outline(paint, floor_bay, shift.bay_half(), Vector3.FORWARD, number)
+		for step: int in range(1, 5):
+			var tip := pickup_floor + Vector3(0, 0.022, -step - 0.36)
+			paint.arrow(tip, Vector3.FORWARD, 0.5, 0.92, BAY_PAINT)
+	elif warehouse_contract:
 		_warehouse_slot(paint, floor_bay, shift.bay_half(), approach, number)
 	else:
-		_bay_outline(paint, floor_bay, BAY_HALF, approach, number)
+		_bay_outline(paint, floor_bay, shift.bay_half(), approach, number)
 		_sign("BAY " + number, bay + approach * 1.45 + Vector3.UP * 1.30, Kit.INK)
 	if _contract.get("stack", false):
 		var tag := Kit.label(number, 0.31, Kit.IVORY, false, true, false)
@@ -2131,3 +2301,65 @@ func _sign(caption: String, location: Vector3, colour: Color) -> void:
 	sign.outline_size = 14
 	sign.position = location
 	_markers.add_child(sign)
+
+
+func restart_story() -> void:
+	if order.is_empty() or _ending:
+		return
+	if company_owner != null and company_owner.save_progress(order.booking_id, {}) != OK:
+		_save_notice = "Could not reset saved progress."
+		_update_hud()
+		return
+	_pending_job = job_index
+	_pending_start = true
+	_set_paused(false)
+
+
+func _save_progress() -> void:
+	if shift.delivered == _saved_count or order.has("event") or order.has("two_crew") \
+			or order.has("blockers") or order.has("cover") or order.has("displaced") or shift.missing_freight:
+		return
+	if truck.linear_velocity.length() > 0.6 or _dock_stamp >= 0 or truck.is_tipped():
+		return
+	var checkpoint := shift.progress(truck, elapsed)
+	if checkpoint.is_empty():
+		return
+	if company_owner.save_progress(order.booking_id, checkpoint) == OK:
+		_saved_count = shift.delivered
+	else:
+		_saved_count = shift.delivered
+		shift.hint("Could not save this stop.")
+
+
+func _save_story() -> bool:
+	if company_owner == null or _settlement_saved:
+		return true
+	_settlement_saved = company_owner.finish_story(order.booking_id, shift.invoice) == OK
+	if not _settlement_saved:
+		_save_notice = "Could not save. Tap Dispatch to retry."
+		hud.show()
+		_update_hud()
+	return _settlement_saved
+
+
+func _tow() -> void:
+	if worksite == null or not get_tree().paused:
+		return
+	_set_paused(false)
+	if not worksite.recover():
+		shift.hint("Start area blocked. Move the freight or restart.")
+
+
+func _practise_order(lesson: String) -> void:
+	var index := JobHUD.LESSON_LABELS.find(lesson)
+	if index < 0 or not get_tree().paused:
+		return
+	get_tree().paused = false
+	practice_requested.emit(JobHUD.LESSON_INDICES[index])
+
+
+func _exit_story() -> void:
+	if _ending and not _save_story():
+		return
+	get_tree().paused = false
+	main_menu_requested.emit()

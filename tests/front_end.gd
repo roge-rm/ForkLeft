@@ -57,6 +57,14 @@ func _run() -> void:
 	radio._process(radio.CROSSFADE * 0.5)
 	_expect(not outgoing.playing and radio._players[radio._current] == incoming
 		and is_equal_approx(db_to_linear(incoming.volume_db), radio.LEVEL), "The incoming track takes over at full radio gain")
+	var call_card := Control.new()
+	radio.add_child(call_card)
+	radio.follow_call(call_card)
+	radio._process(0.25)
+	_expect(db_to_linear(incoming.volume_db) < radio.LEVEL, "Music fades under crew calls")
+	call_card.free()
+	radio._process(0.5)
+	_expect(is_equal_approx(db_to_linear(incoming.volume_db), radio.LEVEL), "Music returns when a call ends")
 
 	_press("Settings")
 	_expect(not _front._home_art.is_visible_in_tree(), "Settings uses its own background")
@@ -126,7 +134,7 @@ func _run() -> void:
 
 	var player := radio._players[radio._current]
 	var track_before := player.stream
-	_press("Continue")
+	_press("Daily work")
 	var game := _front._game
 	var hud: HUD = game.hud
 	await _complete_orientation(game)
@@ -284,7 +292,7 @@ func _complete_orientation(game: Dispatch) -> void:
 func _skip_and_clock_out() -> void:
 	_press("Career")
 	_press("Slot 3   North Yard  ·  Day 1")
-	_press("Continue")
+	_press("Daily work")
 	var game := _front._game
 	var hud: HUD = game.hud
 	_expect(hud._orientation_card.is_visible_in_tree(), "Another new career offers Orientation")
@@ -327,7 +335,7 @@ func _skip_and_clock_out() -> void:
 	_press("Delete permanently")
 	_press("Slot 3   Empty slot")
 	_set_career_name("South Yard")
-	_press("Continue")
+	_press("Daily work")
 	game = _front._game
 	hud = game.hud
 	hud._start_orientation.pressed.emit()
@@ -392,8 +400,8 @@ func _send_key(key: Key, pressed: bool) -> void:
 
 func _check_career_slots() -> void:
 	var buttons := _items(_front._page, "Button")
-	_expect(buttons[0].text == "Career" and buttons.all(func(button: Button) -> bool: return button.text != "Operator"),
-		"Career is first on Main menu and operator editing is inside it")
+	_expect(buttons[0].text == "Take your first shift" and buttons.all(func(button: Button) -> bool: return button.text != "Operator"),
+		"The first shift leads the Main menu and operator editing is inside it")
 	var legacy := Career.new(_front.career_path)
 	var state := legacy._state.duplicate(true)
 	state.day = 7
@@ -405,7 +413,7 @@ func _check_career_slots() -> void:
 	_press("Career")
 	_expect(_items(_front._page, "Button").size() == 4, "Career menu offers three slots and Back")
 	_press("Slot 1   Career  ·  Day 7")
-	_press("Continue")
+	_press("Daily work")
 	var game := _front._game
 	_expect(game.career.day() == 7 and game.career.cash() == 2400
 		and game.career.operator_profile({}).skin == 2,

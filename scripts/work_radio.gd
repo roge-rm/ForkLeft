@@ -18,6 +18,12 @@ var _players: Array[AudioStreamPlayer] = []
 var _current := 0
 var _fade_left := 0.0
 var _fade_length := 0.0
+var _call: WeakRef
+var _gain := 1.0
+
+
+func follow_call(card: Control) -> void:
+	_call = weakref(card)
 
 
 func _ready() -> void:
@@ -66,18 +72,23 @@ func _process(delta: float) -> void:
 	if not enabled or _background or _unfocused or not has_tracks():
 		return
 	var outgoing := _players[_current]
+	var card: Control = _call.get_ref() if _call else null
+	var target := 0.45 if card and card.is_visible_in_tree() else 1.0
+	_gain = move_toward(_gain, target, delta * (4.0 if target < _gain else 1.5))
+	var level := LEVEL * _gain
 	if _fade_left > 0.0:
 		_fade_left = maxf(0.0, _fade_left - delta)
 		var amount := 1.0 - _fade_left / _fade_length
-		outgoing.volume_db = linear_to_db(maxf(0.0001, LEVEL * cos(amount * PI * 0.5)))
-		_players[1 - _current].volume_db = linear_to_db(maxf(0.0001, LEVEL * sin(amount * PI * 0.5)))
+		outgoing.volume_db = linear_to_db(maxf(0.0001, level * cos(amount * PI * 0.5)))
+		_players[1 - _current].volume_db = linear_to_db(maxf(0.0001, level * sin(amount * PI * 0.5)))
 		if _fade_left == 0.0:
 			outgoing.stop()
 			_current = 1 - _current
 		return
 	if not outgoing.playing:
-		_play_next(outgoing, LEVEL)
+		_play_next(outgoing, level)
 		return
+	outgoing.volume_db = linear_to_db(level)
 	var length := outgoing.stream.get_length()
 	var remaining := length - outgoing.get_playback_position()
 	var next := _tracks[_peek_next()]

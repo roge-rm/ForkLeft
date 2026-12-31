@@ -11,6 +11,7 @@ const REACH_CAB_MIN_PITCH := -0.65
 const REACH_CAB_MAX_PITCH := 1.40
 const CHASE_OBSTACLES := 1 | 8 | 32
 const SNAP_BACK_DELAY := 2.0
+const RETURN_TIME := 0.36
 const Contracts := preload("res://scripts/contracts.gd")
 const Truck := preload("res://scripts/truck.gd")
 const StandUpArt := preload("res://art/kit/stand_up_truck.gd")
@@ -31,6 +32,8 @@ var yaw := 0.0
 var pitch := 0.0
 var _snap_origin := Vector2.INF
 var _snap_remaining := 0.0
+var _placing := false
+var _return_start := Vector2.INF
 
 
 func _ready() -> void:
@@ -47,12 +50,7 @@ func _process(delta: float) -> void:
 		var desk := check_in_desk
 		camera.look_at_from_position(desk + Vector3(1.68, 2.35, -3.42), desk + Vector3(0, 0.94, -1.12))
 		return
-	if _snap_remaining > 0.0:
-		_snap_remaining = maxf(0.0, _snap_remaining - delta)
-		if _snap_remaining == 0.0:
-			yaw = _snap_origin.x
-			pitch = _snap_origin.y
-			_cancel_snap_back()
+	_update_snap(delta)
 	var heading := truck.global_basis.z
 	var reach_truck: bool = truck.profile_index == Truck.REACH
 	var orientation := Basis(Vector3.UP, atan2(heading.x, heading.z))
@@ -101,6 +99,12 @@ func _process(delta: float) -> void:
 		var raised := maxf(0.0, mast.height - 0.9) * 0.58 * _forward_facing_weight()
 		target.y += raised
 		chase.y += raised * 0.48
+	if controls.handling.elevated:
+		chase.y += 1.6
+		chase.x += 3.6 if truck.profile_index == Truck.HANDLER else 2.3
+		chase.z *= 1.12
+		if not controls.looking_back:
+			target += orbit * Vector3.FORWARD * (1.25 if truck.profile_index == Truck.HANDLER else 0.45)
 	var angle := Basis(Vector3.RIGHT, pitch)
 	var offset := truck.global_position + orbit * angle * chase
 	var ray := PhysicsRayQueryParameters3D.create(target, offset, CHASE_OBSTACLES)
@@ -112,6 +116,8 @@ func _process(delta: float) -> void:
 		if offset.distance_to(target) < 0.3:
 			offset = truck.global_position + Vector3.UP * 2.0 + orbit.z * 0.5
 	camera.look_at_from_position(offset, target)
+	if controls.handling.guides:
+		_project_fork_cues()
 
 
 func _reach_eye() -> Vector3:
@@ -180,15 +186,37 @@ func _drag_camera(motion: Vector2) -> void:
 		pitch = clampf(pitch - motion.y * 0.009, -0.5, 0.4)
 
 
+func _update_snap(delta: float) -> void:
+	if _snap_origin == Vector2.INF:
+		return
+	if controls.lift or controls.tilt or controls.fork_shift or controls.fork_spread or controls.reach:
+		_placing = true
+	if _snap_remaining <= 0.0 or (_placing and truck.linear_velocity.length_squared() < 0.45 * 0.45):
+		return
+	_snap_remaining = maxf(0.0, _snap_remaining - delta)
+	if _snap_remaining >= RETURN_TIME:
+		return
+	if _return_start == Vector2.INF:
+		_return_start = Vector2(yaw, pitch)
+	var weight := smoothstep(0.0, RETURN_TIME, RETURN_TIME - _snap_remaining)
+	yaw = lerp_angle(_return_start.x, _snap_origin.x, weight)
+	pitch = lerpf(_return_start.y, _snap_origin.y, weight)
+	if _snap_remaining == 0.0:
+		_cancel_snap_back()
+
+
 func _hold_snap_back() -> void:
+	_return_start = Vector2.INF
 	_snap_remaining = 0.0
 
 
 func _schedule_snap_back() -> void:
 	if _snap_origin != Vector2.INF:
-		_snap_remaining = SNAP_BACK_DELAY
+		_snap_remaining = SNAP_BACK_DELAY + RETURN_TIME
 
 
 func _cancel_snap_back() -> void:
+	_placing = false
+	_return_start = Vector2.INF
 	_snap_origin = Vector2.INF
 	_snap_remaining = 0.0

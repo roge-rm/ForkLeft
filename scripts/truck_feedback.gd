@@ -60,6 +60,8 @@ func _ready() -> void:
 	add_child(_cue)
 	_dock.position = Shell.DOCK + Vector3(0, 1.7, 1.0)
 	_truck.fork_struck.connect(_on_fork_struck)
+	_truck.hazard_struck.connect(func(_kind: String, _severity: float) -> void:
+		_controls.pulse(55))
 
 
 func set_loads(loads: Array) -> void:
@@ -143,6 +145,7 @@ func _carried_mass(play_chain: bool) -> float:
 			kg += load.mass
 			if load not in _tine_contacts:
 				_tine_contacts.append(load)
+				_controls.pulse(26)
 				if play_chain:
 					_play_at(Sound.CHAIN, load.global_position, 0.40)
 		else:
@@ -154,7 +157,8 @@ func _update_truck_mix(delta: float, sound: bool, lifting: bool, lowering: bool,
 	var speed := Vector2(_truck.linear_velocity.x, _truck.linear_velocity.z).length()
 	var travel := clampf(speed / 5.0, 0.0, 1.0)
 	var scrub := clampf((_truck.tire_scrub - 0.10) / 2.2, 0.0, 1.0)
-	var payload := clampf(kg / 1000.0, 0.0, 1.0)
+	var capacity: float = Truck.PROFILES[_truck.profile_index].capacity
+	var payload := clampf(kg / capacity, 0.0, 1.0)
 	var effort := clampf(_truck.drive_effort + (0.18 + 0.22 * payload if lifting else 0.0), 0.0, 1.0)
 	var rpm := clampf(travel * 0.63 + effort * 0.72, 0.0, 1.0)
 	var drift := 0.014 * sin(_age * 0.74) + 0.007 * sin(_age * 1.77)
@@ -177,8 +181,8 @@ func _update_truck_mix(delta: float, sound: bool, lifting: bool, lowering: bool,
 	var motor_gain: float = (whine * 0.19 + _truck.drive_effort * 0.13) * engine_gain
 	_mix(Sound.ELECTRIC, motor_gain if electric else 0.0,
 		(0.56 if compact else 0.64) + whine * 0.86 + _truck.drive_effort * 0.08 + drift, delta)
-	var pump := (0.24 + 0.16 * payload) if lifting else (0.15 if trimming else 0.0)
-	_mix(Sound.PUMP, pump * cab_gain if sound else 0.0, (0.92 if compact else 1.0) - 0.09 * payload + drift, delta)
+	var pump := (0.21 + 0.23 * payload) if lifting else (0.15 if trimming else 0.0)
+	_mix(Sound.PUMP, pump * cab_gain if sound else 0.0, (0.92 if compact else 1.0) - 0.14 * payload + drift, delta)
 	_mix(Sound.LOWER, 0.25 * cab_gain if sound and lowering else 0.0, 0.97 + drift, delta)
 	var on_floor: bool = sound and _truck.grounded
 	_mix(Sound.ROLL, travel * 0.22 * cab_gain if on_floor else 0.0, 0.76 + travel * 0.57, delta)
@@ -258,6 +262,7 @@ func _on_load_contact(body: Node, load: Pallet) -> void:
 
 
 func _on_fork_struck(at: Vector3, strength: float) -> void:
+	_controls.pulse(40)
 	_play_at(Sound.STEEL, at, strength)
 
 

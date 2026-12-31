@@ -333,6 +333,9 @@ func configure_attachment(shift: float, spacing: Vector2) -> void:
 
 
 func pallet_is_clear(pallet: RigidBody3D) -> bool:
+	# The truck adds its collision shapes after the scene enters the tree.
+	if not _backrest.is_inside_tree():
+		return false
 	if pallet is Pallet and pallet.cargo_kind == "container":
 		return not pallet.container_locked
 	var space := get_world_3d().direct_space_state

@@ -107,6 +107,17 @@ func _draw() -> void:
 		draw_circle(_point(at, span), 3.2, PICKUP, true, -1, true)
 	for at: Vector3 in _contract.drops:
 		draw_rect(Rect2(_point(at, span) - Vector2(3, 3), Vector2(6, 6)), DROP)
+	if _contract.has("mission"):
+		var font := ThemeDB.fallback_font
+		var origin := _point(_contract.start, span)
+		var forward := Vector2.UP.rotated(-_contract.get("heading", 0.0))
+		var side := forward.orthogonal() * 3
+		draw_colored_polygon(PackedVector2Array([origin + forward * 6, origin + side, origin - side]), Color("69f3d2"))
+		for i: int in _contract.pickups.size():
+			for point: Vector3 in [_contract.pickups[i], _contract.drops[i]]:
+				var at := _point(point, span) + Vector2(3, -2)
+				draw_string_outline(font, at, str(i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, 3, WALL)
+				draw_string(font, at, str(i + 1), HORIZONTAL_ALIGNMENT_LEFT, -1, 10, DROP)
 	if _contract.get("dock_check_in", false):
 		var box := Venues.check_in(_contract)
 		var start := _point(Vector3(box.position.x, 0, box.position.y), span)

@@ -14,7 +14,15 @@ if [[ $# -gt 1 || ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
 	exit 1
 fi
 
-mapfile -t android_versions < <(sed -n 's/^version\/name="\([^"]*\)"$/\1/p' export_presets.cfg)
+mapfile -t android_versions < <(awk -F'"' '
+	/^\[preset/ { version = "" }
+	/^version\/name=/ { version = $2 }
+	/^package\/unique_name="com[.]rm[.]forkleft"$/ { print version }
+' export_presets.cfg)
+if [[ ${#android_versions[@]} != 2 ]]; then
+	echo "Expected the Android and Android emulator production presets." >&2
+	exit 1
+fi
 for android_version in "${android_versions[@]}"; do
 	if [[ "$android_version" != "$version" ]]; then
 		echo "Android preset version $android_version differs from project version $version." >&2

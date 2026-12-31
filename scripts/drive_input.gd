@@ -28,12 +28,15 @@ const ATTACHMENT_TRAVEL := 0.24
 const MAST_TRAVEL := 0.37
 const STICK_DEADZONE := 0.06
 const STOP_SPEED := 0.06
+const Handling := preload("res://scripts/handling.gd")
 const TruckFeedback := preload("res://scripts/truck_feedback.gd")
 const ScreenInsets := preload("res://scripts/screen_insets.gd")
 
 @onready var _truck: RigidBody3D = $"../Truck"
 @onready var _mast = $"../Truck/MastMount"
 
+var handling := Handling.read(ConfigFile.new())
+var _last_pulse := -1000
 var driving_enabled := true
 var drive := 0.0
 var brake_amount := 0.0
@@ -93,6 +96,10 @@ var _spreader_request := false
 
 
 func _ready() -> void:
+	if "options_path" in get_parent():
+		var options := ConfigFile.new()
+		options.load(get_parent().options_path)
+		handling = Handling.read(options)
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	for colour: Color in [BUTTON_COLOUR, UTILITY_COLOUR, ACTIVE_COLOUR, WARNING_COLOUR,
 			ENAMEL, TEXT_COLOUR, SWITCH_SLOT, BRAKE_COLOUR]:
@@ -103,6 +110,15 @@ func _ready() -> void:
 	resized.connect(update_layout)
 	update_layout()
 	add_child(TruckFeedback.new())
+
+
+func pulse(milliseconds: int) -> void:
+	var now := Time.get_ticks_msec()
+	if not driving_enabled or handling.vibration == 0 or now - _last_pulse < 135:
+		return
+	_last_pulse = now
+	if OS.has_feature("mobile"):
+		Input.vibrate_handheld(milliseconds, 0.38 if handling.vibration == 1 else 1.0)
 
 
 func update_layout() -> void:
@@ -291,6 +307,7 @@ func _lock_drive_at_side(touch: Dictionary, point: Vector2) -> bool:
 	if touch.get("drive_exit_side", 0) != side or absf(point.x - edge) < DRIVE_LOCK_MARGIN * _control_scale:
 		return false
 	_locked_drive = touch.drive_exit_request
+	pulse(18)
 	return true
 
 
@@ -328,6 +345,7 @@ func _park_at_brake_edge(touch: Dictionary, point: Vector2) -> bool:
 
 func _toggle_parking_brake() -> void:
 	parking_brake = not parking_brake
+	pulse(18)
 	_park_waits_for_neutral = not parking_brake
 	_cancel_drive_lock()
 
@@ -510,7 +528,7 @@ func _update_drive() -> void:
 			pressure = absf(_drive_request)
 	brake = pressure > 0.0
 	brake_amount = pressure
-	drive = 0.0 if brake or _park_waits_for_neutral else _drive_request
+	drive = 0.0 if brake or _park_waits_for_neutral else Handling.drive_axis(_drive_request, handling.soft_drive)
 	if drive > 0.0 and not was_forward:
 		_rear_latched = false
 	looking_back = _held(KEY_B) or _rear_latched
@@ -536,6 +554,7 @@ func _draw() -> void:
 	_draw_brake(font)
 	if _locked_drive != 0.0:
 		var drive_box: Rect2 = _regions.drive
+		draw_rect(drive_box, ENAMEL, false, 2.0 * _control_scale)
 		_draw_caption(Rect2(drive_box.position + Vector2(0, 26) * _control_scale,
 			Vector2(46, 20) * _control_scale), "LOCKED", font, 10, ENAMEL)
 	_draw_view_buttons()
@@ -568,9 +587,12 @@ func _draw() -> void:
 			label = Rect2(_regions.lift.position.x - width - 6 * _control_scale, fork_top,
 				width, 26 * _control_scale)
 			_draw_button(label, fork_status, false, font, 15)
-		if cab_view:
+		if handling.guides or (cab_view and handling.preset != "simulation"):
 			for point: Vector2 in fork_cues:
 				if not label.has_point(point) and _fork_cue_visible(point):
+					if handling.guides:
+						draw_circle(point, 8, PUCK_INK, false, 4.0, true)
+						draw_circle(point, 8, ENAMEL, false, 2.0, true)
 					draw_line(point - Vector2(5, 5), point + Vector2(5, -5), TEXT_COLOUR, 2.0)
 	if _regions.has(highlight) and _region_enabled(highlight):
 		_draw_highlight(_regions[highlight])

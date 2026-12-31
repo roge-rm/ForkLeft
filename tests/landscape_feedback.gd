@@ -28,9 +28,7 @@ func _run() -> void:
 	var args := OS.get_cmdline_user_args()
 	if "--reach" in args:
 		await _check_reach()
-		DirAccess.remove_absolute(_scene.options_path)
-		_scene.queue_free()
-		await _steps(2)
+		await _close_scene()
 		if _failures == 0:
 			print("Reach input and high-lift camera checks passed.")
 		quit(mini(_failures, 1))
@@ -44,9 +42,7 @@ func _run() -> void:
 			await _check_landscape(Vector2i(1000, 450))
 			await _check_drive_lock()
 			await _check_attachments()
-		DirAccess.remove_absolute(_scene.options_path)
-		_scene.queue_free()
-		await _steps(2)
+		await _close_scene()
 		if _failures == 0:
 			print("Landscape touch checks passed at 16:9 and 20:9.")
 		quit(mini(_failures, 1))
@@ -59,12 +55,20 @@ func _run() -> void:
 	await _check_drive_lock()
 	await _check_feedback()
 	await _check_attachments()
-	DirAccess.remove_absolute(_scene.options_path)
-	_scene.queue_free()
-	await _steps(2)
+	await _close_scene()
 	if _failures == 0:
 		print("Landscape feedback passed: separate steering and drive, attachment controls, fork cues and sounds.")
 	quit(mini(_failures, 1))
+
+
+func _close_scene() -> void:
+	DirAccess.remove_absolute(_scene.options_path)
+	_scene.queue_free()
+	await _steps(2)
+	# Give the mixer time to release playback when running at fixed fps.
+	for tick: int in 10:
+		OS.delay_msec(12)
+		await process_frame
 
 
 func _check_brakes(window_size: Vector2i) -> void:
@@ -315,7 +319,9 @@ func _check_snap_back() -> void:
 	_touch(0, point + motion, false)
 	_rig._process(1.95)
 	_expect(dragged.is_equal_approx(Vector2(_rig.yaw, _rig.pitch)), "View stays moved for two seconds after release")
-	_rig._process(0.06)
+	_rig._process(0.20)
+	_expect(_rig.yaw > dragged.x and _rig.yaw < start.x, "The return eases towards the saved heading")
+	_rig._process(0.25)
 	_expect(start.is_equal_approx(Vector2(_rig.yaw, _rig.pitch)), "Snap back restores the pre-drag yaw and pitch")
 
 	_touch(0, point, true)

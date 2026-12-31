@@ -197,7 +197,8 @@ func _check_upgrades() -> void:
 	var path := _path + ".upgrades"
 	_write_day(path, 9, 442, 0)
 	var old := Career.new(path)
-	_expect(old.error == OK and old.truck_kit(Truck.STARTER) == {"upgrades": [], "paint": 0, "condition": 100},
+	_expect(old.error == OK and old.truck_kit(Truck.STARTER) == {"upgrades": [], "paint": 0, "condition": 100,
+			"clean": false, "beacon": false, "stripes": false},
 		"A save from before upgrades opens with none fitted and factory paint")
 	var save := ConfigFile.new()
 	save.load(path)
@@ -238,7 +239,8 @@ func _check_upgrades() -> void:
 	_expect(career.buy_upgrade(Truck.STARTER, "blue_spot") == OK and career.repaint(Truck.STARTER, 3) == OK,
 		"The Mini takes upgrades and paint of its own")
 	career = Career.new(path)
-	_expect(career.truck_kit(Truck.COMPACT).paint == 2 and career.truck_kit(Truck.STARTER) == {"upgrades": ["blue_spot"], "paint": 3, "condition": 100},
+	_expect(career.truck_kit(Truck.COMPACT).paint == 2 and career.truck_kit(Truck.STARTER) == {"upgrades": ["blue_spot"], "paint": 3, "condition": 100,
+			"clean": false, "beacon": false, "stripes": false},
 		"Paint and upgrades survive a reload")
 	# Trading the Mini in drops its upgrades and paint; the trade credit stays the same.
 	save.load(path)

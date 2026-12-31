@@ -53,6 +53,7 @@ const CLEAN_SLIDE := 0.05
 const TIGHT_SLACK := 0.55
 const TIGHT_CENTRE := 0.07
 
+var partner: Node
 var quote: Dictionary
 var contract := Contracts.RECEIVING
 var loads: Array[Pallet] = []
@@ -60,6 +61,17 @@ var delivered := 0
 var invoice: Dictionary = {}
 ## Hard contacts this shift, counted once per warning gap like the notices.
 var contacts := 0
+var incident := ""
+var missing_freight := false
+var _issues: Array[String] = []
+var _tags: Array[String] = []
+var _consumed: Dictionary = {}
+var _focus := -1
+# Updated with the objective so the marker follows the same load.
+var objective_load := -1
+var delivering := false
+var obstruction_prompt := ""
+var _edge: MeshInstance3D
 ## Truck wear points from hard contacts this shift. Each warning gap counts its hardest contact.
 var wear := 0
 ## Loads that left the forks and touched down outside their bay, even if picked up again.
@@ -89,6 +101,7 @@ var _dropped: Array[bool] = []
 var _notices: Array[Dictionary] = []
 var _notice_left := 0.0
 var _clock := 0.0
+var _shift_time := 0.0
 var _last_warning := -INF
 var _last_contact := -INF
 var _contact_wear := 0
@@ -194,6 +207,8 @@ func base_delivered() -> int:
 
 ## Every load from the offer as quoted is delivered. A rush load only adds overtime.
 func base_complete() -> bool:
+	if partner != null and partner.delivered < partner.plan.size():
+		return false
 	return base_delivered() == (base_contract.pickups.size() if rush_index >= 0 else load_count())
 
 
@@ -218,12 +233,16 @@ func _spawn_load(index: int, active: bool) -> void:
 	load.timber_bundle = contract.get("timber", false)
 	load.cargo_kind = contract.get("cargo_kind", "")
 	load.load_centre = contract.get("load_centre", 0.80)
+	if contract.has("centres"):
+		load.load_centre = contract.centres[index]
+	if contract.has("cargo"):
+		load.cargo_kind = contract.cargo[index]
 	load.narrow_slots = contract.has("fork_fit")
 	load.damage_speed = contract.get("damage_speed", load.damage_speed)
 	if fragile_load() == index:
 		load.damage_speed = minf(load.damage_speed, JobBoard.FRAGILE_DAMAGE_SPEED)
 	load.freeze = true
-	load.mass = contract.mass
+	load.mass = contract.masses[index] if contract.has("masses") else contract.mass
 	load.cargo_colour = contract.get("cargo_colour", Kit.INK_LIGHT if load.steel_stillage else Kit.CARTON)
 	if fragile_load() == index:
 		load.cargo_colour = load.cargo_colour.lerp(Color("8ea7a8"), 0.55)
@@ -232,6 +251,8 @@ func _spawn_load(index: int, active: bool) -> void:
 	_label_load(load, index)
 	loads.append(load)
 	_status.append(LoadStatus.WAITING)
+	_issues.append("")
+	_tags.append("")
 	_settled.append(0.0)
 	_stamped.append(false)
 	_carried.append(false)
@@ -241,7 +262,12 @@ func _spawn_load(index: int, active: bool) -> void:
 
 func _label_load(load: Pallet, index: int) -> void:
 	for side: float in [-1.0, 1.0]:
-		var tag := Kit.label(str(index + 1), 0.22, Kit.IVORY, false, true, false)
+		var caption := str(index + 1)
+		if contract.has("centres"):
+			caption += "  %d kg\n%.2f m" % [load.mass, load.load_centre]
+		if contract.has("batch_labels"):
+			caption += "  " + contract.batch_labels[index]
+		var tag := Kit.label(caption, 0.14 if caption.length() > 2 else 0.22, Kit.IVORY, false, true, false)
 		tag.outline_modulate = Kit.INK
 		tag.position = Vector3(0.21, 0.49, side * 0.41)
 		if load.cargo_kind == "container":
@@ -249,6 +275,8 @@ func _label_load(load: Pallet, index: int) -> void:
 			tag.pixel_size *= 2.0
 		elif load.cargo_kind in Pallet.INDUSTRIAL:
 			tag.position = Vector3(0.21, 0.62, side * load.load_footprint().y * 0.50)
+			if contract.has("centres"):
+				tag.position.z += 0.80 - load.load_centre
 		tag.rotation.y = 0.0 if side > 0.0 else PI
 		load.add_child(tag)
 
@@ -261,12 +289,17 @@ func wake_near(at: Vector3) -> void:
 
 func advance(mast: Node3D, delta: float, elapsed: float) -> String:
 	_clock += delta
+	_shift_time = elapsed
 	_tick_notices(delta)
 	_tick_events(delta, mast)
 	_record_losses(elapsed)
 	_update_deliveries(mast, delta)
+	if partner != null and not partner.is_physics_processing() and partner.delivered < partner.plan.size():
+		return "Holt lane stopped"
 	if delivered == load_count():
-		return "Order complete"
+		if not base_complete():
+			return "Time is up" if elapsed >= contract.deadline else ""
+		return "Both lanes clear" if partner != null else "Order complete"
 	if delivered + _written_off.size() == load_count():
 		return "No freight remaining"
 	return "Time is up" if elapsed >= contract.deadline else ""
@@ -347,30 +380,59 @@ func bay_half() -> Vector2:
 	return contract.get("bay_half", Contracts.TRAILER_BAY_HALF if contract.get("dock_check_in", false) else Delivery.BAY_HALF)
 
 
+## The operator at a production line takes accepted stock off the floor.
+func consume_stock(index: int) -> bool:
+	if index in _consumed or _status[index] != LoadStatus.ACCEPTED:
+		return false
+	_consumed[index] = true
+	var load := loads[index]
+	load.freeze = true
+	load.collision_layer = 0
+	load.collision_mask = 0
+	load.hide()
+	return true
+
+
 func _update_deliveries(mast: Node3D, delta: float) -> void:
 	var needs_stamp: bool = contract.get("dock_check_in", false)
 	var half := bay_half()
 	var previous_complete := true
+	if _edge != null:
+		_edge.hide()
 	for index: int in load_count():
 		if _status[index] == LoadStatus.LOST:
+			continue
+		if index in _consumed:
+			previous_complete = true
 			continue
 		if loads[index].tine_contact:
 			_carried[index] = true
 		_track_drop(index, half)
-		if (contract.get("ordered", false) and not previous_complete) \
-				or not Delivery.is_ready(loads[index], mast, contract.drops[index], half):
+		var ordered: bool = contract.get("ordered", false) and not previous_complete
+		var bay: Vector3 = contract.drops[index]
+		var reason := "Earlier load moved" if ordered else Delivery.issue(loads[index], mast, bay, half)
+		_issues[index] = reason
+		if not ordered and (loads[index].tine_contact or loads[index].container_locked):
+			_focus = index
+		if not reason.is_empty():
 			_stamped[index] = false
 			_settled[index] = 0.0
 			if _status[index] == LoadStatus.ACCEPTED:
 				_status[index] = LoadStatus.WAITING
+				if _focus < 0 or _status[_focus] != LoadStatus.WAITING:
+					_focus = index
 				delivered -= 1
+				_tags[index] = ""
+				var detail := "Outside the lines" if reason.ends_with("edge") else reason
+				_post(Notice.LOSS, "Bay %s · −%s" % [contract.numbers[index], Economy.money(_pay_for(index))], detail, index)
 		elif _status[index] == LoadStatus.WAITING:
 			_settled[index] += delta
 			if _settled[index] >= Delivery.SETTLE_TIME and (not needs_stamp or _stamped[index]):
 				_status[index] = LoadStatus.ACCEPTED
 				delivered += 1
+				_tags[index] = _quality_tag(index)
 				_post(Notice.GOOD, "Load %d accepted · +%s" % [index + 1, Economy.money(_pay_for(index))],
-					_quality_tag(index))
+					_tags[index], index)
 		previous_complete = _status[index] == LoadStatus.ACCEPTED
 
 
@@ -386,6 +448,8 @@ func _track_drop(index: int, half: Vector2) -> void:
 		if (absf(at.x) > half.x or absf(at.z) > half.y or absf(at.y) > 0.25) and not _dropped[index]:
 			_dropped[index] = true
 			drops += 1
+			if incident.is_empty():
+				incident = "Dropped load %d" % (index + 1)
 
 
 func next_stamp() -> int:
@@ -427,6 +491,8 @@ func warn(kind: String, severity := 1.0) -> void:
 		var points := Economy.contact_wear(severity)
 		if _clock - _last_contact >= WARNING_GAP:
 			contacts += 1
+			if incident.is_empty():
+				incident = "Hit " + ("traffic" if kind == "traffic" else "a " + kind)
 			_last_contact = _clock
 			_contact_wear = 0
 		if points > _contact_wear:
@@ -440,14 +506,27 @@ func hint(text: String) -> void:
 	_post(Notice.INFO, text)
 
 
-func _post(kind: Notice, text: String, tag := "") -> void:
+func _post(kind: Notice, text: String, tag := "", index := -1) -> void:
+	# Replace a queued acceptance or reversal as soon as its load changes state.
+	if index >= 0:
+		for i: int in _notices.size():
+			if _notices[i].get("index") == index:
+				_notices.remove_at(i)
+				if i == 0 and not _notices.is_empty():
+					_notice_left = NOTICE_TIME[_notices[0].kind]
+				break
 	if kind == Notice.WARNING:
-		if _clock - _last_warning < WARNING_GAP or not _notices.is_empty():
+		if _clock - _last_warning < WARNING_GAP:
 			return
 		_last_warning = _clock
 	if _notices.is_empty():
 		_notice_left = NOTICE_TIME[kind]
-	_notices.append({"kind": kind, "text": text, "tag": tag})
+	var entry := {"kind": kind, "text": text, "tag": tag, "index": index}
+	if kind == Notice.LOSS and index >= 0:
+		_notices.push_front(entry)
+		_notice_left = NOTICE_TIME[kind]
+	else:
+		_notices.append(entry)
 	notice_posted.emit(kind)
 
 
@@ -463,6 +542,10 @@ func _tick_notices(delta: float) -> void:
 
 
 func _quality_tag(index: int) -> String:
+	if contract.has("interval"):
+		return "On time" if _shift_time <= delivered * contract.interval else "Late arrival"
+	if contract.get("rear_first", false):
+		return "Rear bays first" if index < 2 or (_status[0] == LoadStatus.ACCEPTED and _status[1] == LoadStatus.ACCEPTED) else ""
 	var load := loads[index]
 	if not _carried[index] or load.cargo_kind == "container":
 		return ""
@@ -478,6 +561,8 @@ func _quality_tag(index: int) -> String:
 			var corner := load.to_global(Vector3(x, 0, z)) - bay
 			reach = Vector2(maxf(reach.x, absf(corner.x)), maxf(reach.y, absf(corner.z)))
 	var narrow := minf(spare.x, spare.y) < TIGHT_SLACK or contract.has("fork_fit")
+	if contract.has("skill_goal") and not contract.get("precision", false):
+		narrow = false
 	if narrow and reach.x - extent.x <= TIGHT_CENTRE and reach.y - extent.y <= TIGHT_CENTRE:
 		return "Tight fit"
 	var at := load.global_position
@@ -509,6 +594,9 @@ func _record_losses(_elapsed: float) -> void:
 		if _status[index] == LoadStatus.ACCEPTED:
 			delivered -= 1
 		_status[index] = LoadStatus.LOST
+		if index != rush_index:
+			missing_freight = true
+		_tags[index] = ""
 		var cause := "stock lost"
 		if not outside:
 			cause = "stillage damaged" if load.steel_stillage else "stock crushed"
@@ -517,12 +605,75 @@ func _record_losses(_elapsed: float) -> void:
 			elif load.cargo_kind == "glass" or contract.get("family", contract.id) == Contracts.GLASS_STOCK.id:
 				cause = "glass damaged"
 		_written_off.append("Load %d · %s" % [index + 1, cause])
-		_post(Notice.LOSS, "Load %d written off" % (index + 1))
+		_post(Notice.LOSS, "Load %d written off" % (index + 1), "", index)
 
 
-func objective(truck: RigidBody3D, _elapsed: float) -> String:
+func _show_edge(index: int, edge: String) -> void:
+	if _edge == null:
+		_edge = MeshInstance3D.new()
+		_edge.mesh = BoxMesh.new()
+		var paint := StandardMaterial3D.new()
+		paint.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		paint.albedo_color = Color("FF7619")
+		_edge.material_override = paint
+		_edge.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		add_child(_edge)
+	var half := bay_half()
+	_edge.position = contract.drops[index] + Vector3.UP * 0.03
+	if edge in ["Left edge", "Right edge"]:
+		_edge.position.x += half.x if edge == "Right edge" else -half.x
+		_edge.scale = Vector3(0.07, 0.05, half.y * 2.0)
+	else:
+		_edge.position.z += half.y if edge == "Near edge" else -half.y
+		_edge.scale = Vector3(half.x * 2.0, 0.05, 0.07)
+	_edge.show()
+
+
+## Keep the prompt through withdrawal even when the forks lose contact inside a pocket.
+func _placement(truck: RigidBody3D) -> String:
+	if _focus < 0 or _status[_focus] != LoadStatus.WAITING:
+		return ""
+	var load := loads[_focus]
+	var bay: Vector3 = contract.drops[_focus]
+	var gap := load.position - bay
+	var half := bay_half()
+	var issue := _issues[_focus]
+	if absf(gap.x) > half.x or absf(gap.z) > half.y or issue == "Earlier load moved":
+		return ""
+	if issue.is_empty() or issue == "Settling":
+		return "Settling · Bay " + str(contract.numbers[_focus])
+	if not load.tine_contact and not load.container_locked and issue != "Back out" \
+			and truck.position.distance_to(load.position) > 3.5:
+		_focus = -1
+		return ""
+	if issue.ends_with("edge"):
+		_show_edge(_focus, issue)
+		issue = "Clear the orange line"
+	return "%s · Bay %s" % [issue, contract.numbers[_focus]]
+
+
+func objective(truck: RigidBody3D, elapsed: float) -> String:
+	objective_load = -1
+	delivering = false
+	var action := _action(truck)
+	if contract.has("interval") and delivered < load_count() and "Late arrival" not in _tags:
+		var remaining := ceili((delivered + 1) * contract.interval - elapsed)
+		action += " · Bonus %d s" % remaining if remaining > 0 else " · Late"
+	return action
+
+
+func _action(truck: RigidBody3D) -> String:
 	if next_stamp() >= 0:
 		return "Park at " + Venues.check_in_name(contract)
+	if partner != null and delivered == load_count():
+		return "Leave room for Wes"
+	if not obstruction_prompt.is_empty():
+		return obstruction_prompt
+	var placing := _placement(truck)
+	if not placing.is_empty():
+		objective_load = _focus
+		delivering = true
+		return placing
 	var nearest := -1
 	var nearest_distance := INF
 	var timber: bool = contract.get("timber_yard", false)
@@ -544,6 +695,8 @@ func objective(truck: RigidBody3D, _elapsed: float) -> String:
 			if not hit.is_empty():
 				floor_y = hit.position.y
 		if load.container_locked or (load.tine_truck == truck and load.position.y > floor_y + 0.07):
+			objective_load = index
+			delivering = true
 			var objective_text := "Deliver to Bay " + str(contract.numbers[index])
 			var bay: Vector3 = contract.drops[index]
 			if load.cargo_kind == "container":
@@ -557,8 +710,13 @@ func objective(truck: RigidBody3D, _elapsed: float) -> String:
 			break
 	if nearest < 0:
 		return ""
+	objective_load = nearest
 	if loads[nearest].cargo_kind == "container":
 		return "Lock Container %d" % (nearest + 1)
+	if contract.has("centres"):
+		return "Load %d · %d kg · %.2f m centre" % [nearest + 1, loads[nearest].mass, loads[nearest].load_centre]
+	if contract.has("batch_labels"):
+		return "Pick up %s · Load %d" % [contract.batch_labels[nearest], nearest + 1]
 	var pickup: Vector3 = contract.pickups[nearest]
 	if pickup.y > 0.0 and loads[nearest].position.distance_to(pickup) < 0.20:
 		if loads[nearest].steel_stillage:
@@ -583,6 +741,8 @@ func settle(reason: String, elapsed: float, mast: Node3D, holt := {}) -> void:
 			terms.target = contract.target
 		total = base_contract.pickups.size() + (1 if _status[rush_index] == LoadStatus.ACCEPTED else 0)
 	var stars := Economy.grade(terms, base_delivered(), drops, elapsed, contacts)
+	if partner != null and not base_complete():
+		stars = 0
 	var bonus := Economy.shift_bonus(terms, stars, elapsed)
 	var extra := _event_invoice()
 	var event_pay: int = extra.get("event_pay", 0)
@@ -593,7 +753,10 @@ func settle(reason: String, elapsed: float, mast: Node3D, holt := {}) -> void:
 	var charges := _written_off.size() * int(contract.loss)
 	var crew := ""
 	var crew_bonus := 0
-	if contract.get("two_crew", false):
+	if partner != null:
+		crew = "Both lanes clear" if base_complete() else "Incomplete"
+		crew_bonus = int(contract.get("crew_bonus", 0)) if base_complete() else 0
+	elif contract.get("two_crew", false):
 		crew = Holt.result(delivered, elapsed, int(holt.get("loads", 0)), float(holt.get("time", 0.0)))
 		crew_bonus = int(contract.get("crew_bonus", 0)) if crew == Holt.WON else 0
 	var premium := Economy.condition_pay(terms, delivered)
@@ -602,6 +765,12 @@ func settle(reason: String, elapsed: float, mast: Node3D, holt := {}) -> void:
 		"bonus": bonus, "charges": charges, "net": labour + bonus + turn_credit + crew_bonus + event_pay + premium - charges,
 		"losses": _written_off.duplicate(), "wear": wear,
 	}
+	if "Tight fit" in _tags:
+		invoice.best_move = "Tight fit"
+	elif "Clean set-down" in _tags:
+		invoice.best_move = "Clean set-down"
+	if not incident.is_empty():
+		invoice.incident = incident
 	if premium > 0:
 		invoice.condition_pay = premium
 	if not crew.is_empty():
@@ -619,6 +788,21 @@ func settle(reason: String, elapsed: float, mast: Node3D, holt := {}) -> void:
 
 ## The shift event's own invoice line: a label, pay added and a note. Empty when it never came up.
 func _event_invoice() -> Dictionary:
+	if contract.has("skill_goal"):
+		var earned_skill := base_complete()
+		if contract.get("clean_run", false):
+			earned_skill = earned_skill and drops == 0 and contacts == 0
+		else:
+			var wanted := "Clean set-down"
+			if contract.has("interval"):
+				wanted = "On time"
+			elif contract.get("rear_first", false):
+				wanted = "Rear bays first"
+			elif contract.get("precision", false):
+				wanted = "Tight fit"
+			earned_skill = earned_skill and _tags.count(wanted) == load_count()
+		return {"event_label": contract.skill_goal, "event_pay": contract.skill_pay if earned_skill else 0,
+			"event_note": "Earned" if earned_skill else "Missed"}
 	var found := event()
 	match found.get("id", ""):
 		"rush":
@@ -653,3 +837,34 @@ func _event_invoice() -> Dictionary:
 					return {"event_label": "Safety walk fines", "event_pay": -safety_walk.fines(), "event_note": count}
 				return {"event_label": "Safety walk credit", "event_pay": SafetyWalk.CREDIT, "event_note": "Clean walk"}
 	return {}
+
+
+## A settled stop contains only poses and bookkeeping. Never reload a moving load on live tines.
+func progress(truck: RigidBody3D, elapsed: float) -> Dictionary:
+	var poses := []
+	for load: Pallet in loads:
+		if load.tine_contact or load.container_locked or load.linear_velocity.length() > 0.15 \
+				or load.angular_velocity.length() > 0.15 or load.cargo_damaged:
+			return {}
+		poses.append(load.global_transform)
+	return {"poses": poses, "truck": truck.global_transform, "elapsed": elapsed,
+		"status": _status.duplicate(), "settled": _settled.duplicate(), "stamped": _stamped.duplicate(),
+		"tags": _tags.duplicate(), "consumed": _consumed.duplicate(), "wear": wear, "contacts": contacts,
+		"drops": drops, "incident": incident}
+
+
+func restore_progress(point: Dictionary) -> void:
+	_status.assign(point.status)
+	_settled.assign(point.settled)
+	_stamped.assign(point.stamped)
+	_tags.assign(point.tags)
+	contacts = point.contacts
+	wear = point.wear
+	drops = point.drops
+	incident = point.incident
+	delivered = _status.count(LoadStatus.ACCEPTED)
+	for index: int in loads.size():
+		loads[index].global_transform = point.poses[index]
+		loads[index].reset_physics_interpolation()
+		if point.consumed.has(index):
+			consume_stock(index)
